@@ -4133,6 +4133,13 @@ mod gpu_test {
         }
         assert_eq!(target.depth_readback,[32769,65534,0,1,255,256]);
         assert!(rgba.chunks_exact(4).all(|p|p==[0x12,0x34,0x56,0xff]));
+        // A later seed replaces old values, including max-depth texels.
+        // The clip has odd width, and the two rows deliberately differ.
+        target.depth_seed[6..9].copy_from_slice(&[0xffff,2,0xffff]);
+        target.depth_seed[11..14].copy_from_slice(&[1234,0xffff,43210]);
+        let (rgba,_)=render_states_clipped(&mut target,&[],None,None).unwrap();
+        assert_eq!(target.depth_readback,[1234,0xffff,43210,0xffff,2,0xffff]);
+        assert!(rgba.chunks_exact(4).all(|p|p==[0x12,0x34,0x56,0xff]));
         // Switch back to an ordinary no-export scene. No depth packing
         // program, scissor, color mask or attached texture may leak.
         target.depth_seed.clear();target.depth_readback.clear();

@@ -4634,3 +4634,32 @@ P0 status (validation deferred):
 
 P0 implementation status (validation deferred): 8 Done (widescreen backgrounds, weapon panel, health/shield, ammunition, timer, reticle, bitmap text, transparency); 8 Partial (HUD semantic anchoring, rear-view camera, CPU HUD, custom menus, mission briefing, hitboxes, Signal Lost, depth/occlusion); 0 Pending, 50% implementation-complete. Remaining dependencies as in batch 59.
 Deferred Fish regression: `cargo test --manifest-path runtime/Cargo.toml draw_text_`; `cargo test --manifest-path runtime/Cargo.toml draw_text_window_region_matches_bitmap_and_preserves_packed_padding`; repeat batch 59 exact depth regressions and compare CPU HUD/briefing at original and extended modes. No compilation, CI, gameplay, P1/P2 or retail asset distribution.
+
+
+### P0 batch 61 — bulk Z16 texture seed on exact portable path
+- [x] On the batch 59 OES-depth-texture target only, check exact ushort subimage import with the same seven value probes as export. On capable drivers, replace per-pixel point submission with one tightly packed depth texture subimage upload, flipping guest top-down rows into GL bottom-up order and copying only the active clip. Reuse the depth-pack scratch allocation; restore unpack alignment and FBO/texture bindings.
+- [x] Optional upload failure disables only the upload optimization. Restore the scene FBO, reset the affected depth clip (not color), then run the existing point seed. Probe failure retains point import with exact export. RECOIL_D3D2_DEPTH_UPLOAD=0 chooses the original point importer for comparison. The NV direct readback, no-export, uniform depth, and unsupported-driver paths retain existing behavior.
+- [x] Extended exact-readback regression to a second nonuniform odd-width seed replacing earlier samples with max-depth values in both rows, checking scene color remains unchanged. Prior cross-scene occlusion regression remains applicable. Source/static review only; compilation, driver support and performance remain unverified.
+- Depth/occlusion remains Partial: exact import/export integrated on capable drivers, known-clear fallback on unsupported drivers; retail rear-view/Signal Lost sequencing and performance require future owner validation.
+
+P0 implementation status (validation deferred):
+| Task | Status | Remaining |
+| --- | --- | --- |
+| HUD semantic anchoring | Partial | Additional semantic objects |
+| Widescreen backgrounds | Done | Retail validation |
+| Weapon panel | Done | Retail validation |
+| Health/shield | Done | Retail validation |
+| Ammunition | Done | Retail validation |
+| Timer | Done | Retail validation |
+| Reticle | Done | Retail validation |
+| Rear-view camera | Partial | Retail lifecycle |
+| CPU HUD | Partial | Additional CPU-painted objects; clipped text staging integrated |
+| Bitmap text | Done | Retail validation |
+| Custom menus | Partial | DPI/image states/horizontal layout |
+| Mission briefing | Partial | Full background/control geometry |
+| Hitboxes | Partial | Matching custom-control geometry |
+| Signal Lost | Partial | Visual effect/lifecycle not established |
+| Transparency | Done | Retail/provider validation |
+| Depth and occlusion | Partial | Unsupported-driver fallback and practical fidelity/performance |
+
+8 Done, 8 Partial, 0 Pending (50% implementation-complete). Deferred Fish: `env RECOIL_D3D2_DEPTH_PACK=1 cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu --features interactive,d3d2-gpu-test depth16_readback_ -- --nocapture --test-threads=1`; repeat with `RECOIL_D3D2_DEPTH_UPLOAD=0` and compare original point seed; run batch 60 text tests. Benchmark with/without optional depth export/seed on owner hardware. No builds, CI, P1/P2, retail assets or ownership changes.

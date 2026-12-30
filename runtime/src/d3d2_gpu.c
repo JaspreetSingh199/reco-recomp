@@ -41,6 +41,7 @@ struct gpu_target {
     GLint depth_pack_size, depth_pack_sampler;
     uint8_t *depth_pack_pixels;
     size_t depth_pack_capacity;
+    int depth_upload_enabled;
     struct cached_texture textures[TEXTURE_CACHE_SLOTS];
     uint64_t clock, hits, uploads, transient_uploads, evictions, scenes;
     size_t texture_bytes;
@@ -97,6 +98,31 @@ static int has_extension(const char *extensions, const char *name) {
 }
 int recoil_d3d2_target_can_read_depth16(const struct gpu_target *t) { return t->depth_read_mode!=0; }
 
+static int reserve_depth_scratch(struct gpu_target *t,size_t bytes){
+    if(bytes>t->depth_pack_capacity){
+        uint8_t *p=realloc(t->depth_pack_pixels,bytes);
+        if(!p)return 0;
+        t->depth_pack_pixels=p;t->depth_pack_capacity=bytes;
+    }
+    return 1;
+}
+/* OES_depth_texture permits ushort subimage uploads. Do not bind the
+ * source depth texture while its framebuffer is active. */
+static int upload_depth_region(struct gpu_target *t,int x,int gl_y,int w,int h,const uint16_t *data){
+    glBindFramebuffer(GL_FRAMEBUFFER,0);
+    glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,t->depth_texture);
+    glPixelStorei(GL_UNPACK_ALIGNMENT,1);
+    glTexSubImage2D(GL_TEXTURE_2D,0,x,gl_y,w,h,GL_DEPTH_COMPONENT,GL_UNSIGNED_SHORT,data);
+    glPixelStorei(GL_UNPACK_ALIGNMENT,4);
+    glBindTexture(GL_TEXTURE_2D,0);
+    GLenum err=glGetError();
+    if(err!=GL_NO_ERROR){
+        for(int i=0;i<8 && glGetError()!=GL_NO_ERROR;i++){}
+        return 0;
+    }
+    return 1;
+}
+
 /* OES_depth_texture allows an ordinary sampler to read normalized depth.
  * Render depth into two RGB8 channels in the pbuffer AFTER the normal
  * scene color readback. The source depth texture is no longer attached
@@ -105,12 +131,7 @@ int recoil_d3d2_target_can_read_depth16(const struct gpu_target *t) { return t->
 static int pack_depth_region(struct gpu_target *t,int x,int gl_y,int w,int h,uint16_t *out) {
     size_t count=(size_t)w*(size_t)h;
     if (count>SIZE_MAX/4) return 0;
-    size_t bytes=count*4;
-    if(bytes>t->depth_pack_capacity){
-        uint8_t *p=realloc(t->depth_pack_pixels,bytes);
-        if(!p)return 0;
-        t->depth_pack_pixels=p;t->depth_pack_capacity=bytes;
-    }
+    if(!reserve_depth_scratch(t,count*4))return 0;
     static const GLfloat quad[]={-1,-1,1,-1,-1,1,1,1};
     glBindFramebuffer(GL_FRAMEBUFFER,0);
     glViewport(0,0,t->width,t->height);
@@ -143,6 +164,7 @@ static void drop_depth_pack(struct gpu_target *t){
     if(t->depth_color)glDeleteTextures(1,&t->depth_color);
     if(t->depth_pack_program)glDeleteProgram(t->depth_pack_program);
     t->depth_fbo=t->depth_texture=t->depth_color=t->depth_pack_program=0;
+    t->depth_upload_enabled=0;
     free(t->depth_pack_pixels);t->depth_pack_pixels=NULL;t->depth_pack_capacity=0;
     /* Drain errors from this optional path, not the main scene. */
     for(int i=0;i<8 && glGetError()!=GL_NO_ERROR;i++){}
@@ -204,6 +226,19 @@ static int prepare_depth_pack(struct gpu_target *t){
         glDepthMask(GL_TRUE);glClearDepthf((GLfloat)probes[i]/65535.0f);
         glClear(GL_DEPTH_BUFFER_BIT);
         if(!pack_depth_region(t,0,0,1,1,&got) || got!=probes[i])goto failed;
+    }
+    /* Verify actual upload conversion too; an implementation may render
+     * exact clears but reject CPU depth uploads or quantize their values.
+     * This opt-out also permits direct A/B comparison with point seeding. */
+    const char *upload=getenv("RECOIL_D3D2_DEPTH_UPLOAD");
+    t->depth_upload_enabled=!(upload && strcmp(upload,"0")==0);
+    for(size_t i=0;t->depth_upload_enabled && i<sizeof(probes)/sizeof(probes[0]);i++){
+        uint16_t got=0;
+        if(!upload_depth_region(t,0,0,1,1,&probes[i]) ||
+           !pack_depth_region(t,0,0,1,1,&got) || got!=probes[i]){
+            t->depth_upload_enabled=0;
+            fprintf(stderr,"D3D2_DEPTH_UPLOAD unavailable: using point seed\n");
+        }
     }
     return 1;
 failed:
@@ -379,6 +414,30 @@ static void seed_guest_depth(struct gpu_target *t, const uint16_t *depth,
     /* The normal draw loop initializes every tracked state on first draw. */
 }
 
+/* Convert the guest's top-down rows to GL texture order, including
+ * max-depth values. Upload only the requested clip, with no extra allocation
+ * once the reusable depth pack buffer is large enough. */
+static int seed_depth_texture(struct gpu_target *t,const uint16_t *depth,int x,int y,int w,int h){
+    size_t count=(size_t)w*(size_t)h;
+    if(count>SIZE_MAX/sizeof(uint16_t) ||
+       !reserve_depth_scratch(t,count*sizeof(uint16_t)))return 0;
+    uint16_t *rows=(uint16_t *)t->depth_pack_pixels;
+    for(int row=0;row<h;row++)
+        memcpy(rows+(size_t)row*(size_t)w,
+               depth+(size_t)(y+h-1-row)*(size_t)t->width+(size_t)x,
+               (size_t)w*sizeof(uint16_t));
+    int ok=upload_depth_region(t,x,t->height-y-h,w,h,rows);
+    glBindFramebuffer(GL_FRAMEBUFFER,t->depth_fbo);
+    if(!ok){
+        t->depth_upload_enabled=0;
+        /* A failed optional upload must never leave partial seed values.
+         * The active clip has already been set by the scene setup. */
+        glDepthMask(GL_TRUE);glClearDepthf(1.0f);glClear(GL_DEPTH_BUFFER_BIT);
+        fprintf(stderr,"D3D2_DEPTH_UPLOAD disabled: using point seed\n");
+    }
+    return ok;
+}
+
 int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, size_t draw_count,
                             int clip_x, int clip_y, int clip_width, int clip_height,
                             uint32_t clear_color, float clear_depth, const uint16_t *depth_seed, size_t depth_count,
@@ -429,7 +488,9 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
     glClearColor(((clear_color>>16)&255)/255.0f,((clear_color>>8)&255)/255.0f,(clear_color&255)/255.0f,((clear_color>>24)&255)/255.0f); glClearDepthf(clear_depth); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     glEnable(GL_SCISSOR_TEST);
     glScissor(clip_x,height-clip_y-clip_height,clip_width,clip_height);
-    if (depth_seed) seed_guest_depth(t,depth_seed,clip_x,clip_y,clip_width,clip_height);
+    if (depth_seed && !(packed_depth && t->depth_upload_enabled &&
+            seed_depth_texture(t,depth_seed,clip_x,clip_y,clip_width,clip_height)))
+        seed_guest_depth(t,depth_seed,clip_x,clip_y,clip_width,clip_height);
     glActiveTexture(GL_TEXTURE0);
     glUniform1i(t->u_tex,0);
     const char *diagnostic = getenv("RECOIL_D3D2_DIAGNOSTIC");
