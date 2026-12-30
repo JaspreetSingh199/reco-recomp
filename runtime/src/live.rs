@@ -217,6 +217,15 @@ struct MenuRow<'a> {
     depth: usize,
 }
 
+// Outside the presented image is outside the guest client as well. Publish
+// that state even when no click is delivered, so polling GetCursorPos cannot
+// report the last in-canvas control after moving into a letterbox bar.
+fn publish_mapped_pointer(crt:&mut CrtState,hwnd:u32,x:i32,y:i32,valid:bool)->(i32,i32){
+    let point=if valid{(x,y)}else{(-1,-1)};
+    dispatch::update_live_client_cursor(crt,hwnd,point);
+    point
+}
+
 fn menu_rows<'a>(crt: &'a CrtState, menu: u32, opened: &[u32], width: i32,height:i32) -> Vec<MenuRow<'a>> {
     if width<=0 || height<=0 {return Vec::new();}
     let scale=dispatch::legacy_menu_scale(crt,width as u32,height as u32);
@@ -524,12 +533,8 @@ impl Window {
                         }
                     } else {
                         let (mut x,mut y)=(event[0],event[1]);
-                        if unsafe {recoil_window_logical_coords(&mut x,&mut y,self.width as i32,self.height as i32)}==0 {
-                            self.pointer=(-1,-1);
-                        } else {
-                            self.pointer=(x,y);
-                            dispatch::update_live_client_cursor(crt,hwnd,self.pointer);
-                        }
+                        let valid=unsafe {recoil_window_logical_coords(&mut x,&mut y,self.width as i32,self.height as i32)}!=0;
+                        self.pointer=publish_mapped_pointer(crt,hwnd,x,y,valid);
                     }
                 }
                 6 if self.focused => {
@@ -540,8 +545,7 @@ impl Window {
                         (unsafe {recoil_window_logical_coords(&mut x,&mut y,self.width as i32,self.height as i32)})!=0
                     } else { true };
                     if menu!=0 || !self.grabbed {
-                        self.pointer=if valid {(x,y)} else {(-1,-1)};
-                        if valid {dispatch::update_live_client_cursor(crt,hwnd,self.pointer);}
+                        self.pointer=publish_mapped_pointer(crt,hwnd,x,y,valid);
                     }
                     if menu != 0 {
                         if button == 1 && down != 0 {
@@ -833,6 +837,17 @@ impl Drop for Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn absolute_pointer_leaving_canvas_invalidates_guest_cursor(){
+        let mut crt=CrtState::default();
+        assert_eq!(publish_mapped_pointer(&mut crt,0,60,70,true),(60,70));
+        assert_eq!(crt.cursor_position,(60,70));
+        assert_eq!(publish_mapped_pointer(&mut crt,0,60,70,false),(-1,-1));
+        assert_eq!(crt.cursor_position,(-1,-1));
+        assert_eq!(publish_mapped_pointer(&mut crt,0,12,34,true),(12,34));
+        assert_eq!(crt.cursor_position,(12,34));
+    }
 
     #[test]
     fn legacy_menu_dpi_rows_match_hitboxes_and_replace_sibling_path() {

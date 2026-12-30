@@ -843,6 +843,80 @@ recoil_ui_group_free:
 recoil_ui_group_end:
     .popsection
 "#);
+    // Explicitly positioned static custom-screen images have independent owned
+    // storage. Resize before retail recomputes the image bounds; never alter
+    // unpositioned, shared, animated or out-of-canvas images.
+    core::arch::global_asm!(r#"
+    .pushsection .text.recoil_menu_image,"ax",@progbits
+    .global recoil_menu_image_start
+    .global recoil_menu_image_end
+recoil_menu_image_start:
+    push ebx
+    push edi
+    cmp dword ptr [esi],0x004d3428
+    jne .Lmenu_image_position
+    cmp dword ptr [esi+0x34],1
+    jne .Lmenu_image_position
+    cmp dword ptr [esi+0x1c],0
+    jne .Lmenu_image_position
+    cmp dword ptr [esi+0x38],0
+    jne .Lmenu_image_position
+    cmp dword ptr [esi+0x48],0
+    jne .Lmenu_image_position
+    mov edi,[esi+0x3c]
+    test edi,edi
+    jz .Lmenu_image_position
+    mov eax,[esp+12]
+    or eax,[esp+16]
+    js .Lmenu_image_position
+    .byte 0xbb
+    .global recoil_menu_image_scale
+recoil_menu_image_scale:
+    .long 100
+    movzx eax,word ptr [edi+4]
+    test eax,eax
+    jz .Lmenu_image_position
+    imul eax,ebx
+    add eax,50
+    xor edx,edx
+    mov ecx,100
+    div ecx
+    add eax,[esp+12]
+    jc .Lmenu_image_position
+    .byte 0x3d
+    .global recoil_menu_image_width
+recoil_menu_image_width:
+    .long 640
+    ja .Lmenu_image_position
+    movzx eax,word ptr [edi+6]
+    test eax,eax
+    jz .Lmenu_image_position
+    imul eax,ebx
+    add eax,50
+    xor edx,edx
+    div ecx
+    add eax,[esp+16]
+    jc .Lmenu_image_position
+    .byte 0x3d
+    .global recoil_menu_image_height
+recoil_menu_image_height:
+    .long 480
+    ja .Lmenu_image_position
+    mov ecx,edi
+    .byte 0xb8
+    .global recoil_menu_image_resize
+recoil_menu_image_resize:
+    .long 0
+    call eax
+.Lmenu_image_position:
+    pop edi
+    pop ebx
+    mov ecx,esi
+    mov edx,[esi]
+    jmp dword ptr [edx+0xc]
+recoil_menu_image_end:
+    .popsection
+"#);
     // NANITE has three visual objects sharing exactly one owned image.
     // Perform the original binding first, then resize the owner once and
     // transform measured child positions and the root RECT together.
@@ -1811,6 +1885,49 @@ recoil_timer_layout_end:
             let page=(site&!4095) as *mut c_void;
             if unsafe{mprotect(page,4096,3)}!=0{return Err("nanite code protection failed".into());}
             unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,5);}
+            if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
+            Ok(())
+        }
+
+        fn menu_image_code(scale:u32,width:u32,height:u32,resize:u32)->Result<Vec<u8>,String>{
+            unsafe extern "C" {
+                static recoil_menu_image_start:u8;static recoil_menu_image_end:u8;
+                static recoil_menu_image_scale:u8;static recoil_menu_image_width:u8;
+                static recoil_menu_image_height:u8;static recoil_menu_image_resize:u8;
+            }
+            if !(101..=300).contains(&scale)||width==0||height==0||resize==0{return Err("menu image parameters".into());}
+            let start=core::ptr::addr_of!(recoil_menu_image_start) as usize;
+            let end=core::ptr::addr_of!(recoil_menu_image_end) as usize;
+            let len=end.checked_sub(start).ok_or("menu image thunk bounds")?;
+            if len==0||len>4096{return Err("menu image thunk size".into());}
+            let mut code=unsafe{std::slice::from_raw_parts(start as *const u8,len)}.to_vec();
+            for (symbol,value) in [(core::ptr::addr_of!(recoil_menu_image_scale),scale),
+                (core::ptr::addr_of!(recoil_menu_image_width),width),
+                (core::ptr::addr_of!(recoil_menu_image_height),height),
+                (core::ptr::addr_of!(recoil_menu_image_resize),resize)]{
+                let off=(symbol as usize).checked_sub(start).ok_or("menu image operand")?;
+                code.get_mut(off..off.checked_add(4).ok_or("menu image operand overflow")?).ok_or("menu image operand bounds")?.copy_from_slice(&value.to_le_bytes());
+            }
+            Ok(code)
+        }
+        pub(crate) fn install_menu_image_scale(&mut self,scale:u32,width:u32,height:u32)->Result<(),String>{
+            if scale==100{return Ok(());}
+            let site=0x004b9c3cu32;
+            let expected=[0x50,0x51,0x8b,0xce,0xff,0x52,0x0c];
+            let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("menu image missing")?;
+            let off=(site-base) as usize;
+            if off+7>*len||off%4096>4089||pages[off/4096]!=5||
+                unsafe{std::slice::from_raw_parts(site as *const u8,7)}!=expected.as_slice(){
+                return Err("menu image position signature mismatch".into());
+            }
+            let identity=self.map_thunks(&[0x89,0xc8,0xc3])?;
+            let resize=self.map_thunks(&Self::font_atlas_code(scale,true,Some([identity,0x004cc5dc,0x004cc5b4]))?)?;
+            let thunk=self.map_thunks(&Self::menu_image_code(scale,width,height,resize)?)?;
+            let mut patch=[0x50,0x51,0xe8,0,0,0,0];
+            patch[3..].copy_from_slice(&thunk.wrapping_sub(site+7).to_le_bytes());
+            let page=(site&!4095) as *mut c_void;
+            if unsafe{mprotect(page,4096,3)}!=0{return Err("menu image code protection failed".into());}
+            unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,7);}
             if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
             Ok(())
         }
@@ -2791,6 +2908,46 @@ recoil_timer_layout_end:
                 if is_gauge{assert_eq!(out[3],match scale{100=>14,150=>22,200=>29,_=>unreachable!()});}
                 assert_eq!(data,before);
             }
+        }
+    }
+
+    #[test]
+    fn static_menu_image_scales_only_owned_fitting_images(){
+        use std::cell::Cell;
+        thread_local!{static CALLS:Cell<u32>=const{Cell::new(0)};}
+        extern "fastcall" fn resize(p:u32)->u32{
+            CALLS.with(|v|v.set(v.get()+1));
+            let h=unsafe{std::slice::from_raw_parts_mut(p as *mut u16,4)};
+            h[2]*=2;h[3]*=2;
+            p
+        }
+        extern "thiscall" fn position(p:u32,x:i32,y:i32){
+            let o=unsafe{std::slice::from_raw_parts_mut(p as *mut i32,12)};
+            o[5]=x;o[6]=y;
+        }
+        let mut m=LiveMemory::default();
+        let mut vt=vec![0u8;4096];
+        vt[0x434..0x438].copy_from_slice(&(position as *const () as u32).to_le_bytes());
+        m.map_image(0x004d3000,&vt,&[1]).unwrap();
+        let code=LiveMemory::menu_image_code(200,1000,800,resize as *const () as u32).unwrap();
+        let thunk=m.map_thunks(&code).unwrap();
+        // Rust fastcall ECX=object, EDX=x, stack=y. Recreate retail ESI and
+        // the original two pushed coordinates before invoking the real hook.
+        let mut shim=vec![0x56,0x89,0xce,0xff,0x74,0x24,0x08,0x52,0xb8];
+        shim.extend_from_slice(&thunk.to_le_bytes());
+        shim.extend_from_slice(&[0xff,0xd0,0x5e,0xc2,0x04,0x00]);
+        let run:extern "fastcall" fn(u32,i32,i32)=unsafe{std::mem::transmute(m.map_thunks(&shim).unwrap())};
+        let mut header=[0u16;28];
+        let mut obj=[0u32;47];
+        obj[0]=0x004d3428;obj[0x3c/4]=header.as_mut_ptr() as u32;
+        for (owner,x,y,expected) in [(1,100,200,true),(0,100,200,false),
+            (1,850,200,false),(1,100,750,false),(1,-1,200,false)]{
+            obj[0x34/4]=owner;header[2]=100;header[3]=50;
+            CALLS.with(|v|v.set(0));
+            run(obj.as_mut_ptr() as u32,x,y);
+            assert_eq!((obj[5] as i32,obj[6] as i32),(x,y));
+            assert_eq!(CALLS.with(|v|v.get()),u32::from(expected));
+            assert_eq!((header[2],header[3]),if expected{(200,100)}else{(100,50)});
         }
     }
 
