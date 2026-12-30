@@ -758,7 +758,10 @@ pub struct CrtState {
     pub window_long: BTreeMap<(u32, i32), u32>,
     pub window_menu: BTreeMap<u32, u32>,
     pub window_text: BTreeMap<u32, String>,
-    window_button_checks: BTreeMap<u32,u32>,
+    pub(crate) window_button_checks: BTreeMap<u32,u32>,
+    pub(crate) window_combo_items:BTreeMap<u32,Vec<String>>,
+    pub(crate) window_combo_selection:BTreeMap<u32,usize>,
+    pub(crate) window_edit_selection:BTreeMap<u32,(usize,usize)>,
     hidden_dialogs: BTreeSet<u32>,
     pub(crate) modal_dialog: Option<ModalDialog>,
     pub window_rect: BTreeMap<u32, (i32, i32, i32, i32)>,
@@ -928,6 +931,9 @@ impl Default for CrtState {
             window_menu: BTreeMap::new(),
             window_text: BTreeMap::new(),
             window_button_checks:BTreeMap::new(),
+            window_combo_items:BTreeMap::new(),
+            window_combo_selection:BTreeMap::new(),
+            window_edit_selection:BTreeMap::new(),
             hidden_dialogs:BTreeSet::new(),
             modal_dialog:None,
             window_rect: BTreeMap::new(),
@@ -1299,6 +1305,9 @@ fn destroy_window_state(crt:&mut CrtState,hwnd:u32){
     crt.window_menu.remove(&hwnd);
     crt.window_text.remove(&hwnd);
     crt.window_button_checks.remove(&hwnd);
+    crt.window_combo_items.remove(&hwnd);
+    crt.window_combo_selection.remove(&hwnd);
+    crt.window_edit_selection.remove(&hwnd);
     crt.window_rect.remove(&hwnd);
     crt.window_parent.remove(&hwnd);
     crt.window_id.remove(&hwnd);
@@ -14952,6 +14961,45 @@ impl GuestCallRegistry {
                     if message==0xf0{return Ok(ProviderReturn::U32(crt.window_button_checks.get(&hwnd).copied().unwrap_or(0)));}
                     if message==0xf1&&wparam<=2{crt.window_button_checks.insert(hwnd,wparam);return Ok(ProviderReturn::U32(0));}
                 }
+                // The supplied Indeo dialog builds its two dropdown lists
+                // with CB_ADDSTRING, selects via CB_SETCURSEL and reads
+                // CB_GETCURSEL. These are synchronous control operations,
+                // not callbacks into the synthetic window procedure.
+                let dialog_child=crt.window_parent.get(&hwnd).is_some_and(|p|crt.hidden_dialogs.contains(p));
+                if dialog_child&&crt.window_class.get(&hwnd).is_some_and(|s|s=="combobox"){
+                    let ret=match message{
+                        0x143=>{
+                            let text=read_guest_string_raw(io,lparam)?;
+                            let items=crt.window_combo_items.entry(hwnd).or_default();
+                            if text.len()>1024||items.len()>=1024{u32::MAX-1}else{
+                                let index=items.len();items.push(text);index as u32
+                            }
+                        }
+                        0x146=>crt.window_combo_items.get(&hwnd).map_or(0,|v|v.len() as u32),
+                        0x147=>crt.window_combo_selection.get(&hwnd).map_or(u32::MAX,|v|*v as u32),
+                        0x14e=>{
+                            if let Some(text)=crt.window_combo_items.get(&hwnd).and_then(|v|v.get(wparam as usize)).cloned(){
+                                crt.window_combo_selection.insert(hwnd,wparam as usize);
+                                crt.window_text.insert(hwnd,text);wparam
+                            }else{
+                                crt.window_combo_selection.remove(&hwnd);crt.window_text.insert(hwnd,String::new());u32::MAX
+                            }
+                        }
+                        0x14b=>{
+                            crt.window_combo_items.remove(&hwnd);crt.window_combo_selection.remove(&hwnd);
+                            crt.window_text.insert(hwnd,String::new());0
+                        }
+                        _=>return Err(DispatchError::GuestIo(format!("unsupported dialog combo message {message:#x}"))),
+                    };
+                    return Ok(ProviderReturn::U32(ret));
+                }
+                if dialog_child&&crt.window_class.get(&hwnd).is_some_and(|s|s=="edit")&&message==0xb1{
+                    let len=crt.window_text.get(&hwnd).map_or(0,|s|s.chars().count());
+                    let start=if wparam==u32::MAX{len}else{(wparam as usize).min(len)};
+                    let end=if wparam==u32::MAX||lparam==u32::MAX{len}else{(lparam as usize).min(len)};
+                    crt.window_edit_selection.insert(hwnd,(start.min(end),start.max(end)));
+                    return Ok(ProviderReturn::U32(0));
+                }
                 if (0x7ffe_0000..0x7fff_0000).contains(&proc_address) {
                     return Err(DispatchError::GuestIo(format!(
                         "SendMessageA window procedure {proc_address:#010x} is synthetic"
@@ -20082,6 +20130,37 @@ mod tests {
         io.write_u32(0x480,7).unwrap();io.write_u32(0x484,0x440).unwrap();
         assert_eq!(call("user32","wvsprintfA",vec![0x500,0x400,0x480],&mut io),ProviderReturn::U32(4));
         assert_eq!(io.read_bytes(0x500,5).unwrap(),b"7:ok\0");
+    }
+
+    #[test]
+    fn codec_dialog_combo_and_edit_messages_keep_control_state(){
+        let mut registry=GuestCallRegistry::new();
+        register_bootstrap_user32(&mut registry).unwrap();
+        let mut crt=CrtState::default();
+        crt.window_proc.insert(10,0x401000);crt.hidden_dialogs.insert(10);
+        for (h,class) in [(20,"combobox"),(21,"edit")]{
+            crt.window_proc.insert(h,0x7ffe0254);crt.window_parent.insert(h,10);
+            crt.window_class.insert(h,class.into());
+        }
+        crt.window_text.insert(21,"1234".into());
+        let mut io=DdrawTestIo::new(0x2000);
+        io.write_bytes(0x100,b"First\0Second\0").unwrap();
+        let id=ImportIdentity::new("user32",ImportSymbol::Name("SendMessageA".into()));
+        let target=registry.target_address(&id).unwrap();
+        let mut call=|h,msg,w,l|registry.invoke_with_io(&id,target,&GuestCallFrame{
+            return_address:0,ecx:0,argument_base:0,arguments:vec![h,msg,w,l]},&mut crt,&mut io).unwrap();
+        assert_eq!(call(20,0x147,0,0),ProviderReturn::U32(u32::MAX));
+        assert_eq!(call(20,0x143,0,0x100),ProviderReturn::U32(0));
+        assert_eq!(call(20,0x143,0,0x106),ProviderReturn::U32(1));
+        assert_eq!(call(20,0x14e,1,0),ProviderReturn::U32(1));
+        assert_eq!(call(20,0x147,0,0),ProviderReturn::U32(1));
+        assert_eq!(call(20,0x146,0,0),ProviderReturn::U32(2));
+        assert_eq!(call(21,0xb1,0,u32::MAX),ProviderReturn::U32(0));
+        assert_eq!(crt.window_text[&20],"Second");
+        assert_eq!(crt.window_edit_selection[&21],(0,4));
+        destroy_window_state(&mut crt,20);
+        assert!(!crt.window_combo_items.contains_key(&20));
+        assert!(!crt.window_combo_selection.contains_key(&20));
     }
 
     #[test]
