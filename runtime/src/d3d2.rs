@@ -4201,6 +4201,28 @@ mod gpu_test {
         let (rgba,_)=render_states_clipped(&mut target,&[],None,None).unwrap();
         assert!(rgba.chunks_exact(4).all(|p|p==[0xab,0xcd,0xef,0xff]));
     }
+    // Result 2 means color succeeded but depth export did not. Retry only
+    // when C has switched to an alternate exact mode; the same immutable
+    // scene and seed are replayed before any guest framebuffer writeback.
+    fn retry_depth_export(mut attempt:impl FnMut()->(i32,bool))->i32 {
+        let (result,alternate)=attempt();
+        if result==2 && alternate {attempt().0}else{result}
+    }
+
+    #[test]
+    fn depth_export_retry_is_bounded_and_never_retries_color_failure(){
+        let mut calls=0;
+        assert_eq!(retry_depth_export(||{calls+=1;if calls==1{(2,true)}else{(1,false)}}),1);
+        assert_eq!(calls,2);
+        calls=0;
+        assert_eq!(retry_depth_export(||{calls+=1;(2,true)}),2);
+        assert_eq!(calls,2);
+        calls=0;
+        assert_eq!(retry_depth_export(||{calls+=1;(2,false)}),2);
+        assert_eq!(calls,1);
+        assert_eq!(retry_depth_export(||(0,true)),0);
+    }
+
     fn render_states_clipped(target:&mut Target,draws:&[(&TriangleDraw,Option<&Texture<'_>>,RenderState)],clips:Option<&[Option<super::TransferRect>]>,clears:Option<&[Option<(u32,u32)>]>)->Result<(Vec<u8>,String),String>{
         if clips.is_some_and(|c|c.len()!=draws.len()) || clears.is_some_and(|c|c.len()!=draws.len()){return Err("draw clip count mismatch".into());}
         let (width, height) = (target.width, target.height);
@@ -4281,8 +4303,9 @@ mod gpu_test {
         pixels.resize(width as usize * height as usize * 4,0);
         let mut error = [0i8; 256];
         hw_profile::end(Phase::Submit, prepare_started);
-        let mut timings = [0; 3];
         let measured = hw_profile::start().is_some();
+        let result = retry_depth_export(|| {
+        let mut timings = [0; 3];
         let result = unsafe {
             recoil_d3d2_target_draw(
                 target.raw.as_ptr(),
@@ -4306,6 +4329,9 @@ mod gpu_test {
                 hw_profile::add(phase, time);
             }
         }
+
+        (result,result==2 && target.can_read_depth16())
+        });
         let message = unsafe { CStr::from_ptr(error.as_ptr()) }
             .to_string_lossy()
             .into_owned();
@@ -4315,7 +4341,7 @@ mod gpu_test {
             return Err(message);
         }
         // A driver may advertise depth reads but reject the actual format.
-        // Color succeeded; C disables that optional capability and the
+        // Color succeeded; after any exact alternate also failed, the
         // caller falls back to the conservative known-clear plan.
         if result==2 {target.depth_readback.clear();}
         Ok((pixels, message))

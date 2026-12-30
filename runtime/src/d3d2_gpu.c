@@ -37,6 +37,7 @@ struct gpu_target {
     GLuint program;
     GLint u_size, u_color_key, u_texture_blend, u_alpha_test, u_alpha_func, u_alpha_ref, u_fog, u_fog_color, u_textured, u_tex, u_material_alpha;
     int width, height, depth_read_mode; /* 0: none, 1: NV direct, 2: OES depth texture */
+    int depth_pack_fallback;
     GLuint depth_fbo, depth_texture, depth_color, depth_pack_program;
     GLint depth_pack_size, depth_pack_sampler;
     uint8_t *depth_pack_pixels;
@@ -327,6 +328,7 @@ struct gpu_target *recoil_d3d2_target_create(int width, int height, char *error,
     const char *force_pack=getenv("RECOIL_D3D2_DEPTH_PACK");
     if(force_pack && !strcmp(force_pack,"0"))packed=0;
     t->depth_read_mode=force_pack && !strcmp(force_pack,"1") ? (packed ? 2 : 0) : (direct ? 1 : (packed ? 2 : 0));
+    t->depth_pack_fallback=t->depth_read_mode==1 && packed;
     t->u_size=glGetUniformLocation(program,"size");
     t->u_color_key=glGetUniformLocation(program,"color_key");
     t->u_texture_blend=glGetUniformLocation(program,"texture_blend");
@@ -727,7 +729,11 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
                      GL_DEPTH_COMPONENT,GL_UNSIGNED_SHORT,depth_out);
         glPixelStorei(GL_PACK_ALIGNMENT,4);
         if (glGetError()!=GL_NO_ERROR) {
-            t->depth_read_mode=0;
+            /* The Rust caller may replay the same uncommitted scene once
+             * with the independently probed portable depth path. Never
+             * publish incomplete samples from the rejected direct read. */
+            t->depth_read_mode=t->depth_pack_fallback?2:0;
+            t->depth_pack_fallback=0;
             depth_failed=1;
         }
     }
