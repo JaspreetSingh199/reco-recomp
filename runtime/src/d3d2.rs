@@ -816,12 +816,15 @@ fn clear_rect_contains(outer:TransferRect,inner:TransferRect)->bool {
 fn clear_needs_preserved_depth(device:&DevicePrototype,rects:&[TransferRect],flags:u32)->bool {
     if flags!=1 {return false;}
     let scene=device.scene.as_ref().unwrap_or(&device.pending_rects);
-    // Preserve the established live-geometry path.
-    if scene.iter().any(|s|s.clear.is_none()) {return false;}
+    // Live geometry only establishes the existing render-depth path for
+    // its own snapshotted viewport. A draw in the main view does not make
+    // an untouched rear-view rectangle safe for an initial color clear.
     rects.iter().any(|&rect|{
+        let live=scene.iter().any(|s|s.clear.is_none() &&
+            s.clip.is_some_and(|r|clear_rect_contains(r,rect)));
         let pending=device.pending_clear_flags&2!=0 &&
             device.pending_clear_rect.is_some_and(|r|clear_rect_contains(r,rect));
-        !pending && !scene.iter().any(|draw|draw.clear.is_some_and(|(flags,_)|flags&2!=0)
+        !live && !pending && !scene.iter().any(|draw|draw.clear.is_some_and(|(flags,_)|flags&2!=0)
             && draw.clip.is_some_and(|r|clear_rect_contains(r,rect)))
     })
 }
@@ -2761,6 +2764,26 @@ mod tests {
         assert_eq!(d.queue_viewport_clear(vp,2,0,false),0);
         assert!(d.preserve_guest_depth);
     }
+    #[test]
+    fn live_main_view_draw_does_not_authorize_initial_rear_view_color_clear(){
+        let mut d=DevicePrototype::default();
+        let main=TransferRect{x:0,y:0,width:8,height:8};
+        let rear=TransferRect{x:8,y:0,width:8,height:8};
+        d.begin_scene().unwrap();
+        d.scene.as_mut().unwrap().push(SceneDraw{
+            draw:TriangleDraw{topology:TriangleTopology::List,vertices:Vec::new(),indices:None},
+            state:RenderState::opaque(true),texture:None,clip:Some(main),clear:None});
+        assert_eq!(d.queue_viewport_clear(rear,1,0xff123456,false),0x80004001);
+        assert_eq!(d.scene.as_ref().unwrap().len(),1);
+        assert_eq!(d.queue_viewport_clear(main,1,0xff123456,false),0);
+        assert!(!d.preserve_guest_depth);
+        assert_eq!(d.queue_viewport_clear(rear,1,0xff123456,true),0);
+        assert!(d.preserve_guest_depth);
+        assert_eq!(d.scene.as_ref().unwrap().len(),3);
+        d.abort_scene();
+        assert!(!d.preserve_guest_depth);
+    }
+
     #[test]
     fn scene_abort_restores_last_completed_clear_color(){
         let mut d=DevicePrototype::default();

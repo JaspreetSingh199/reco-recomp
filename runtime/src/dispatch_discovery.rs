@@ -22867,6 +22867,20 @@ mod injected_command_tests {
         let p=io.read_u32(0x80).unwrap();
         assert_eq!(io.read_bytes(p,19).unwrap(),b"Synthetic status\r\n\0");
         io.free(p).unwrap();
+        // A fixed-size output must fail without publishing a truncated
+        // message; a correctly sized buffer includes the terminator.
+        frame.arguments[0]=0x800;
+        frame.arguments[5]=18;
+        io.write_bytes(0x80,&[0xa5;19]).unwrap();
+        assert_eq!(registry.invoke_with_io(&identity,target,&frame,&mut crt,&mut io).unwrap(),ProviderReturn::U32(0));
+        assert_eq!(crt.last_error,122);
+        assert_eq!(io.read_bytes(0x80,19).unwrap(),vec![0xa5;19]);
+        frame.arguments[5]=19;
+        assert_eq!(registry.invoke_with_io(&identity,target,&frame,&mut crt,&mut io).unwrap(),ProviderReturn::U32(18));
+        assert_eq!(io.read_bytes(0x80,19).unwrap(),b"Synthetic status\r\n\0");
+        frame.arguments[0]=0x900;
+        frame.arguments[5]=256;
+
         io.write_u32(0x80,0x12345678).unwrap();
         frame.arguments[2]=0x111;
         assert_eq!(registry.invoke_with_io(&identity,target,&frame,&mut crt,&mut io).unwrap(),ProviderReturn::U32(0));

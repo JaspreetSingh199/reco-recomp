@@ -4755,3 +4755,38 @@ Verified owner 0x4a5b60 uses FormatMessageA flags 0x900, then strips final CRLF,
 
 ### P0 batch 70 — depth export fallback
 If the NV direct Z16 read rejects the actual format despite advertising support, retain independently eligible OES packing as a one-shot fallback (respecting RECOIL_D3D2_DEPTH_PACK=0/1). Retry the same immutable commands and initial color/depth seed before any guest publication; normal successful direct path still makes one submission. Failed alternate retains existing known-clear-only writeback, never publishes invalid depth samples. Added bounded retry regression; existing odd-width seeded readback and cross-scene occlusion tests exercise exact paths. Depth remains Partial: unsupported drivers cannot export arbitrary raster depth; driver behavior/performance needs local validation. P0 8 Done / 8 Partial. Validate `cargo test --manifest-path runtime/Cargo.toml --features d3d2-gpu-test depth_export_retry_is_bounded_and_never_retries_color_failure` and `env RECOIL_D3D2_DEPTH_PACK=1 cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu --features interactive,d3d2-gpu-test depth16_readback_ -- --nocapture --test-threads=1`.
+
+
+### P0 batch 71 — integration review and viewport clear boundary
+- Cross-reviewed batches 64–70 source integration: new native thunk installation, DC staging and guest message lifetimes, menu geometry, per-command viewport clips, and GPU exact-depth retry. Fixed an interaction introduced by allowing active viewport switches: a live main-view draw no longer authorizes a color-only clear in an unrelated viewport without preservable depth. The existing single-viewport live path is retained. Added regression covering rejection, same-view success, safe import and abort. Expanded the message provider test for fixed buffer capacity/terminator.
+- No Rust/C compilation, regression execution or gameplay validation performed (owner PC unavailable). NANITE thunk assembler accepted in isolation only. All other evidence is static. The remaining sensor layout, animated menu/briefing ownership, and retail-specific rear view/Signal Lost sequences are not asserted complete.
+
+| P0 task | Implementation | Remaining dependency |
+|---|---|---|
+| HUD semantic anchoring | Partial | SENSOR viewport/map/gauge/objective and complete child layout |
+| Widescreen backgrounds | Done | Visual validation |
+| Weapon panel | Done | Visual validation |
+| Health/shield | Done | Visual validation |
+| Ammunition | Done | Visual validation |
+| Timer | Done | Visual validation |
+| Reticle | Done | Visual validation |
+| Rear-view camera | Partial | Retail camera placement/projection/lifecycle; provider switch integrated |
+| CPU HUD | Partial | Remaining retail-specific CPU object geometry/composition |
+| Bitmap text | Done | Visual validation |
+| Custom menus | Partial | Animated button/image ownership and control layout |
+| Mission briefing | Partial | Original resource/config geometry and complete scaling |
+| Hitboxes | Partial | Retail animated controls; legacy menu geometry improved |
+| Signal Lost | Partial | Actual transmission-completion visual failure not reproduced |
+| Transparency | Done | Visual validation |
+| Depth and occlusion | Partial | Unsupported exact depth drivers and actual driver performance/scene sequences |
+
+8 Done / 8 Partial / 0 Pending, 50% implementation-complete; no new Done promotion. Validation separate. Cumulative Fish commands (no CI, no Codex, original mode retained; only owner-supplied valid install):
+```fish
+git switch work/native-x86
+git pull --ff-only origin work/native-x86
+cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu -- --test-threads=1
+env RECOIL_D3D2_DEPTH_PACK=1 cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu --features interactive,d3d2-gpu-test depth16_readback_ -- --nocapture --test-threads=1
+env RECOIL_D3D2_DEPTH_PACK=0 cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu --features interactive,d3d2-gpu-test depth16_readback_ -- --nocapture --test-threads=1
+env RECOIL_UI_SCALE=150 fish runtime/tools/play_recoil.fish --frontend --hardware --fps 60 --render-resolution 1920x1080 --resolution 1920x1080
+```
+Repeat gameplay for 100/200% UI and legacy 1024x768, software and hardware; inspect NANITE/SENSOR, mission briefing/menu clicks, rear-view, Signal Lost, overlapping depth and performance.
