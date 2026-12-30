@@ -923,8 +923,6 @@ recoil_menu_button_start:
     jne .Lbutton_tail
     cmp dword ptr [esi+0x34],1
     jne .Lbutton_tail
-    cmp dword ptr [esi+0x48],0
-    jne .Lbutton_tail
     cmp dword ptr [esi+0x38],0
     jne .Lbutton_tail
     mov eax,[esi+0x110]
@@ -986,7 +984,22 @@ recoil_menu_button_scale:
     div ecx
     cmp eax,4096
     ja .Lbutton_tail
-    add eax,[esi+0x14]
+    // The retail +0x48 flag means the position setter stores
+    // center minus floor(extent / 2). Preserve that same center.
+    mov edx,[esi+0x14]
+    cmp dword ptr [esi+0x48],0
+    je .Lbutton_x
+    mov edi,[ebp-16]
+    shr edi,1
+    add edx,edi
+    jo .Lbutton_tail
+    mov edi,eax
+    shr edi,1
+    sub edx,edi
+    js .Lbutton_tail
+.Lbutton_x:
+    mov [ebp-52],edx
+    add eax,edx
     jc .Lbutton_tail
     .byte 0x3d
     .global recoil_menu_button_width
@@ -1001,7 +1014,20 @@ recoil_menu_button_width:
     div ecx
     cmp eax,4096
     ja .Lbutton_tail
-    add eax,[esi+0x18]
+    mov edx,[esi+0x18]
+    cmp dword ptr [esi+0x48],0
+    je .Lbutton_y
+    mov edi,[ebp-20]
+    shr edi,1
+    add edx,edi
+    jo .Lbutton_tail
+    mov edi,eax
+    shr edi,1
+    sub edx,edi
+    js .Lbutton_tail
+.Lbutton_y:
+    mov [ebp-56],edx
+    add eax,edx
     jc .Lbutton_tail
     .byte 0x3d
     .global recoil_menu_button_height
@@ -1059,7 +1085,8 @@ recoil_menu_button_height:
     mov ecx,100
     div ecx
     pop ecx
-    add eax,[esi+ecx*4+0x14]
+    neg ecx
+    add eax,[ebp+ecx*4-52]
     jc .Lbutton_tail
     mov [ebp+edi*4-48],eax
     inc edi
@@ -1118,8 +1145,14 @@ recoil_menu_button_group:
     mov eax,[ebp-36]
     mov [esi+0x168],eax
 .Lbutton_restore:
+    mov eax,[ebp-52]
+    mov [esi+0x14],eax
+    mov edx,[ebp-56]
+    mov [esi+0x18],edx
     cmp dword ptr [esi+0x1c],0
     je .Lbutton_refresh
+    mov [esi+0x20],eax
+    mov [esi+0x24],edx
     mov eax,[ebp-24]
     mov [esi+0x28],eax
     mov eax,[ebp-28]
@@ -3720,6 +3753,46 @@ recoil_timer_layout_end:
         assert_eq!(object[0x170/4],object[0x3c/4]);
         for h in &headers {assert_eq!(h[1],0x00020004);}
         REFRESH.with(|v|assert_eq!(v.get(),2));
+
+        // Centered explicit variant: preserve center=(11,20) and move
+        // the explicit hit rectangle and background restore in lockstep.
+        headers=original;object=original_object;
+        object[0x48/4]=1;
+        object[0x158/4]=1;
+        object[0x16c/4]=object[0xf4/4];
+        object[0x170/4]=object[0x3c/4];
+        object[0x174/4]=object[0xf4/4];
+        object[0x178/4]=object[0xe4/4];
+        object[0x15c/4]=11;object[0x160/4]=20;
+        object[0x164/4]=12;object[0x168/4]=21;
+        let centered=object;
+        FREED.with(|b|b.borrow_mut().clear());
+        BUFFERS.with(|b|*b.borrow_mut()=vec![first]);
+        run(object.as_mut_ptr() as u32);
+        assert_eq!(object,centered);
+        assert_eq!(headers,original);
+        REFRESH.with(|v|assert_eq!(v.get(),2));
+        FREED.with(|b|b.borrow_mut().clear());
+        BUFFERS.with(|b|*b.borrow_mut()=new.iter_mut().rev().map(|p|p.as_mut_ptr() as u32).collect());
+        run(object.as_mut_ptr() as u32);
+        assert_eq!(&object[0x14/4..0x1c/4],&[9,19]);
+        assert_eq!(&object[0x20/4..0x30/4],&[9,19,13,21]);
+        assert_eq!(&object[0xcc/4..0xdc/4],&[9,19,13,21]);
+        assert_eq!(&object[0x15c/4..0x16c/4],&[11,19,13,21]);
+        REFRESH.with(|v|assert_eq!(v.get(),3));
+
+        // Center too close to the canvas edge: refuse the whole batch,
+        // including the restored background and hit rectangle.
+        headers=original;object=original_object;
+        vt[0x7c/4]=0x004b59f0;vt[0x2c/4]=0x004b5350;
+        object[0x48/4]=1;
+        object[0x14/4]=0;object[0x20/4]=0;object[0x28/4]=2;
+        let edge=object;
+        FREED.with(|b|b.borrow_mut().clear());
+        run(object.as_mut_ptr() as u32);
+        assert_eq!(object,edge);
+        assert_eq!(headers,original);
+        FREED.with(|b|assert!(b.borrow().is_empty()));
     }
 
     #[test]
