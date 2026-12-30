@@ -75,6 +75,8 @@ pub enum VfwHandleState {
     Located,
     DecompressInitialized,
     Decompressing,
+    /// Open returned an ID but query/rollback failed; never expose to guest.
+    Quarantined,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -298,9 +300,15 @@ impl VfwState {
         if id==0{self.handles.remove(&handle);}else{e.driver_id=id;e.lifecycle_busy=false;}
         Ok(())
     }
+    pub fn quarantine_open(&mut self,handle:u32,id:u32)->Result<(),VfwError>{
+        if id==0{return Err(VfwError::InvalidState);}
+        self.finish_open(handle,id)?;
+        self.handles.get_mut(&handle).unwrap().state=VfwHandleState::Quarantined;
+        Ok(())
+    }
     pub fn reserve_close(&mut self,handle:u32)->Result<VfwHandle,VfwError>{
         let e=self.handles.get_mut(&handle).ok_or(VfwError::InvalidHandle)?;
-        if e.lifecycle_busy||e.in_flight.is_some()||e.driver_id==0||e.state==VfwHandleState::Decompressing{return Err(VfwError::InvalidState);}
+        if e.lifecycle_busy||e.in_flight.is_some()||e.driver_id==0||matches!(e.state,VfwHandleState::Decompressing|VfwHandleState::Quarantined){return Err(VfwError::InvalidState);}
         e.lifecycle_busy=true;Ok(e.clone())
     }
     pub fn finish_close(&mut self,handle:u32,ended:bool,closed:bool)->Result<(),VfwError>{
@@ -528,6 +536,25 @@ mod tests {
     use super::*;
 
     const FOURCC_VIDS: u32 = fourcc(b"vids");
+
+    #[test]
+    fn failed_open_quarantine_cannot_decode_close_or_reopen_module(){
+        let mut state=VfwState::default();
+        state.register_codec(FOURCC_VIDC,FOURCC_IV50,0x1000,0x2000,|_|true).unwrap();
+        state.mark_module_attached(0x2000);
+        let handle=state.locate(FOURCC_VIDC,FOURCC_IV50,ICMODE_DECOMPRESS,0x100,0x200).unwrap();
+        state.reserve_open(handle).unwrap();
+        state.quarantine_open(handle,7).unwrap();
+        assert_eq!(state.hic(handle).unwrap().state,VfwHandleState::Quarantined);
+        assert!(state.begin_decompress_call(handle,0x100,0x200).is_err());
+        assert!(state.reserve_close(handle).is_err());
+        assert!(!state.release_hic(handle));
+        assert!(!state.codec_available(FOURCC_VIDC,FOURCC_IV50));
+        let second=state.locate(FOURCC_VIDC,FOURCC_IV50,ICMODE_DECOMPRESS,0x100,0x200).unwrap();
+        assert!(state.reserve_open(second).is_err());
+        assert!(state.release_hic(second));
+        assert_eq!(state.active_hic(),1);
+    }
 
     #[test]
     fn video_read_length_is_single_use_and_matches_handler_and_buffer(){

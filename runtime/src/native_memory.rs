@@ -10277,7 +10277,10 @@ mod bridge {
                 if loaded{let _=unsafe{vfw_message(p,target,0,DRV_FREE,0,0)};}
             }
         }
-        unsafe{(&mut *p).crt.msvfw.finish_open(handle,if success||quarantined{id}else{0})}.map_err(|e|format!("VFW open completion: {e:?}"))?;
+        unsafe{
+            let state=&mut (&mut *p).crt.msvfw;
+            if quarantined{state.quarantine_open(handle,id)}else{state.finish_open(handle,if success{id}else{0})}
+        }.map_err(|e|format!("VFW open completion: {e:?}"))?;
         free?;opened?;Ok(if success{handle}else{0})
     }
 
@@ -10331,6 +10334,18 @@ mod bridge {
         let h=d.crt.msvfw.locate(FOURCC_VIDC,handler,ICMODE_DECOMPRESS,0x100,0x200).unwrap();
         assert_eq!(unsafe{open_vfw(p,h)}.unwrap(),0);
         assert_eq!(d.crt.msvfw.active_hic(),0);
+        // Query returns one (failure) and CLOSE returns zero (failure).
+        // This must retain a quarantined ID, not a decodable Located HIC.
+        let stuck=d.memory.map_thunks(&[0x31,0xc0,0x83,0x7c,0x24,0x0c,4,
+            0x0f,0x95,0xc0,0xc2,20,0]).unwrap();
+        let handler=fourcc(b"STUK");
+        d.crt.msvfw.register_codec(FOURCC_VIDC,handler,stuck,0x30000000,|a|a==stuck).unwrap();
+        d.crt.msvfw.mark_module_attached(0x30000000);
+        let h=d.crt.msvfw.locate(FOURCC_VIDC,handler,ICMODE_DECOMPRESS,0x100,0x200).unwrap();
+        assert_eq!(unsafe{open_vfw(p,h)}.unwrap(),0);
+        assert_eq!(d.crt.msvfw.hic(h).unwrap().state,VfwHandleState::Quarantined);
+        assert!(d.crt.msvfw.begin_decompress_call(h,0x100,0x200).is_err());
+        assert!(!d.crt.msvfw.codec_available(FOURCC_VIDC,handler));
     }
 
     unsafe fn frame_vfw(p:*mut NativeDispatch,frame:crate::vfw::VfwFrameCall)->Result<u32,String>{
