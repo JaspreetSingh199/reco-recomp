@@ -90,6 +90,7 @@ pub struct VfwHandle {
     pub state: VfwHandleState,
     in_flight: Option<VfwDriverCall>,
     lifecycle_busy: bool,
+    last_decoded_output:Option<(u32,u32)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -249,6 +250,7 @@ impl VfwState {
                 state: VfwHandleState::Located,
                 in_flight: None,
                 lifecycle_busy: false,
+                last_decoded_output:None,
             },
         );
         Some(handle)
@@ -269,7 +271,7 @@ impl VfwState {
 
     pub fn clear_video_read(&mut self){self.last_video_read=None;}
     pub fn record_video_read(&mut self,buffer:u32,handler:u32,bytes:u32){
-        self.last_video_read=(buffer!=0&&bytes!=0).then_some((buffer,handler,bytes));
+        self.last_video_read=(buffer!=0).then_some((buffer,handler,bytes));
     }
     pub fn take_video_read(&mut self,buffer:u32,handler:u32)->Option<u32>{
         let (b,h,len)=self.last_video_read.take()?;
@@ -315,7 +317,7 @@ impl VfwState {
         let e=self.handles.get_mut(&handle).ok_or(VfwError::InvalidHandle)?;
         if !e.lifecycle_busy||e.driver_id==0{return Err(VfwError::InvalidState);}
         if closed{self.handles.remove(&handle);}else{
-            if ended{e.state=VfwHandleState::Located;}
+            if ended{e.state=VfwHandleState::Located;e.last_decoded_output=None;}
             e.lifecycle_busy=false;
         }
         Ok(())
@@ -466,6 +468,7 @@ impl VfwState {
             .handles
             .get_mut(&call.handle)
             .ok_or(VfwError::InvalidHandle)?;
+        entry.last_decoded_output=None;
         match call.operation {
             VfwDriverOperation::BeginDecompress => {
                 entry.state = VfwHandleState::DecompressInitialized;
@@ -500,6 +503,7 @@ impl VfwState {
         if e.driver_id==0||e.lifecycle_busy||e.in_flight.is_some(){return Err(VfwError::InvalidState);}
         let e=e.clone();
         self.begin_frame(request.handle)?;
+        self.handles.get_mut(&request.handle).unwrap().last_decoded_output=None;
         Ok(e)
     }
 
@@ -515,6 +519,26 @@ impl VfwState {
             return Err(VfwError::InvalidState);
         }
         entry.state = VfwHandleState::Decompressing;
+        Ok(())
+    }
+
+    /// A zero-byte AVI video sample repeats the previous decoded image.
+    /// No stale compressed bytes may reach the driver. Only the same
+    /// persistent output buffer in the current decode lifecycle is accepted.
+    pub fn repeat_frame(&self,request:&VfwFrameCall)->Result<(),VfwError>{
+        self.ready_to_decompress(request.handle,request.input_format,request.output_format)?;
+        let e=self.hic(request.handle).ok_or(VfwError::InvalidHandle)?;
+        if !request.input_size_override||request.input_size!=0||e.driver_id==0||
+            e.lifecycle_busy||e.in_flight.is_some()||
+            e.last_decoded_output!=Some((request.output_data,request.output_size)){
+            return Err(VfwError::InvalidState);
+        }
+        Ok(())
+    }
+    pub fn complete_frame(&mut self,request:&VfwFrameCall,success:bool)->Result<(),VfwError>{
+        self.end_frame(request.handle)?;
+        self.handles.get_mut(&request.handle).unwrap().last_decoded_output=
+            success.then_some((request.output_data,request.output_size));
         Ok(())
     }
 
@@ -564,6 +588,8 @@ mod tests {
         assert_eq!(s.take_video_read(0x100,FOURCC_IV50),None);
         s.record_video_read(0x100,FOURCC_IV50,37);
         assert_eq!(s.take_video_read(0x200,FOURCC_IV50),None);
+        s.record_video_read(0x100,FOURCC_IV50,0);
+        assert_eq!(s.take_video_read(0x100,FOURCC_IV50),Some(0));
         s.record_video_read(0x100,FOURCC_IV50,37);s.clear_video_read();
         assert_eq!(s.take_video_read(0x100,FOURCC_IV50),None);
     }

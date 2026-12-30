@@ -10353,19 +10353,23 @@ mod bridge {
         let overlap=|a:u32,n:u32,b:u32,m:u32|{
             u64::from(a)<u64::from(b)+u64::from(m)&&u64::from(b)<u64::from(a)+u64::from(n)
         };
-        if frame.input_data==0||frame.output_data==0||frame.input_size==0||frame.output_size==0||
+        if frame.input_data==0||frame.output_data==0||frame.output_size==0||
+            (frame.input_size==0&&!frame.input_size_override)||
             frame.input_size>64*1024*1024||frame.output_size>64*1024*1024||
-            overlap(frame.input_data,frame.input_size,frame.output_data,frame.output_size)||
+            (frame.input_size!=0&&overlap(frame.input_data,frame.input_size,frame.output_data,frame.output_size))||
             overlap(frame.input_format,40,frame.output_data,frame.output_size)||
             overlap(frame.output_format,40,frame.output_data,frame.output_size){
             return Ok(ICERR_BADPARAM);
         }
         {
             let d=unsafe{&mut *p};
-            if d.memory.read_bytes_view(frame.input_data,frame.input_size as usize).is_err()||
+            if (frame.input_size!=0&&d.memory.read_bytes_view(frame.input_data,frame.input_size as usize).is_err())||
                d.memory.update_bytes(frame.output_data,frame.output_size as usize,&mut |_|Ok(())).is_err(){
                 return Ok(ICERR_BADPARAM);
             }
+        }
+        if frame.input_size==0{
+            return Ok(if unsafe{(&*p).crt.msvfw.repeat_frame(&frame)}.is_ok(){ICERR_OK}else{ICERR_NOTREADY});
         }
         let entry=match unsafe{(&mut *p).crt.msvfw.reserve_frame(&frame)}{
             Ok(e)=>e,Err(_)=>return Ok(ICERR_NOTREADY)
@@ -10395,7 +10399,8 @@ mod bridge {
             Err(e)=>Err(e),
         };
         let restored=if let Some((a,old))=original_size{unsafe{(&mut *p).memory.write_u32(a,old)}}else{Ok(())};
-        unsafe{(&mut *p).crt.msvfw.end_frame(frame.handle)}.map_err(|e|format!("VFW frame completion: {e:?}"))?;
+        unsafe{(&mut *p).crt.msvfw.complete_frame(&frame,matches!(&result,Ok(ICERR_OK))&&restored.is_ok())}
+            .map_err(|e|format!("VFW frame completion: {e:?}"))?;
         restored?;result
     }
 
@@ -10420,8 +10425,15 @@ mod bridge {
         assert_eq!(unsafe{frame_vfw(p,VfwFrameCall{output_data:src,..request})}.unwrap(),ICERR_BADPARAM);
         assert_eq!(unsafe{frame_vfw(p,VfwFrameCall{output_size:64*1024*1024,..request})}.unwrap(),ICERR_BADPARAM);
         assert_eq!(d.crt.msvfw.hic(h).unwrap().state,VfwHandleState::DecompressInitialized);
+        let repeat=VfwFrameCall{input_size:0,input_size_override:true,..request};
+        assert_eq!(unsafe{frame_vfw(p,repeat)}.unwrap(),ICERR_NOTREADY);
         assert_eq!(unsafe{frame_vfw(p,request)}.unwrap(),ICERR_OK);
         assert_eq!(d.memory.read_bytes(dst,1).unwrap(),[0x7f]);
+        assert_eq!(unsafe{frame_vfw(p,repeat)}.unwrap(),ICERR_OK);
+        assert_eq!(d.memory.read_bytes(dst,1).unwrap(),[0x7f]);
+        let other=d.memory.allocate(16).unwrap();
+        assert_eq!(unsafe{frame_vfw(p,VfwFrameCall{output_data:other,..repeat})}.unwrap(),ICERR_NOTREADY);
+        assert_eq!(unsafe{frame_vfw(p,VfwFrameCall{input_size_override:false,..repeat})}.unwrap(),ICERR_BADPARAM);
         assert_eq!(unsafe{frame_vfw(p,VfwFrameCall{input_size_override:true,..request})}.unwrap(),ICERR_OK);
         assert_eq!(d.memory.read_bytes(dst,1).unwrap(),[16]);
         assert_eq!(d.memory.read_u32(input_header+20).unwrap(),0x7f);

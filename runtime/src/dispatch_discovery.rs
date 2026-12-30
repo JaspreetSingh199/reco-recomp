@@ -13570,7 +13570,7 @@ impl GuestCallRegistry {
                     if buffer != 0 && (buffer_size as usize) < sample_bytes.len() {
                         return Ok(ProviderReturn::U32(AVIERR_BUFFERTOOSMALL));
                     }
-                    if buffer != 0 {
+                    if buffer != 0 && !sample_bytes.is_empty() {
                         io.write_bytes(buffer, sample_bytes)
                             .map_err(DispatchError::GuestIo)?;
                     }
@@ -15610,7 +15610,7 @@ fn vfw_frame_sizes(io:&dyn GuestIo,input:u32,output:u32,recent_size:Option<u32>)
     let bits=u16::from_le_bytes(dst[14..16].try_into().unwrap()) as u32;
     let compression=u32at(&dst,16);
     const LIMIT:u32=64*1024*1024;
-    if src_size==0||src_size>LIMIT||w<=0||h==0||!matches!(bits,16|24|32)||
+    if (src_size==0&&recent_size.is_none())||src_size>LIMIT||w<=0||h==0||!matches!(bits,16|24|32)||
        !(compression==0||(compression==3&&matches!(bits,16|32))){return None;}
     if compression==3 {
         let header_size=u32at(&dst,0);
@@ -17430,6 +17430,10 @@ mod tests {
     }
 
     fn avi_test_read_fixture() -> Vec<u8> {
+        avi_test_read_fixture_with_second_video(&[0x20, 0x21, 0x22, 0x23])
+    }
+
+    fn avi_test_read_fixture_with_second_video(second:&[u8]) -> Vec<u8> {
         let mut avih = vec![0u8; 56];
         avih[0..4].copy_from_slice(&33_333u32.to_le_bytes());
         avih[16..20].copy_from_slice(&4u32.to_le_bytes());
@@ -17477,7 +17481,7 @@ mod tests {
             b"01wb",
             &[0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7],
         );
-        avi_test_push_chunk(&mut movi, b"00dc", &[0x20, 0x21, 0x22, 0x23]);
+        avi_test_push_chunk(&mut movi, b"00dc", second);
         avi_test_push_chunk(
             &mut movi,
             b"01wb",
@@ -18509,6 +18513,25 @@ mod tests {
         assert_eq!(io.read_bytes(0x400, sentinel.len()).unwrap().as_slice(), sentinel.as_slice());
         assert_eq!(io.read_u32(0x340).unwrap(), required);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn avi_empty_video_sample_reports_zero_bytes_and_one_frame_without_overwriting_input(){
+        let file=crate::avi::OwnedAviFile::parse(avi_test_read_fixture_with_second_video(&[])).unwrap();
+        let mut state=CrtState::default();
+        let handle=state.avi.open_stream(file,0).unwrap();
+        let mut registry=GuestCallRegistry::new();
+        register_bootstrap_avifil32(&mut registry).unwrap();
+        let identity=ImportIdentity::new("AVIFIL32.dll",ImportSymbol::Name("AVIStreamRead".into()));
+        let target=registry.target_address(&identity).unwrap();
+        let mut io=DdrawTestIo::new(0x1000);
+        io.write_bytes(0x400,&[0xde,0xad,0xbe,0xef]).unwrap();
+        let read=avi_test_read_frame(handle,3,1,0x400,4,0x340,0x344);
+        assert_eq!(registry.invoke_with_io(&identity,target,&read,&mut state,&mut io).unwrap(),ProviderReturn::U32(0));
+        assert_eq!(io.read_u32(0x340).unwrap(),0);
+        assert_eq!(io.read_u32(0x344).unwrap(),1);
+        assert_eq!(io.read_bytes(0x400,4).unwrap(),[0xde,0xad,0xbe,0xef]);
+        assert_eq!(state.msvfw.take_video_read(0x400,crate::vfw::fourcc(b"cvid")),Some(0));
     }
 
     #[test]
@@ -25764,6 +25787,7 @@ mod injected_command_tests {
         io.write_bytes(0x200,&output).unwrap();
         assert_eq!(vfw_frame_sizes(&io,0x100,0x200,None),None);
         assert_eq!(vfw_frame_sizes(&io,0x100,0x200,Some(23)),Some((23,230400)));
+        assert_eq!(vfw_frame_sizes(&io,0x100,0x200,Some(0)),Some((0,230400)));
         input[20..24].copy_from_slice(&64u32.to_le_bytes());
         io.write_bytes(0x100,&input).unwrap();
         assert_eq!(vfw_frame_sizes(&io,0x100,0x200,None),Some((64,230400)));
