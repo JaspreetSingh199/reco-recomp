@@ -897,10 +897,26 @@ recoil_menu_button_start:
 .Lbutton_explicit:
     cmp dword ptr [eax+0x7c],0x004b85c0
     jne .Lbutton_cached
-    // Briefing transport progress: two independently owned images,
-    // +0x16c aliases the normal state; +0x84 recomputes fill clipping.
+    // Briefing transport progress and options music/sound volume use
+    // the same owned normal/fill pair and fraction setter. Their
+    // postbind callbacks differ and must still run once.
     cmp dword ptr [esi],0x004cc910
+    je .Lbutton_progress_vt
+    cmp dword ptr [esi],0x004cdbc8
+    jne .Lbutton_volume_second
+    cmp dword ptr [eax+0x80],0x0040ccc0
     jne .Lbutton_tail
+    jmp .Lbutton_progress_setter
+.Lbutton_volume_second:
+    cmp dword ptr [esi],0x004cdcd8
+    jne .Lbutton_tail
+    cmp dword ptr [eax+0x80],0x0040cc10
+    jne .Lbutton_tail
+    jmp .Lbutton_progress_setter
+.Lbutton_progress_vt:
+    cmp dword ptr [eax+0x80],0x00404e80
+    jne .Lbutton_tail
+.Lbutton_progress_setter:
     cmp dword ptr [eax+0x84],0x004b86b0
     jne .Lbutton_tail
     cmp dword ptr [eax+0x2c],0x004b5350
@@ -935,8 +951,11 @@ recoil_menu_button_start:
     jne .Lbutton_tail
     mov dword ptr [ebp-32],1
 .Lbutton_common:
+    cmp dword ptr [ebp-32],2
+    je .Lbutton_position_method
     cmp dword ptr [eax+0x80],0x00404e80
     jne .Lbutton_tail
+.Lbutton_position_method:
     cmp dword ptr [eax+0xc],0x004b3dd0
     jne .Lbutton_tail
     cmp dword ptr [esi+0x34],1
@@ -5168,6 +5187,18 @@ recoil_timer_layout_end:
         let mut m=LiveMemory::default();
         let mut page=vec![0u8;4096];page[0xe80..0xe83].copy_from_slice(&[0x31,0xc0,0xc3]);
         m.map_image(0x00404000,&page,&[5]).unwrap();
+        // The original options callback initializes the fraction after
+        // scaling. Stub it to a different saved volume and recompute clip.
+        extern "fastcall" fn volume_init(p:u32)->u32{
+            let o=unsafe{std::slice::from_raw_parts_mut(p as *mut u32,0x188/4)};
+            o[0x14c/4]=0.75f32.to_bits();fraction(p,o[0x14c/4]);7
+        }
+        let mut page=vec![0u8;4096];
+        for off in [0xcc0usize,0xc10]{
+            page[off]=0xb8;page[off+1..off+5].copy_from_slice(&(volume_init as *const () as u32).to_le_bytes());
+            page[off+5..off+7].copy_from_slice(&[0xff,0xe0]);
+        }
+        m.map_image(0x0040c000,&page,&[5]).unwrap();
         let mut page=vec![0u8;4096];page[0x6b0]=0xb8;
         page[0x6b1..0x6b5].copy_from_slice(&(fraction as *const () as u32).to_le_bytes());
         page[0x6b5..0x6b7].copy_from_slice(&[0xff,0xe0]);
@@ -5178,6 +5209,14 @@ recoil_timer_layout_end:
             page[0x910+off..0x914+off].copy_from_slice(&val.to_le_bytes());
         }
         m.map_image(0x004cc000,&page,&[1]).unwrap();
+        let mut page=vec![0u8;4096];
+        for (base,init) in [(0xbc8usize,0x0040ccc0u32),(0xcd8,0x0040cc10)]{
+            for (off,val) in [(0xc,0x004b3dd0),(0x20,refresh as *const () as u32),
+                (0x2c,0x004b5350),(0x7c,0x004b85c0),(0x80,init),(0x84,0x004b86b0)]{
+                page[base+off..base+off+4].copy_from_slice(&val.to_le_bytes());
+            }
+        }
+        m.map_image(0x004cd000,&page,&[1]).unwrap();
         let malloc=alloc as *const () as u32;let release=free as *const () as u32;
         let group=m.map_thunks(&LiveMemory::ui_group_code(200,4,0,[0,0],
             Some([&malloc as *const u32 as u32,&release as *const u32 as u32])).unwrap()).unwrap();
@@ -5204,6 +5243,14 @@ recoil_timer_layout_end:
         assert_eq!(obj[0x15c/4],2);assert_eq!(obj[0x160/4],2);
         assert_eq!(obj[0x16c/4],obj[0x3c/4]);assert_eq!(obj[0x14c/4],0.5f32.to_bits());
         assert_eq!(new,[[1,1,2,2,1,1,2,2],[3,3,4,4,3,3,4,4]]);
+        for class in [0x004cdbc8,0x004cdcd8]{
+            hdr=original;obj=before;obj[0]=class;
+            BUFS.with(|b|*b.borrow_mut()=new.iter_mut().rev().map(|p|p.as_mut_ptr() as u32).collect());
+            assert_eq!(run(obj.as_mut_ptr() as u32),7);
+            assert_eq!(&obj[0xcc/4..0xdc/4],&[266,892,270,894]);
+            assert_eq!(obj[0x14c/4],0.75f32.to_bits());
+            assert_eq!(obj[0x15c/4],3);
+        }
     }
 
     #[test]
