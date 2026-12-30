@@ -8977,6 +8977,9 @@ impl NativeDispatch {
             | crate::dispatch::InternalProvider::KernelHeapFree
             | crate::dispatch::InternalProvider::KernelGetVersion
             | crate::dispatch::InternalProvider::KernelGetSystemInfo
+            | crate::dispatch::InternalProvider::KernelWritePrivateProfileStringA
+            | crate::dispatch::InternalProvider::KernelGetShortPathNameA
+            | crate::dispatch::InternalProvider::UserWinHelpA
             | crate::dispatch::InternalProvider::KernelGetLocaleInfoA
             | crate::dispatch::InternalProvider::KernelGetLocaleInfoW
             | crate::dispatch::InternalProvider::KernelTerminateProcess

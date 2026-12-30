@@ -435,6 +435,9 @@ pub enum InternalProvider {
     UserCheckDlgButton,
     UserIsDlgButtonChecked,
     UserCheckRadioButton,
+    KernelWritePrivateProfileStringA,
+    KernelGetShortPathNameA,
+    UserWinHelpA,
     OleCoInitialize,
     OleCoUninitialize,
     OleCoCreateInstanceUnregistered,
@@ -2024,6 +2027,70 @@ fn current_guest_directory(crt: &CrtState) -> String {
         return "\\".to_owned();
     }
     parent.to_owned()
+}
+
+// Scoped to the observed legacy codec system.ini registration path.
+// Do not alter the user's installed game or any host system configuration.
+fn edit_codec_profile(text:&str,section:&str,key:Option<&str>,value:Option<&str>)->Result<String,u32>{
+    let safe=|s:&str,forbidden:&[char]|!s.is_empty()&&s.is_ascii()&&!s.contains(['\r','\n','\0'])&&!s.chars().any(|c|forbidden.contains(&c));
+    if !text.is_ascii()||!safe(section,&['[',']'])||key.is_some_and(|s|!safe(s,&['=','[',']']))||
+        value.is_some_and(|s|!s.is_ascii()||s.contains(['\r','\n','\0']))||key.is_none()&&value.is_some(){return Err(87);}
+    let mut output=Vec::<String>::new();
+    let mut active=false;let mut found_section=false;let mut wrote=false;
+    for line in text.lines(){
+        let trimmed=line.trim();
+        if let Some(name)=trimmed.strip_prefix('[').and_then(|s|s.strip_suffix(']')){
+            if active&&!wrote{
+                if let (Some(k),Some(v))=(key,value){output.push(format!("{k}={v}"));}
+                wrote=true;
+            }
+            active=name.trim().eq_ignore_ascii_case(section);
+            found_section|=active;
+            if active&&key.is_none(){continue;}
+            output.push(line.to_owned());continue;
+        }
+        if active{
+            if key.is_none(){continue;}
+            if trimmed.split_once('=').is_some_and(|(lhs,_)|lhs.trim().eq_ignore_ascii_case(key.unwrap())){
+                if !wrote{if let Some(v)=value{output.push(format!("{}={v}",key.unwrap()));}wrote=true;}
+                continue;
+            }
+        }
+        output.push(line.to_owned());
+    }
+    if let (Some(k),Some(v))=(key,value){
+        if active&&!wrote{output.push(format!("{k}={v}"));}
+        if !found_section{output.push(format!("[{section}]"));output.push(format!("{k}={v}"));}
+    }
+    let mut result=output.join("\r\n");
+    if !result.is_empty(){result.push_str("\r\n");}
+    Ok(result)
+}
+fn write_codec_profile(root:&Path,section:&str,key:Option<&str>,value:Option<&str>)->Result<(),u32>{
+    std::fs::create_dir_all(root).map_err(|_|5u32)?;
+    let root=root.canonicalize().map_err(|_|5u32)?;
+    let parent=resolve_case_insensitive_path(&root,Path::new("Windows"));
+    std::fs::create_dir_all(&parent).map_err(|_|5u32)?;
+    let parent=parent.canonicalize().map_err(|_|5u32)?;
+    if !parent.starts_with(&root){return Err(5);}
+    let path=resolve_case_insensitive_path(&parent,Path::new("system.ini"));
+    let existing=match std::fs::symlink_metadata(&path){
+        Ok(m)=>{
+            if !m.is_file()||m.len()>1024*1024{return Err(5);}
+            std::fs::read_to_string(&path).map_err(|_|13u32)?
+        }
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>String::new(),
+        Err(_)=>return Err(5)
+    };
+    let edited=edit_codec_profile(&existing,section,key,value)?;
+    if edited.len()>1024*1024{return Err(112);}
+    let temporary=parent.join(format!(".recoil-system-{}.tmp",std::process::id()));
+    let mut file=OpenOptions::new().write(true).create_new(true).open(&temporary).map_err(|_|5u32)?;
+    let result=file.write_all(edited.as_bytes()).and_then(|_|file.sync_all());
+    drop(file);
+    let result=result.and_then(|_|std::fs::rename(&temporary,&path));
+    if result.is_err(){let _=std::fs::remove_file(&temporary);return Err(5);}
+    Ok(())
 }
 
 fn map_guest_path(path: &str) -> Option<PathBuf> {
@@ -8980,6 +9047,47 @@ impl GuestCallRegistry {
                 .map_err(DispatchError::GuestIo)?;
                 Ok(ProviderReturn::U32(directory.len() as u32))
             }
+            InternalProvider::KernelGetShortPathNameA=>{
+                // Our guest volume has no generated 8.3 aliases. The API
+                // returns the existing long spelling on such volumes.
+                let input=frame.arguments[0];let out=frame.arguments[1];let cap=frame.arguments[2];
+                if input==0{crt.last_error=87;return Ok(ProviderReturn::U32(0));}
+                let raw=read_guest_c_string_bytes(io,input)?;
+                let dir=current_guest_directory(crt);
+                let Some(path)=full_guest_path(&raw,dir.as_bytes())else{crt.last_error=123;return Ok(ProviderReturn::U32(0));};
+                if !path.starts_with(b"C:\\")&&!path.starts_with(b"D:\\"){crt.last_error=123;return Ok(ProviderReturn::U32(0));}
+                let path_text=String::from_utf8_lossy(&path);
+                let known=crt.module_file_names.values().any(|name|name.eq_ignore_ascii_case(&path_text));
+                if !known&&guest_file_attributes(&path_text,crt.asset_root.as_deref())==u32::MAX{
+                    crt.last_error=2;return Ok(ProviderReturn::U32(0));
+                }
+                let len=raw.len() as u32;
+                if cap<=len{return Ok(ProviderReturn::U32(len+1));}
+                if out==0{crt.last_error=87;return Ok(ProviderReturn::U32(0));}
+                let mut bytes=raw;bytes.push(0);
+                io.write_bytes(out,&bytes).map_err(DispatchError::GuestIo)?;Ok(ProviderReturn::U32(len))
+            }
+            InternalProvider::KernelWritePrivateProfileStringA=>{
+                let [section,key,value,filename]=frame.arguments[..4]else{unreachable!()};
+                if filename==0||section==0{crt.last_error=87;return Ok(ProviderReturn::U32(0));}
+                let filename=read_guest_string_raw(io,filename)?;
+                if !filename.eq_ignore_ascii_case("system.ini")&&!filename.eq_ignore_ascii_case("C:\\Windows\\system.ini"){
+                    crt.last_error=50;return Ok(ProviderReturn::U32(0));
+                }
+                let section=read_guest_string_raw(io,section)?;
+                let key=if key==0{None}else{Some(read_guest_string_raw(io,key)?)};
+                let value=if value==0{None}else{Some(read_guest_string_raw(io,value)?)};
+                let root=std::env::var("RECOIL_RUNTIME_FS").map(PathBuf::from).unwrap_or_else(|_|PathBuf::from("/tmp/recoil-runtime-fs"));
+                let result=write_codec_profile(&root,&section,key.as_deref(),value.as_deref());
+                if let Err(error)=result{crt.last_error=error;return Ok(ProviderReturn::U32(0));}
+                Ok(ProviderReturn::U32(1))
+            }
+            InternalProvider::UserWinHelpA=>{
+                // The optional Windows Help viewer is not provided. Do not
+                // launch a host process or claim that a help window opened.
+                crt.last_error=120;
+                Ok(ProviderReturn::U32(0))
+            }
             InternalProvider::KernelGetFullPathNameA => {
                 let directory = current_guest_directory(crt);
                 guest_full_path_name_a(io, &mut crt.last_error, &frame.arguments, directory.as_bytes())
@@ -15018,6 +15126,7 @@ pub fn register_bootstrap_crt(registry: &mut GuestCallRegistry) -> Result<(), St
 }
 
 pub fn register_bootstrap_user32(registry: &mut GuestCallRegistry) -> Result<(), String> {
+    registry.register_internal(ImportIdentity::new("user32.dll",ImportSymbol::Name("WinHelpA".into())),ProviderRegistration{address:GuestFunctionAddress(0x7ffe_0e5c),convention:CallingConvention::Stdcall{argument_count:4},implementation:InternalProvider::UserWinHelpA})?;
     registry.register_internal(ImportIdentity::new("user32.dll",ImportSymbol::Name("wvsprintfA".into())),ProviderRegistration{address:GuestFunctionAddress(0x7ffe_0e38),convention:CallingConvention::Stdcall{argument_count:3},implementation:InternalProvider::UserWvsprintfA})?;
     registry.register_internal(ImportIdentity::new("user32.dll",ImportSymbol::Name("MoveWindow".into())),ProviderRegistration{address:GuestFunctionAddress(0x7ffe_0e3c),convention:CallingConvention::Stdcall{argument_count:6},implementation:InternalProvider::UserMoveWindow})?;
     registry.register_internal(ImportIdentity::new("user32.dll",ImportSymbol::Name("SetDlgItemInt".into())),ProviderRegistration{address:GuestFunctionAddress(0x7ffe_0e40),convention:CallingConvention::Stdcall{argument_count:4},implementation:InternalProvider::UserSetDlgItemInt})?;
@@ -16331,6 +16440,8 @@ fn system_time_fields_to_unix(fields: &[u16; 8]) -> i64 {
 }
 
 pub fn register_bootstrap_kernel32(registry: &mut GuestCallRegistry) -> Result<(), String> {
+    registry.register_internal(ImportIdentity::new("kernel32.dll",ImportSymbol::Name("WritePrivateProfileStringA".into())),ProviderRegistration{address:GuestFunctionAddress(0x7ffe_0e54),convention:CallingConvention::Stdcall{argument_count:4},implementation:InternalProvider::KernelWritePrivateProfileStringA})?;
+    registry.register_internal(ImportIdentity::new("kernel32.dll",ImportSymbol::Name("GetShortPathNameA".into())),ProviderRegistration{address:GuestFunctionAddress(0x7ffe_0e58),convention:CallingConvention::Stdcall{argument_count:3},implementation:InternalProvider::KernelGetShortPathNameA})?;
     registry.register_internal(ImportIdentity::new("kernel32.dll",ImportSymbol::Name("GetLocaleInfoA".into())),ProviderRegistration{address:GuestFunctionAddress(0x7ffe_0e2c),convention:CallingConvention::Stdcall{argument_count:4},implementation:InternalProvider::KernelGetLocaleInfoA})?;
     registry.register_internal(ImportIdentity::new("kernel32.dll",ImportSymbol::Name("GetLocaleInfoW".into())),ProviderRegistration{address:GuestFunctionAddress(0x7ffe_0e30),convention:CallingConvention::Stdcall{argument_count:4},implementation:InternalProvider::KernelGetLocaleInfoW})?;
     registry.register_internal(ImportIdentity::new("kernel32.dll",ImportSymbol::Name("TerminateProcess".into())),ProviderRegistration{address:GuestFunctionAddress(0x7ffe_0e34),convention:CallingConvention::Stdcall{argument_count:2},implementation:InternalProvider::KernelTerminateProcess})?;
@@ -19433,6 +19544,23 @@ mod tests {
             io.read_bytes(0x400, sentinel.len()).unwrap().as_slice(),
             sentinel.as_slice()
         );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn codec_system_profile_preserves_unrelated_keys_and_sections(){
+        let root=std::env::temp_dir().join(format!("recoil-profile-test-{}",std::process::id()));
+        std::fs::create_dir_all(root.join("Windows")).unwrap();
+        let path=root.join("Windows/system.ini");
+        std::fs::write(&path,";comment\r\n[drivers32]\r\nVIDC.IV50=old.dll\r\nother=keep\r\n[other]\r\nx=y\r\n").unwrap();
+        write_codec_profile(&root,"Drivers32",Some("VIDC.IV50"),Some("local.dll")).unwrap();
+        let updated=std::fs::read_to_string(&path).unwrap();
+        assert_eq!(updated,";comment\r\n[drivers32]\r\nVIDC.IV50=local.dll\r\nother=keep\r\n[other]\r\nx=y\r\n");
+        write_codec_profile(&root,"drivers32",Some("vidc.iv50"),None).unwrap();
+        let updated=std::fs::read_to_string(&path).unwrap();
+        assert!(!updated.contains("IV50"));assert!(updated.contains("other=keep"));
+        assert_eq!(write_codec_profile(&root,"bad\n[other]",Some("x"),Some("z")),Err(87));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(),updated);
         std::fs::remove_dir_all(root).unwrap();
     }
 
