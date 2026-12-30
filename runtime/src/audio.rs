@@ -2,6 +2,7 @@
 //! No retail assets, guest pointers on SDL's thread, or fabricated CD devices.
 use super::{GuestIo, DispatchError, ProviderReturn};
 use std::collections::BTreeMap;
+#[path="cd_audio.rs"] mod cd_audio;
 
 pub const DSOUND_METHOD_COUNT:usize=11;
 pub const DSBUFFER_METHOD_COUNT:usize=21;
@@ -70,6 +71,7 @@ struct Buffer{
 }
 #[derive(Default)]
 pub struct AudioState{
+    cd:cd_audio::CdAudio,
     devices:BTreeMap<u32,Device>,
     buffers:BTreeMap<u32,Buffer>,
     data:BTreeMap<u32,Data>,
@@ -118,6 +120,18 @@ fn query(io:&mut dyn GuestIo,object:u32,a:&[u32],iid:&[u8;16])->Result<u32,Strin
     Ok(OK)
 }
 impl AudioState{
+    pub(super) fn cd_aux(&mut self,io:&mut dyn GuestIo,method:u8,a:&[u32],enabled:bool)->Result<u32,String>{self.cd.aux(io,method,a,enabled)}
+    pub(super) fn mci(&mut self,io:&mut dyn GuestIo,a:&[u32],enabled:bool)->Result<u32,String>{
+        if a[0]==0&&a[1]==0x803{
+            if !enabled||!self.cd.available(){return Ok(306);}
+            #[cfg(feature="interactive")]
+            {if self.host==0{self.host=unsafe{recoil_audio_open()};}if self.host==0{return Ok(306);}}
+            #[cfg(not(feature="interactive"))]
+            {return Ok(306);}
+        }
+        self.cd.command(io,a)
+    }
+    pub(crate) fn cd_notifications(&mut self)->Vec<(u32,u32,u32)>{self.cd.notifications()}
     pub(super) fn create(&mut self,io:&mut dyn GuestIo,a:&[u32],enabled:bool)->Result<u32,String>{
         if a[1]==0{return Ok(INVALID);}
         io.write_u32(a[1],0)?;
@@ -359,6 +373,7 @@ impl AudioState{
             }
         }
 
+        self.cd.mix(&mut mix);
         // Apply the output gain to the floating-point bus before quantizing.
         // Reducing a clipped i16 bus cannot undo the lost dynamic range.
         mix.into_iter().map(|v|(v*host_gain).clamp(-32768.0,32767.0) as i16).collect()
@@ -372,7 +387,8 @@ impl AudioState{
         let bytes=(CHUNK*4) as u32;
         // SDL owns copied samples, never the guest's memory or Rust state.
         for _ in 0..3{
-            if unsafe{recoil_audio_queued(self.host)}>=2*bytes{break;}
+            let queued=unsafe{recoil_audio_queued(self.host)};
+            if queued>=2*bytes{break;}
             let gain=*self.host_gain.get_or_insert_with(|| {
                 std::env::var("RECOIL_AUDIO_VOLUME").ok()
                     .and_then(|value| value.parse::<u32>().ok())
@@ -384,8 +400,10 @@ impl AudioState{
                 eprintln!("DSOUND_OUTPUT queue failed; audio disabled");
                 unsafe{recoil_audio_close(self.host)};self.host=0;
                 for b in self.buffers.values_mut(){b.playing=false;}
+                self.cd.fail();
                 break;
             }
+            self.cd.queued(queued.saturating_add(bytes));
         }
     }
 }

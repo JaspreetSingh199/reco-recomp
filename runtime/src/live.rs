@@ -461,6 +461,9 @@ impl Window {
                     // queue chunk. Already queued samples remain untouched.
                     crt.audio.set_window_focus(self.focused);
                     crt.audio.pump();
+                    for (target,status,device) in crt.audio.cd_notifications(){
+                        dispatch::push_guest_message(crt,target,0x03b9,status,device);
+                    }
                     return Ok(true);
                 }
                 1 => return Ok(false),

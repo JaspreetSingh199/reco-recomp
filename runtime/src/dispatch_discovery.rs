@@ -13307,26 +13307,30 @@ impl GuestCallRegistry {
             InternalProvider::WinmmTimeGetTime | InternalProvider::KernelGetTickCount => Ok(
                 ProviderReturn::U32(crt.time_origin.elapsed().as_millis() as u32),
             ),
-            InternalProvider::WinmmAuxGetDevCapsA
-            | InternalProvider::WinmmAuxGetVolume
-            | InternalProvider::WinmmAuxSetVolume => Ok(ProviderReturn::U32(MMSYSERR_BADDEVICEID)),
-            InternalProvider::WinmmAuxGetNumDevs => Ok(ProviderReturn::U32(0)),
+            InternalProvider::WinmmAuxGetDevCapsA | InternalProvider::WinmmAuxGetVolume |
+            InternalProvider::WinmmAuxSetVolume | InternalProvider::WinmmAuxGetNumDevs => {
+                #[cfg(feature="interactive")]
+                let enabled=crt.live.is_some() && std::env::var_os("RECOIL_AUDIO").is_some();
+                #[cfg(not(feature="interactive"))]
+                let enabled=false;
+                let method=match registration.implementation {
+                    InternalProvider::WinmmAuxGetNumDevs=>0,
+                    InternalProvider::WinmmAuxGetDevCapsA=>1,
+                    InternalProvider::WinmmAuxGetVolume=>2,
+                    _=>3,
+                };
+                audio::result(crt.audio.cd_aux(io,method,&frame.arguments,enabled))
+            }
             InternalProvider::WinmmMciSendCommandA => {
-                let device = frame.arguments[0];
-                let command = frame.arguments[1];
-                if std::env::var_os("RECOIL_MCI_TRACE").is_some() {
-                    eprintln!(
-                        "MCI_UNAVAILABLE device={device:#010x} command={command:#06x} flags={:#010x}",
-                        frame.arguments[2]
-                    );
+                #[cfg(feature="interactive")]
+                let enabled=crt.live.is_some() && std::env::var_os("RECOIL_AUDIO").is_some();
+                #[cfg(not(feature="interactive"))]
+                let enabled=false;
+                let result=crt.audio.mci(io,&frame.arguments,enabled);
+                if std::env::var_os("RECOIL_MCI_TRACE").is_some(){
+                    eprintln!("MCI device={:#x} command={:#x} flags={:#x} result={result:?}",frame.arguments[0],frame.arguments[1],frame.arguments[2]);
                 }
-                // MCI_OPEN addresses device zero, not an already opened ID.
-                // No real CD audio transport is exposed. Distinguish unavailable
-                // device from a subsequent command on an invalid handle.
-                if command==0x0803 && device==0 {
-                    return Ok(ProviderReturn::U32(MCIERR_DEVICE_NOT_INSTALLED));
-                }
-                Ok(ProviderReturn::U32(MCIERR_INVALID_DEVICE_ID))
+                audio::result(result)
             }
             InternalProvider::WinmmMciGetErrorStringA => {
                 let error = frame.arguments[0];
