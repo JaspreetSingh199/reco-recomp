@@ -137,6 +137,7 @@ static int pack_depth_region(struct gpu_target *t,int x,int gl_y,int w,int h,uin
     glViewport(0,0,t->width,t->height);
     glEnable(GL_SCISSOR_TEST);glScissor(x,gl_y,w,h);
     glDisable(GL_DEPTH_TEST);glDepthMask(GL_FALSE);
+    GLboolean dither=glIsEnabled(GL_DITHER);
     glDisable(GL_BLEND);glDisable(GL_DITHER);glDisable(GL_CULL_FACE);
     glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
     glUseProgram(t->depth_pack_program);
@@ -151,6 +152,9 @@ static int pack_depth_region(struct gpu_target *t,int x,int gl_y,int w,int h,uin
     glReadPixels(x,gl_y,w,h,GL_RGBA,GL_UNSIGNED_BYTE,t->depth_pack_pixels);
     glBindTexture(GL_TEXTURE_2D,0);
     glDisable(GL_SCISSOR_TEST);glDepthMask(GL_TRUE);
+    // Depth bytes require no dithering, but do not change the normal
+    // scene's color policy, including on probe or readback failure.
+    if(dither)glEnable(GL_DITHER);
     if(glGetError()!=GL_NO_ERROR)return 0;
     for(size_t i=0;i<count;i++)
         out[i]=(uint16_t)((uint16_t)t->depth_pack_pixels[i*4]|((uint16_t)t->depth_pack_pixels[i*4+1]<<8));

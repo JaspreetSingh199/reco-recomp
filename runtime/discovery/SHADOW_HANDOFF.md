@@ -4024,3 +4024,32 @@ P0 status (validation deferred):
 | Depth and occlusion | Partial | Unsupported-driver fallback and practical fidelity/performance |
 
 8 Done, 8 Partial, 0 Pending (50%). Fish regression: `cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu custom_screen_origin_matches_extended_render_height -- --nocapture`; run batch 56/58 briefing, batch 60 CPU text, batch 59/61 depth tests when hardware is available. Visual checklist: compare original 800x600 / 1024x768 against 1280x720 / 1920x1080, verify full backgrounds and click each displayed custom menu/briefing control, including nested controls. Defer build, tests and gameplay; no CI, main, P1/P2, bundled game files or ownership bypass.
+
+
+### P0 batch 63 — correct custom-screen anchor policy and isolate depth packing state
+- [x] **Supersedes batch 62's horizontal translation.** Rechecked supplied reRECOIL changelog (Pasted text 20261228-192332, resolution/menu entry): menus at new resolutions explicitly retain left alignment and vertical centering. Owner selector-7 constructor already has x=0. Preserve that original store and the prior y=(height-480)/2 policy, verifying the full adjacent XY signature; modify only the original Y immediate. Remove batch 62's unnecessary horizontal thunk. Do not claim all controls scale or that a centered 1024-wide canvas is the desired design. The five verified shared-origin readers from batch 62 remain relevant for subsequent ownership-aware DPI work.
+- [x] Updated native regression to require byte-for-byte preservation of the x-anchor store and original modes, exact y at extended modes, and no mutations on a signature mismatch in either store.
+- [x] Preserve the normal GLES2 dithering state during optional Z16-to-color byte packing, including error paths and first-use precision probes. Exact depth pack still disables dithering only for its own pass. The existing depth seed/color/target-switch regression remains the relevant driver check.
+- P0 custom menus, briefing, hitboxes and depth remain Partial; no status promotion. Current missing evidence: full owner-installed custom screen image/config and state geometry, semantic NANITE/SENSOR child placement and CPU draws, retail rear-view and Signal Lost lifecycle, and exact depth support/performance on actual drivers. No speculative changes to those unmapped parts.
+
+P0 status (validation deferred):
+| Task | Status | Remaining |
+| --- | --- | --- |
+| HUD semantic anchoring | Partial | Additional semantic objects |
+| Widescreen backgrounds | Done | Retail validation |
+| Weapon panel | Done | Retail validation |
+| Health/shield | Done | Retail validation |
+| Ammunition | Done | Retail validation |
+| Timer | Done | Retail validation |
+| Reticle | Done | Retail validation |
+| Rear-view camera | Partial | Retail lifecycle |
+| CPU HUD | Partial | Additional CPU-painted objects |
+| Bitmap text | Done | Retail validation |
+| Custom menus | Partial | Left anchor preserved; DPI/image state/layout coverage |
+| Mission briefing | Partial | Shared vertical origin and paired text; full background/control layout |
+| Hitboxes | Partial | Matching scaled custom-control bounds and pointer comparison |
+| Signal Lost | Partial | Visual effect/lifecycle not established |
+| Transparency | Done | Retail/provider validation |
+| Depth and occlusion | Partial | Exact NV/OES path; unsupported-driver fallback and practical fidelity/performance |
+
+8 Done, 8 Partial, 0 Pending (50%). Deferred Fish: `cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu custom_screen_origin_matches_extended_render_height -- --nocapture`; `env RECOIL_D3D2_DEPTH_PACK=1 cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu --features interactive,d3d2-gpu-test depth16_readback_ -- --nocapture --test-threads=1`; repeat with RECOIL_D3D2_DEPTH_UPLOAD=0 and compare color with default no-export. Prior CPU text, briefing and Signal Lost tests still required. No compilation, regression execution, gameplay, CI, P1/P2, bundled retail assets or ownership changes.

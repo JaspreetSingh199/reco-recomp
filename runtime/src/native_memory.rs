@@ -1799,24 +1799,12 @@ recoil_timer_layout_end:
             Self::patch_hud_background_scale(&mut code,start,scale,height)?;
             self.map_thunks(&code)
         }
-        // Selector 7's constructor initializes a shared custom-screen
-        // origin (0,144). The object binders at 4b9bf2, 4b9cbf, 4b9dfa,
-        // 4ba165 and 4b5a25 use both fields before positioning graphics,
-        // interactive buttons, text and nested controls. At extended
-        // resolutions retain the 1024x768 reference layout and add half
-        // the extra space on either axis. Never shift only the final blit.
-        fn custom_screen_origin_code(width:u32,height:u32)->Vec<u8>{
-            let mut code=Vec::with_capacity(21);
-            // mov dword ptr [esi+a944],x; mov dword ptr [esi+a948],y; ret.
-            // Preserve flags and all registers, matching the original stores.
-            for (offset,value) in [(0xa944u32,(width-1024)/2),(0xa948,(height-480)/2)] {
-                code.extend_from_slice(&[0xc7,0x86]);
-                code.extend_from_slice(&offset.to_le_bytes());
-                code.extend_from_slice(&value.to_le_bytes());
-            }
-            code.push(0xc3);
-            code
-        }
+        // Selector 7 initializes the shared origin (0,144); graphics,
+        // animated buttons, text and nested controls all consume both
+        // fields before positioning. Keep left anchoring (also the
+        // reference compatibility changelog's stated intent) and center
+        // the original 480-high layout vertically. Verify the adjacent
+        // x store as well before modifying only the y immediate.
         pub(crate) fn install_custom_screen_origin(&mut self,width:u32,height:u32)->Result<(),String>{
             let (_,extended)=render_mode_plan(width,height).ok_or("unsupported custom screen mode")?;
             if !extended{return Ok(());}
@@ -1828,13 +1816,10 @@ recoil_timer_layout_end:
                 unsafe{std::slice::from_raw_parts(site as *const u8,expected.len())}!=expected.as_slice(){
                 return Err("custom screen origin signature mismatch".into());
             }
-            let thunk=self.map_thunks(&Self::custom_screen_origin_code(width,height))?;
-            let mut patch=[0x90u8;16];
-            patch[0]=0xe8;
-            patch[1..5].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
+            let origin=(height-480)/2;
             let page=(site & !4095) as *mut c_void;
             if unsafe{mprotect(page,4096,3)}!=0{return Err("custom screen origin protection failed".into());}
-            unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,patch.len());}
+            unsafe{std::ptr::copy_nonoverlapping(origin.to_le_bytes().as_ptr(),(site+12) as *mut u8,4);}
             if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
             Ok(())
         }
@@ -2103,43 +2088,28 @@ recoil_timer_layout_end:
     #[test]
     fn custom_screen_origin_matches_extended_render_height(){
         let expected=[0x89,0xbe,0x44,0xa9,0,0,0xc7,0x86,0x48,0xa9,0,0,0x90,0,0,0];
-        for (w,h,x,y) in [(800,600,0u32,144u32),(1024,768,0,144),(1280,720,128,120),
-                           (1280,800,128,160),(1920,1080,448,300),(3840,2160,1408,840)]{
+        for (w,h,y) in [(800,600,144u32),(1024,768,144),(1280,720,120),
+                           (1280,800,160),(1920,1080,300),(3840,2160,840)]{
             let mut m=LiveMemory::default();
             let mut page=vec![0x90u8;4096];
             page[0x6c6..0x6d6].copy_from_slice(&expected);
-            page[0x6d6]=0xc3; // Synthetic constructor continuation.
             m.map_image(0x004b9000,&page,&[5]).unwrap();
             m.install_custom_screen_origin(w,h).unwrap();
             let code=unsafe{std::slice::from_raw_parts(0x004b9000 as *const u8,4096)};
-            if w<=1024 {assert_eq!(code,page.as_slice());continue;}
-            assert_eq!(&code[..0x6c6],&page[..0x6c6]);
-            assert_eq!(code[0x6c6],0xe8);
-            assert_eq!(&code[0x6cb..0x6d6],&[0x90u8;11]);
-            assert_eq!(&code[0x6d6..],&page[0x6d6..]);
-            let thunk=0x004b96cbu32.wrapping_add(u32::from_le_bytes(code[0x6c7..0x6cb].try_into().unwrap()));
-            let data=unsafe{std::slice::from_raw_parts(thunk as *const u8,21)};
-            assert_eq!(data,LiveMemory::custom_screen_origin_code(w,h).as_slice());
-            // Execute the patched site with ESI pointing at synthetic object.
-            // Wrapper uses an absolute call and restores the caller's ESI.
-            let mut wrapper=vec![0x56,0x8b,0x74,0x24,0x08,0xb8];
-            wrapper.extend_from_slice(&0x004b96c6u32.to_le_bytes());
-            wrapper.extend_from_slice(&[0xff,0xd0,0x5e,0xc3]);
-            let run:extern "C" fn(*mut u32)=unsafe{std::mem::transmute(m.map_thunks(&wrapper).unwrap())};
-            let mut object=vec![0x11223344u32;0xa950/4];
-            run(object.as_mut_ptr());
-            assert_eq!((object[0xa944/4],object[0xa948/4]),(x,y));
-            assert_eq!(object[0xa940/4],0x11223344);
-            assert_eq!(object[0xa94c/4],0x11223344);
+            page[0x6d2..0x6d6].copy_from_slice(&y.to_le_bytes());
+            // The left-anchor store, all surrounding bytes and original
+            // selectors must remain byte-for-byte identical.
+            assert_eq!(code,page.as_slice());
         }
-        // A mismatch in either of the two stores must leave both untouched.
-        let mut m=LiveMemory::default();
-        let mut page=vec![0x90u8;4096];
-        page[0x6c6..0x6d6].copy_from_slice(&expected);
-        page[0x6c6]^=1;
-        m.map_image(0x004b9000,&page,&[5]).unwrap();
-        assert!(m.install_custom_screen_origin(1920,1080).is_err());
-        assert_eq!(unsafe{std::slice::from_raw_parts(0x004b9000 as *const u8,4096)},page.as_slice());
+        for corrupt in [0x6c6,0x6cc]{
+            let mut m=LiveMemory::default();
+            let mut page=vec![0x90u8;4096];
+            page[0x6c6..0x6d6].copy_from_slice(&expected);
+            page[corrupt]^=1;
+            m.map_image(0x004b9000,&page,&[5]).unwrap();
+            assert!(m.install_custom_screen_origin(1920,1080).is_err());
+            assert_eq!(unsafe{std::slice::from_raw_parts(0x004b9000 as *const u8,4096)},page.as_slice());
+        }
     }
 
     #[test]
