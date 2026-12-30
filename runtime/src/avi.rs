@@ -327,6 +327,26 @@ impl AviStreamHandle {
         self.file.bytes.get(start..end)
     }
 
+    /// Bounded decode start for retail IV50 seeking. Sequential playback
+    /// needs no reset; a backward/large seek restarts at an indexed keyframe
+    /// (or the beginning of a stream without an index).
+    pub fn movie_replay_start(&self,target:usize,previous:Option<usize>)->Option<(usize,bool)>{
+        const MAX_REPLAY:usize=256;
+        let header=self.header()?;
+        if header.stream_type!=*b"vids"||header.codec!=*b"IV50"||target>=header.length as usize{return None;}
+        if let Some(last)=previous{
+            if target>last&&target-last<=MAX_REPLAY&&self.variable_sample_bytes(target).is_some(){return Some((last+1,false));}
+        }
+        let mut keyframe=0;
+        let mut found=false;
+        for (index,sample) in self.file.samples.iter().filter(|s|s.stream_index as usize==self.stream_index).enumerate().take(target+1){
+            if sample.is_keyframe(){keyframe=index;}
+            if index==target{found=true;}
+        }
+        if !found||target-keyframe>=MAX_REPLAY{return None;}
+        Some((keyframe,true))
+    }
+
     /// Total indexed byte length across all chunks for this stream.
     pub fn stream_byte_len(&self) -> Option<u64> {
         let mut total = 0u64;
@@ -1082,6 +1102,9 @@ fn chunk_bounds(
 }
 
 #[cfg(test)]
+pub(crate) fn synthetic_iv50_movie()->OwnedAviFile{tests::synthetic_iv50_movie()}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1662,6 +1685,14 @@ mod tests {
         }
     }
 
+    pub(super) fn synthetic_iv50_movie()->OwnedAviFile{
+        let vh=stream_header_bytes(b"vids",b"IV50",1,30,0,3,0);
+        let vf=video_format_bytes(320,240,b"IV50",&[]);
+        let strl=strl_chunk(&[(b"strh",&vh),(b"strf",&vf)]);
+        OwnedAviFile::parse(avi_from_chunks(&[hdrl_list_chunk(&[strl]),movi_list_chunk(&[
+            sample_chunk(b"00dc",b"A"),sample_chunk(b"00dc",b"BB"),sample_chunk(b"00dc",b"CCC")])])).unwrap()
+    }
+
     fn standard_video_audio_strls() -> Vec<Vec<u8>> {
         let vh = stream_header_bytes(b"vids", b"cvid", 1_001, 30_000, 0, 10, 0);
         let vf = video_format_bytes(320, 240, b"cvid", &[]);
@@ -1886,6 +1917,14 @@ mod tests {
         assert!(!samples[2].is_keyframe());
         assert_eq!(samples[3].index_flags, Some(0));
         assert!(!samples[3].is_keyframe());
+        let mut owned=OwnedAviFile::parse(file).unwrap();
+        owned.streams[0].header.codec=*b"IV50";
+        let mut state=AviState::default();
+        let handle=state.open_stream(owned,0).unwrap();
+        let stream=state.stream(handle).unwrap();
+        assert_eq!(stream.movie_replay_start(1,Some(0)),Some((1,false)));
+        assert_eq!(stream.movie_replay_start(1,None),Some((0,true)));
+        assert_eq!(stream.movie_replay_start(0,Some(1)),Some((0,true)));
     }
 
     #[test]

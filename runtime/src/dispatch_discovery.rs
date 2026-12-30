@@ -14116,7 +14116,10 @@ impl GuestCallRegistry {
                             .map_err(DispatchError::GuestIo)?;
                     }
                     if buffer!=0 && header.stream_type==*b"vids"{
-                        crt.msvfw.record_video_read(buffer,u32::from_le_bytes(header.codec),byte_count as u32);
+                        let origin=(header.codec==*b"IV50" && frame.return_address==0x004643e2 &&
+                            io.read_bytes(0x004643dd,7).is_ok_and(|b|b==[0xe8,0xea,0x1f,0x06,0,0x85,0xc0]))
+                            .then_some(crate::vfw::VideoReadOrigin{stream:stream_handle,index:relative_index});
+                        crt.msvfw.record_video_read_at(buffer,u32::from_le_bytes(header.codec),byte_count as u32,origin);
                     }
                     return Ok(ProviderReturn::U32(0));
                 }
@@ -14260,10 +14263,12 @@ impl GuestCallRegistry {
                             if crt.msvfw.hic(handle).is_some_and(|e|e.driver_id!=0) {
                                 // Consume the one-shot sample length only on
                                 // a valid, opened decoder's frame attempt.
-                                let recent_size=crt.msvfw.take_video_read(input_data,handler);
+                                let recent=crt.msvfw.take_video_read_at(input_data,handler);
+                                let recent_size=recent.map(|(size,_)|size);
+                                let origin=recent.and_then(|(_,origin)|origin);
                                 if let Some((input_size,output_size))=vfw_frame_sizes(io,input_format,output_format,recent_size) {
                                     return Ok(ProviderReturn::VfwFrame(crate::vfw::VfwFrameCall{
-                                        handle,flags,input_format,input_data,input_size,input_size_override:recent_size.is_some(),output_format,output_data,output_size,
+                                        handle,flags,input_format,input_data,input_size,input_size_override:recent_size.is_some(),movie_origin:origin,output_format,output_data,output_size,
                                     }));
                                 }
                                 crate::vfw::ICERR_BADPARAM

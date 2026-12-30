@@ -91,6 +91,8 @@ pub struct VfwHandle {
     in_flight: Option<VfwDriverCall>,
     lifecycle_busy: bool,
     last_decoded_output:Option<(u32,u32)>,
+    last_movie_position:Option<VideoReadOrigin>,
+    decoder_dirty:bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,10 +111,14 @@ pub struct VfwFrameCall {
     pub input_data:u32,
     pub input_size:u32,
     pub input_size_override:bool,
+    pub movie_origin:Option<VideoReadOrigin>,
     pub output_format:u32,
     pub output_data:u32,
     pub output_size:u32,
 }
+
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub struct VideoReadOrigin {pub stream:u32,pub index:usize}
 
 impl VfwFrameCall {
     pub fn bytes(&self)->[u8;24]{
@@ -155,7 +161,7 @@ pub struct VfwState {
     next_handle: u32,
     attached_modules: BTreeSet<u32>,
     quarantined_modules: BTreeSet<u32>,
-    last_video_read:Option<(u32,u32,u32)>,
+    last_video_read:Option<(u32,u32,u32,Option<VideoReadOrigin>)>,
 }
 
 impl Default for VfwState {
@@ -254,6 +260,8 @@ impl VfwState {
                 in_flight: None,
                 lifecycle_busy: false,
                 last_decoded_output:None,
+                last_movie_position:None,
+                decoder_dirty:false,
             },
         );
         Some(handle)
@@ -274,11 +282,17 @@ impl VfwState {
 
     pub fn clear_video_read(&mut self){self.last_video_read=None;}
     pub fn record_video_read(&mut self,buffer:u32,handler:u32,bytes:u32){
-        self.last_video_read=(buffer!=0).then_some((buffer,handler,bytes));
+        self.record_video_read_at(buffer,handler,bytes,None);
     }
     pub fn take_video_read(&mut self,buffer:u32,handler:u32)->Option<u32>{
-        let (b,h,len)=self.last_video_read.take()?;
-        (b==buffer&&h==handler).then_some(len)
+        self.take_video_read_at(buffer,handler).map(|(len,_)|len)
+    }
+    pub fn record_video_read_at(&mut self,buffer:u32,handler:u32,bytes:u32,origin:Option<VideoReadOrigin>){
+        self.last_video_read=(buffer!=0).then_some((buffer,handler,bytes,origin));
+    }
+    pub fn take_video_read_at(&mut self,buffer:u32,handler:u32)->Option<(u32,Option<VideoReadOrigin>)>{
+        let (b,h,len,origin)=self.last_video_read.take()?;
+        (b==buffer&&h==handler).then_some((len,origin))
     }
 
     pub fn codec_available(&self,stream:u32,handler:u32)->bool{
@@ -326,7 +340,7 @@ impl VfwState {
         let e=self.handles.get_mut(&handle).ok_or(VfwError::InvalidHandle)?;
         if !e.lifecycle_busy||e.driver_id==0{return Err(VfwError::InvalidState);}
         if closed{self.handles.remove(&handle);}else{
-            if ended{e.state=VfwHandleState::Located;e.last_decoded_output=None;}
+            if ended{e.state=VfwHandleState::Located;e.last_decoded_output=None;e.last_movie_position=None;e.decoder_dirty=false;}
             e.lifecycle_busy=false;
         }
         Ok(())
@@ -479,6 +493,8 @@ impl VfwState {
             .get_mut(&call.handle)
             .ok_or(VfwError::InvalidHandle)?;
         entry.last_decoded_output=None;
+        entry.last_movie_position=None;
+        entry.decoder_dirty=false;
         match call.operation {
             VfwDriverOperation::BeginDecompress => {
                 entry.state = VfwHandleState::DecompressInitialized;
@@ -513,7 +529,8 @@ impl VfwState {
         if e.driver_id==0||e.lifecycle_busy||e.in_flight.is_some(){return Err(VfwError::InvalidState);}
         let e=e.clone();
         self.begin_frame(request.handle)?;
-        self.handles.get_mut(&request.handle).unwrap().last_decoded_output=None;
+        let live=self.handles.get_mut(&request.handle).unwrap();
+        live.last_decoded_output=None;live.last_movie_position=None;live.decoder_dirty=true;
         Ok(e)
     }
 
@@ -545,10 +562,21 @@ impl VfwState {
         }
         Ok(())
     }
+    pub fn movie_cursor(&self,request:&VfwFrameCall)->(Option<VideoReadOrigin>,bool){
+        let Some(entry)=self.hic(request.handle) else{return (None,false);};
+        let matches=entry.last_decoded_output==Some((request.output_data,request.output_size));
+        (if matches{entry.last_movie_position}else{None},entry.decoder_dirty)
+    }
+    pub fn note_repeat(&mut self,request:&VfwFrameCall)->Result<(),VfwError>{
+        self.repeat_frame(request)?;
+        self.handles.get_mut(&request.handle).unwrap().last_movie_position=request.movie_origin;
+        Ok(())
+    }
     pub fn complete_frame(&mut self,request:&VfwFrameCall,success:bool)->Result<(),VfwError>{
         self.end_frame(request.handle)?;
-        self.handles.get_mut(&request.handle).unwrap().last_decoded_output=
-            success.then_some((request.output_data,request.output_size));
+        let entry=self.handles.get_mut(&request.handle).unwrap();
+        entry.last_decoded_output=success.then_some((request.output_data,request.output_size));
+        entry.last_movie_position=if success{request.movie_origin}else{None};
         Ok(())
     }
 
@@ -779,7 +807,7 @@ mod tests {
         state.reserve_open(h).unwrap();
         state.finish_open(h,1).unwrap();
         state.begin_decompress(h,0x100,0x200).unwrap();
-        let frame=VfwFrameCall{handle:h,flags:0,input_format:0x100,input_data:0x300,input_size:16,input_size_override:false,
+        let frame=VfwFrameCall{handle:h,flags:0,input_format:0x100,input_data:0x300,input_size:16,input_size_override:false,movie_origin:None,
             output_format:0x200,output_data:0x400,output_size:16};
         state.reserve_frame(&frame).unwrap();
         state.complete_frame(&frame,false).unwrap();
