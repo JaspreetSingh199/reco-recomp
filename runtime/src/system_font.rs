@@ -43,6 +43,20 @@ impl Font {
     pub fn glyph(&self, byte: u8) -> Option<&Glyph> {
         self.glyphs[byte as usize].as_ref().or(self.glyphs[b'?' as usize].as_ref())
     }
+    // The cell ascent is not a hard ink boundary (e.g. tall accents).
+    // This upper bound lets the rasterizer stop after its last visible line
+    // without dropping glyphs whose cells start below the clipped target.
+    pub fn upper_overhang(&self) -> i32 {
+        self.glyphs.iter().flatten().map(|g|g.top.saturating_sub(self.metrics.ascent))
+            .max().unwrap_or(0).max(0)
+    }
+    #[cfg(test)]
+    pub(crate) fn test_overhang_font() -> Self {
+        let mut glyphs:Vec<Option<Glyph>>=(0..256).map(|_|None).collect();
+        glyphs[b'A' as usize]=Some(Glyph{advance:2,left:0,top:5,width:1,rows:6,pixels:vec![255;6]});
+        Self{metrics:Metrics{height:4,ascent:3,descent:1,external_leading:0,
+            internal_leading:0,average:2,max_advance:2},resolved:"synthetic".into(),glyphs}
+    }
     pub fn missing(&self, bytes: &[u8]) -> usize {
         bytes.iter().filter(|&&b| self.glyphs[b as usize].is_none()).count()
     }

@@ -4798,3 +4798,30 @@ Verified retail SENSOR initializer call at 0x4103ff, routine 0x410d10 halves x/y
 
 ### P0 batch 73 — static screen images and absolute pointer
 Verified owner executable static-image binder 0x4b9c1a, explicit position site 0x4b9c3c and retail bounds recompute 0x4b9c5e. At explicit UI scale >100%, resize independent owned noncentered packed images only where the enlarged extent fits the target; keep retail position and bounds recompute, shared/animated/unsupported images unchanged. Live absolute motion and button paths now publish off-canvas (-1,-1) to guest cursor rather than retain stale last in-canvas location. Relative capture and original mode are unchanged. Added actual thunk ownership/fit/position and cursor invalidation regressions; assembly only checked with GNU as --32, no product build or gameplay. Custom menus, briefing and animated hitboxes remain Partial; full animation/layout overlap needs owner resource evidence. Validate `cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu static_menu_image_scales_only_owned_fitting_images -- --test-threads=1`; `cargo test --manifest-path runtime/Cargo.toml --features interactive absolute_pointer_leaving_canvas_invalidates_guest_cursor`; compare 100/150/200% and letterbox click behavior.
+
+
+### P0 batch 74 — CPU font clipping and implementation/validation split
+Optional system-font glyphs can extend above their nominal line cell. Use the font's actual maximum upper bearing overhang when deciding whether later lines can intersect the destination clip. This retains outlying pixels in both packed window regions and memory bitmaps; the fallback bitmap rasterizer retains the existing zero-overhang early exit. Added deterministic synthetic glyph clipping regression, independent of installed font packages. Validate `cargo test --manifest-path runtime/Cargo.toml system_font_ink_above_cell_survives_bottom_clip`.
+
+CPU HUD is now **Done — validation needed** for the runtime CPU drawing/composition providers (surface/window DC, packed-region writeback, text measurement and raster, CPU/GPU order). Additional retail-specific widget positioning remains tracked under HUD semantic anchoring, rather than duplicating CPU HUD provider work. Signal Lost is **Done — validation needed** for the identified transmission text/message provider and scaled text binder; actual persistent-symptom resolution is explicitly not established until gameplay. Reopen if the original symptom reproduces, capturing the briefing state transition rather than suppressing retail messages.
+
+| P0 task | Implementation | Remaining dependency |
+|---|---|---|
+| HUD semantic anchoring | Partial | Complete SENSOR/map/objective component DPI and relative placement |
+| Widescreen backgrounds | Done | Validation needed |
+| Weapon panel | Done | Validation needed |
+| Health/shield | Done | Validation needed |
+| Ammunition | Done | Validation needed |
+| Timer | Done | Validation needed |
+| Reticle | Done | Validation needed |
+| Rear-view camera | Partial | Actual retail viewport placement/projection/lifecycle evidence |
+| CPU HUD | Done | Validation needed; retail widget geometry tracked in HUD anchoring |
+| Bitmap text | Done | Validation needed |
+| Custom menus | Partial | Animated states and whole-screen layout/overlap |
+| Mission briefing | Partial | Full background/control layout/config evidence |
+| Hitboxes | Partial | Matching animated control bounds; pointer mapping integrated |
+| Signal Lost | Done | Validation needed; identified provider fix only, persistent symptom unconfirmed |
+| Transparency | Done | Validation needed |
+| Depth and occlusion | Partial | Drivers lacking exact Z16 import/export, actual scene sequences |
+
+10 Done / 6 Partial / 0 Pending (62.5% implementation-complete under the above scope). Every Done item needs deferred owner-PC validation. No Rust/C product compilation, regression execution or gameplay was performed. Both handoffs updated. Remaining partial items have actual code/evidence dependencies, not just unrun tests. Prior cumulative Fish commands still apply; add batch 72–74 targeted commands. No CI, P1/P2, main, replacement assets or ownership changes.

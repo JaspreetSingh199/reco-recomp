@@ -5812,6 +5812,10 @@ fn draw_menu_bar_surface(
 }
 
 /// Rasterize monochrome host glyphs into the existing BGRA staging surface.
+fn gdi_line_can_reach_clip(y:i32,clip_bottom:i32,upper_overhang:i32)->bool{
+    y.saturating_sub(upper_overhang)<clip_bottom
+}
+
 fn gdi_raster_system_line(pixels: &mut [u8], width: usize, clip: (i32,i32,i32,i32),
     x: i32, y: i32, bytes: &[u8], font: &crate::system_font::Font,
     color: [u8;4], background: Option<[u8;4]>) {
@@ -6168,12 +6172,13 @@ fn gdi_draw_text(
     let bold =
         matches!(crt.gdi_objects.get(&dc.font), Some(GdiObject::Font(font)) if font.weight >= 600);
     let target_width = target_width as usize;
+    let upper_overhang=system_font.as_ref().map_or(0,|f|f.upper_overhang());
 
     for (line_index, layout_line) in lines.iter().enumerate() {
         let line = &layout_line.bytes;
         let line_x=gdi_text_line_x(bounds,flags,layout_line.width);
         let y = start_y.saturating_add((line_index as i32).saturating_mul(line_height));
-        if y >= clip_bottom { break; }
+        if !gdi_line_can_reach_clip(y,clip_bottom,upper_overhang) { break; }
         if let Some(f) = system_font.as_ref() {
             gdi_raster_system_line(&mut pixels, target_width, (clip_left,clip_top,clip_right,clip_bottom),
                 line_x, y, line, f, text_color, opaque.then_some(background_color));
@@ -22382,6 +22387,23 @@ mod injected_command_tests {
             let value = u16::from_le_bytes([pixel[0], pixel[1]]);
             value & pixel_format.red_mask as u16 == pixel_format.red_mask as u16
         }));
+    }
+
+    #[test]
+    fn system_font_ink_above_cell_survives_bottom_clip(){
+        let f=crate::system_font::Font::test_overhang_font();
+        assert_eq!(f.upper_overhang(),2);
+        assert!(gdi_line_can_reach_clip(4,4,f.upper_overhang()));
+        assert!(gdi_line_can_reach_clip(5,4,f.upper_overhang()));
+        assert!(!gdi_line_can_reach_clip(6,4,f.upper_overhang()));
+        assert!(!gdi_line_can_reach_clip(4,4,0));
+        let mut pixels=vec![0u8;4*4*4];
+        let color=[10,20,30,255];
+        gdi_raster_system_line(&mut pixels,4,(0,0,4,4),1,4,b"A",&f,color,None);
+        for y in 0..4 {for x in 0..4{
+            let at=(y*4+x)*4;
+            assert_eq!(&pixels[at..at+4],if x==1&&y>=2{&color}else{&[0;4]});
+        }}
     }
 
     #[test]
