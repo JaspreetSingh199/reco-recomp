@@ -533,6 +533,8 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
     if sprite_verified{
         d.memory.install_difficulty_archive_lookup()?;
         d.memory.install_script_scroll_off_fix()?;
+        d.memory.install_pickup_instance_parser()?;
+        eprintln!("NATIVE_PICKUP_INSTANCE_PARSER enabled");
         eprintln!("NATIVE_SCRIPT_SCROLL_OFF_FIX enabled");
         eprintln!("NATIVE_DIFFICULTY_ARCHIVE_LOOKUP enabled");
     }

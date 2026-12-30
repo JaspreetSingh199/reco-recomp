@@ -4962,6 +4962,48 @@ recoil_timer_layout_end:
             if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
             Ok(())
         }
+        // Names are pu + three type digits + a variable decimal instance.
+        // Decode the two fields independently instead of atoi(name+2)/100.
+        fn pickup_name_parser_code()->[u8;119]{
+            [0x53,0x56,0x57,0x89,0xce,0x89,0xd7,0x31,0xdb,0x85,0xf6,0x74,0x61,0x66,0x81,0x3e,0x70,0x75,0x75,0x5a,0x8d,0x4e,0x02,0xba,0x03,0x00,0x00,0x00,0x0f,0xb6,0x01,0x83,0xe8,0x30,0x83,0xf8,0x09,0x77,0x47,0x6b,0xdb,0x0a,0x01,0xc3,0x41,0x4a,0x75,0xec,0x83,0xfb,0x28,0x73,0x39,0x31,0xc0,0x8d,0x56,0x18,0x80,0x39,0x00,0x74,0x2f,0x39,0xd1,0x73,0x2b,0x0f,0xb6,0x31,0x85,0xf6,0x74,0x20,0x83,0xee,0x30,0x83,0xfe,0x09,0x77,0x1c,0x3d,0xcc,0xcc,0xcc,0x0c,0x77,0x15,0x6b,0xc0,0x0a,0x01,0xf0,0x70,0x0e,0x3d,0xff,0xff,0xff,0x7f,0x74,0x07,0x41,0xeb,0xd5,0x89,0x1f,0xeb,0x05,0xb8,0xff,0xff,0xff,0xff,0x5f,0x5e,0x5b,0xc3]
+        }
+        pub(crate) fn install_pickup_instance_parser(&mut self)->Result<(),String>{
+            let site=0x0041db98u32;
+            let expected=[
+                0x8d,0x46,0x02,0x50,0xff,0x15,0xd8,0xc4,0x4c,0x00,0x8b,0xf8,0xb8,0x1f,0x85,0xeb,0x51,
+                0xf7,0xef,0xc1,0xfa,0x05,0x8b,0xca,0x83,0xc4,0x04,0xc1,0xe9,0x1f,0x03,0xd1,0x8b,0xca,0x8b,
+                0xc1,0xf7,0xd8,0xc1,0xe0,0x02,0x2b,0xc1,0x83,0xf9,0x28,0x8d,0x14,0x80,0x8d,0x3c,0x97,0x7e,
+                0x06,0x33,0xc0,0x5f,0x5e,0x5b,0xc3];
+            for (addr,signature) in [(site,expected.as_slice()),
+                (0x0041dae8,&[0x68,0xe0,0xc1,0x4d,0,0x52,0xff,0x15,0xc4,0xc5,0x4c,0][..]),
+                (0x0041dbd4,&[0x89,0x4e,0x1c,0xa1,0x30,0x33,0x4f,0][..]),
+                (0x0041dbf5,&[0x8b,0x50,0x14,0x8d,0x4f,0x01,0x3b,0xca,0x7e,0x03,0x89,0x48,0x14][..]) ]{
+                let (&base,(len,pages))=self.images.range(..=addr).next_back().ok_or("pickup parser image missing")?;
+                let off=(addr-base) as usize;
+                if off.checked_add(signature.len()).is_none_or(|end|end>*len)||off%4096+signature.len()>4096||
+                    pages[off/4096]!=5||unsafe{std::slice::from_raw_parts(addr as *const u8,signature.len())}!=signature{
+                    return Err("pickup instance parser signature mismatch".into());
+                }
+            }
+            // Guard the original generator format too; never change stored names.
+            if self.read_bytes(0x004dc1e0,11)?!=b"pu%03d%02d\0"{return Err("pickup name format mismatch".into());}
+            let parser=self.map_thunks(&Self::pickup_name_parser_code())?;
+            // ESI is the node, ECX type and EDI instance at the original
+            // success continuation; retain original object/id/counter logic.
+            let mut adapter=vec![0x6a,0,0x89,0xe2,0x89,0xf1,0xb8];
+            adapter.extend(parser.to_le_bytes());
+            adapter.extend([0xff,0xd0,0x59,0x89,0xc7,0x83,0xf8,0xff,0x75,0x06,0x68]);
+            adapter.extend(0x0041dbceu32.to_le_bytes());adapter.push(0xc3);
+            adapter.push(0x68);adapter.extend(0x0041dbd4u32.to_le_bytes());adapter.push(0xc3);
+            let thunk=self.map_thunks(&adapter)?;
+            let mut patch=[0xe9,0,0,0,0];
+            patch[1..].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
+            let page=(site&!4095) as *mut c_void;
+            if unsafe{mprotect(page,4096,3)}!=0{return Err("pickup parser code protection failed".into());}
+            unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,5);}
+            if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
+            Ok(())
+        }
         // Startup-only code fixup, before any guest thread executes.
         pub(crate) fn install_sprite_offset_fix(&mut self)->Result<(),String>{
             let site=0x004b9911u32;
@@ -6581,6 +6623,26 @@ recoil_timer_layout_end:
     }
     impl Drop for LiveMemory {
         fn drop(&mut self){for (&a,&(len,_)) in &self.regions{unsafe{munmap(a as *mut c_void,len);}} for (&a,(len,_)) in &self.images{unsafe{munmap(a as *mut c_void,*len);}}}
+    }
+
+    #[test]
+    fn pickup_parser_keeps_type_after_ninety_nine_instances(){
+        let mut memory=LiveMemory::default();
+        let entry=memory.map_thunks(&LiveMemory::pickup_name_parser_code()).unwrap();
+        let parse:extern "fastcall" fn(*const u8,*mut u32)->u32=unsafe{std::mem::transmute(entry)};
+        for (name,kind,instance) in [
+            ("pu00000",0,0),("pu00799",7,99),("pu007100",7,100),
+            ("pu039999999",39,999999),("pu0122147483646",12,2147483646)]{
+            let mut node=[0u8;24];node[..name.len()].copy_from_slice(name.as_bytes());
+            let mut ty=u32::MAX;assert_eq!(parse(node.as_ptr(),&mut ty),instance);assert_eq!(ty,kind);
+        }
+        for name in ["pu04000","pu0x001","pu003","xx00200","pu001-1","pu0012147483647","pu00199999999999"]{
+            let mut node=[0u8;24];node[..name.len()].copy_from_slice(name.as_bytes());
+            let mut ty=123;assert_eq!(parse(node.as_ptr(),&mut ty),u32::MAX);assert_eq!(ty,123);
+        }
+        let mut node=[b'1';24];node[..5].copy_from_slice(b"pu001");
+        let mut ty=123;assert_eq!(parse(node.as_ptr(),&mut ty),u32::MAX);assert_eq!(ty,123);
+        assert!(memory.install_pickup_instance_parser().is_err());
     }
 
     #[test]
