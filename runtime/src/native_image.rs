@@ -536,6 +536,7 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
         d.memory.install_pickup_instance_parser()?;
         d.memory.install_scene_skip_input_fix()?;
         d.memory.install_finale_skip()?;
+        d.memory.install_palette_attachment_fix()?;
         eprintln!("NATIVE_FINALE_SKIP enabled");
         eprintln!("NATIVE_SCENE_SKIP_INPUT_FIX enabled");
         eprintln!("NATIVE_PICKUP_INSTANCE_PARSER enabled");

@@ -5087,6 +5087,65 @@ recoil_timer_layout_end:
             }
             Ok(())
         }
+
+        // The two archive loaders attach a shared palette to a newly loaded
+        // image. Its original embedded palette may have been allocated by
+        // the image reader; release only owned storage, never shared palette
+        // or the independent alpha mask. Preserve all other flags.
+        const PALETTE_ATTACH_SITES:[(u32,&'static [u8]);2]=[
+            (0x0046ddd0,&[0x8b,0x46,0x18,0x85,0xc0,0x74,0x19]),
+            (0x0046d9ea,&[0xa1,0x7c,0xd7,0x53,0,0x8b,0x0c,0x90,0x89,0x4b,0x18]),
+        ];
+        fn palette_attach_code(fallback:bool)->Vec<u8>{
+            let mut code=Vec::new();
+            let reg=if fallback{3}else{6}; // EBX / ESI image descriptor
+            let resume=if fallback{0x0046d9f5u32}else{0x0046de0c};
+            if fallback{
+                code.extend([0xa1,0x7c,0xd7,0x53,0,0x8b,0x0c,0x90]);
+            }else{
+                code.extend([0x8b,0x97,0xa0,0,0,0,0x8b,0x45,0x24,0x03,0xd0,
+                    0xa1,0x7c,0xd7,0x53,0,0x8b,0x0c,0x90]);
+            }
+            code.extend([0x85,0xc0|(reg<<3)|reg,0x74,0]);let null=code.len()-1;
+            code.extend([0x8b,0x40|reg,0x18,0x85,0xc0,0x74,0]);let mut retain=vec![code.len()-1];
+            code.extend([0x39,0xc8,0x74,0]);retain.push(code.len()-1);
+            code.extend([0xf6,0x40|reg,9,0x80,0x74,0]);retain.push(code.len()-1);
+            code.extend([0xf6,0x40|reg,9,0x10,0x75,0]);retain.push(code.len()-1);
+            code.extend([0x51,0x50,0xff,0x15,0xb4,0xc5,0x4c,0,0x83,0xc4,4,0x59]);
+            let attach=code.len();
+            for off in retain{code[off]=(attach-off-1) as u8;}
+            code.extend([0x80,0x60|reg,9,0x7f,0x66,0xc7,0x40|reg,0x0e,0,1,
+                0x89,0x48|reg,0x18]);
+            code[null]=(code.len()-null-1) as u8;
+            code.push(0x68);code.extend(resume.to_le_bytes());code.push(0xc3);code
+        }
+        pub(crate) fn install_palette_attachment_fix(&mut self)->Result<(),String>{
+            for (site,expected) in Self::PALETTE_ATTACH_SITES.into_iter().chain([
+                (0x0046ddc1,&[0xe8,0xaa,0x11,0,0][..]),
+                (0x0046ddf0,&[0x66,0xc7,0x46,0x0e,0,1][..]),
+                (0x0046de09,&[0x89,0x4e,0x18][..]),
+                (0x0046d9d3,&[0xe8,0x98,0x15,0,0][..]),
+                (0x0046ed23,&[0xf6,0x46,9,0x40][..]),
+                (0x0046ed45,&[0x8a,0x4e,9,0xf6,0xc1,0x80,0x74,0x1a,0xf6,0xc1,0x10][..]),
+            ]){
+                let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("palette attachment image missing")?;
+                let off=(site-base) as usize;
+                if off.checked_add(expected.len()).is_none_or(|end|end>*len)||off%4096+expected.len()>4096||
+                   pages[off/4096]!=5||unsafe{std::slice::from_raw_parts(site as *const u8,expected.len())}!=expected{
+                    return Err("palette attachment signature mismatch".into());
+                }
+            }
+            let thunks=[self.map_thunks(&Self::palette_attach_code(false))?,self.map_thunks(&Self::palette_attach_code(true))?];
+            for ((site,original),thunk) in Self::PALETTE_ATTACH_SITES.into_iter().zip(thunks){
+                let mut patch=vec![0x90;original.len()];patch[0]=0xe9;
+                patch[1..5].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
+                let page=(site&!4095) as *mut c_void;
+                if unsafe{mprotect(page,4096,3)}!=0{return Err("palette attachment protection change failed".into());}
+                unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,patch.len());}
+                if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
+            }
+            Ok(())
+        }
         // Both retail movie update paths truncate dwRate/dwScale to integer
         // FPS. Use the original stream header fraction, and bypass playback
         // when initialization never published the active video controller.
@@ -7214,6 +7273,34 @@ recoil_timer_layout_end:
         m.map_image(0x004a3000,&factory,&[5]).unwrap();
         m.install_movie_audio_guards().unwrap();
         for (site,_) in LiveMemory::MOVIE_AUDIO_SITES{assert_eq!(m.read_bytes(site,1).unwrap(),[0xe9]);}
+    }
+
+
+    #[test]
+    fn palette_attachment_guards_preserve_alpha_flags_and_shared_storage(){
+        for fallback in [false,true]{
+            let code=LiveMemory::palette_attach_code(fallback);
+            let reg=if fallback{3}else{6};
+            assert!(code.windows(4).any(|w|w==[0xf6,0x40|reg,9,0x80]));
+            assert!(code.windows(4).any(|w|w==[0xf6,0x40|reg,9,0x10]));
+            assert!(code.windows(4).any(|w|w==[0x80,0x60|reg,9,0x7f]));
+            assert!(code.windows(6).any(|w|w==[0x66,0xc7,0x40|reg,0x0e,0,1]));
+            assert!(!code.windows(4).any(|w|w==[0x80,0x60|reg,9,0xbf]));
+        }
+        let base=0x0046d000u32;let mut image=vec![0u8;8192];
+        for (site,bytes) in LiveMemory::PALETTE_ATTACH_SITES.into_iter().chain([
+            (0x0046ddc1,&[0xe8,0xaa,0x11,0,0][..]),
+            (0x0046ddf0,&[0x66,0xc7,0x46,0x0e,0,1][..]),
+            (0x0046de09,&[0x89,0x4e,0x18][..]),
+            (0x0046d9d3,&[0xe8,0x98,0x15,0,0][..]),
+            (0x0046ed23,&[0xf6,0x46,9,0x40][..]),
+            (0x0046ed45,&[0x8a,0x4e,9,0xf6,0xc1,0x80,0x74,0x1a,0xf6,0xc1,0x10][..]),
+        ]){
+            let off=(site-base) as usize;image[off..off+bytes.len()].copy_from_slice(bytes);
+        }
+        let mut m=LiveMemory::default();m.map_image(base,&image,&[5,5]).unwrap();
+        m.install_palette_attachment_fix().unwrap();
+        for (site,_) in LiveMemory::PALETTE_ATTACH_SITES{assert_eq!(m.read_bytes(site,1).unwrap(),[0xe9]);}
     }
 
     #[test]
