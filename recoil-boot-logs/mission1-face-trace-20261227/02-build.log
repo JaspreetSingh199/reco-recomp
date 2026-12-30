@@ -1,0 +1,509 @@
+   Compiling recoil-runtime v0.1.0 (/home/jaspreets/Desktop/HW/reco-recomp/runtime)
+warning: unused import: `DispatchError`
+  --> src/cpu.rs:11:19
+   |
+11 |         CrtState, DispatchError, GuestCallFrame, GuestCallRegistry, GuestIo, ImportIdentity,
+   |                   ^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unreachable pattern
+     --> src/cpu.rs:11394:13
+      |
+11394 |             0xfe | 0xff => {
+      |             ^^^^^^^^^^^ no value can reach this
+      |
+note: multiple earlier patterns match some of the same values
+     --> src/cpu.rs:11394:13
+      |
+ 9523 |             0xfe => {
+      |             ---- matches some of the same values
+...
+ 9550 |             0xff => {
+      |             ---- matches some of the same values
+...
+11394 |             0xfe | 0xff => {
+      |             ^^^^^^^^^^^ collectively making this unreachable
+      = note: `#[warn(unreachable_patterns)]` (part of `#[warn(unused)]`) on by default
+
+warning: unreachable pattern
+     --> src/cpu.rs:13230:27
+      |
+13178 |                         | 0x42e520
+      |                           -------- matches all the relevant values
+...
+13230 |                         | 0x42e520
+      |                           ^^^^^^^^ no value can reach this
+
+warning: unreachable pattern
+     --> src/cpu.rs:13231:27
+      |
+13199 |                         | 0x42e5da
+      |                           -------- matches all the relevant values
+...
+13231 |                         | 0x42e5da
+      |                           ^^^^^^^^ no value can reach this
+
+warning: unreachable pattern
+     --> src/cpu.rs:13278:27
+      |
+13251 |                         | 0x431730
+      |                           -------- matches all the relevant values
+...
+13278 |                         | 0x431730
+      |                           ^^^^^^^^ no value can reach this
+
+warning: unreachable pattern
+     --> src/cpu.rs:13303:27
+      |
+13291 |                         | 0x442d00
+      |                           -------- matches all the relevant values
+...
+13303 |                         | 0x442d00
+      |                           ^^^^^^^^ no value can reach this
+
+warning: unreachable pattern
+     --> src/cpu.rs:13304:27
+      |
+13293 |                         | 0x442d72
+      |                           -------- matches all the relevant values
+...
+13304 |                         | 0x442d72
+      |                           ^^^^^^^^ no value can reach this
+
+warning: unreachable pattern
+     --> src/cpu.rs:13307:27
+      |
+13294 |                         | 0x442d7c
+      |                           -------- matches all the relevant values
+...
+13307 |                         | 0x442d7c
+      |                           ^^^^^^^^ no value can reach this
+
+warning: unreachable pattern
+     --> src/cpu.rs:13309:27
+      |
+13295 |                         | 0x442d83
+      |                           -------- matches all the relevant values
+...
+13309 |                         | 0x442d83
+      |                           ^^^^^^^^ no value can reach this
+
+warning: unreachable pattern
+     --> src/cpu.rs:13311:27
+      |
+13296 |                         | 0x442d91
+      |                           -------- matches all the relevant values
+...
+13311 |                         | 0x442d91
+      |                           ^^^^^^^^ no value can reach this
+
+warning: unreachable pattern
+     --> src/cpu.rs:13312:27
+      |
+13297 |                         | 0x442d9b
+      |                           -------- matches all the relevant values
+...
+13312 |                         | 0x442d9b
+      |                           ^^^^^^^^ no value can reach this
+
+warning: unreachable pattern
+     --> src/cpu.rs:13346:27
+      |
+13317 |                         | 0x442e63
+      |                           -------- matches all the relevant values
+...
+13346 |                         | 0x442e63
+      |                           ^^^^^^^^ no value can reach this
+
+warning: unreachable pattern
+     --> src/cpu.rs:13347:27
+      |
+13320 |                         | 0x442e85
+      |                           -------- matches all the relevant values
+...
+13347 |                         | 0x442e85
+      |                           ^^^^^^^^ no value can reach this
+
+warning: unreachable pattern
+     --> src/cpu.rs:13348:27
+      |
+13321 |                         | 0x442e8e
+      |                           -------- matches all the relevant values
+...
+13348 |                         | 0x442e8e
+      |                           ^^^^^^^^ no value can reach this
+
+warning: unreachable pattern
+     --> src/cpu.rs:13350:27
+      |
+13322 |                         | 0x442e97
+      |                           -------- matches all the relevant values
+...
+13350 |                         | 0x442e97
+      |                           ^^^^^^^^ no value can reach this
+
+warning: unreachable pattern
+     --> src/cpu.rs:13352:27
+      |
+13323 |                         | 0x442ea2
+      |                           -------- matches all the relevant values
+...
+13352 |                         | 0x442ea2
+      |                           ^^^^^^^^ no value can reach this
+
+warning: unreachable pattern
+     --> src/cpu.rs:13354:27
+      |
+13325 |                         | 0x442ec6
+      |                           -------- matches all the relevant values
+...
+13354 |                         | 0x442ec6
+      |                           ^^^^^^^^ no value can reach this
+
+warning: unreachable pattern
+     --> src/cpu.rs:13356:27
+      |
+13328 |                         | 0x442ef6
+      |                           -------- matches all the relevant values
+...
+13356 |                         | 0x442ef6
+      |                           ^^^^^^^^ no value can reach this
+
+warning: unreachable pattern
+     --> src/cpu.rs:13358:27
+      |
+13324 |                         | 0x442eb1
+      |                           -------- matches all the relevant values
+...
+13358 |                         | 0x442eb1
+      |                           ^^^^^^^^ no value can reach this
+
+warning: unreachable pattern
+     --> src/cpu.rs:13359:27
+      |
+13326 |                         | 0x442edc
+      |                           -------- matches all the relevant values
+...
+13359 |                         | 0x442edc
+      |                           ^^^^^^^^ no value can reach this
+
+warning: unreachable pattern
+     --> src/cpu.rs:13367:27
+      |
+13215 |                         | 0x42ee70
+      |                           -------- matches all the relevant values
+...
+13367 |                         | 0x42ee70
+      |                           ^^^^^^^^ no value can reach this
+
+warning: unreachable pattern
+     --> src/cpu.rs:13368:27
+      |
+13217 |                         | 0x42ee8f
+      |                           -------- matches all the relevant values
+...
+13368 |                         | 0x42ee8f
+      |                           ^^^^^^^^ no value can reach this
+
+warning: unreachable pattern
+     --> src/cpu.rs:13375:27
+      |
+13333 |                         | 0x442fbc
+      |                           -------- matches all the relevant values
+...
+13375 |                         | 0x442fbc
+      |                           ^^^^^^^^ no value can reach this
+
+warning: unreachable pattern
+    --> src/dispatch_discovery.rs:9240:21
+     |
+9200 |                     13 | 18 => {
+     |                     ------- matches all the relevant values
+...
+9240 |                     13 => {
+     |                     ^^ no value can reach this
+
+warning: variants `InternalShim`, `NativePe32`, and `HostModule` are never constructed
+  --> src/compat.rs:20:5
+   |
+18 | pub enum ProviderKind {
+   |          ------------ variants in this enum
+19 |     /// Implemented by our Rust runtime; no external DLL is required.
+20 |     InternalShim { component: String },
+   |     ^^^^^^^^^^^^
+21 |     /// Supplied by a separately validated PE32 DLL loaded in the guest.
+22 |     NativePe32 { path: String, sha256: String },
+   |     ^^^^^^^^^^
+23 |     /// Supplied by an explicitly approved host facility.
+24 |     HostModule { module: String },
+   |     ^^^^^^^^^^
+   |
+   = note: `ProviderKind` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: methods `register`, `len`, and `is_empty` are never used
+   --> src/compat.rs:66:12
+    |
+ 61 | impl ImportRegistry {
+    | ------------------- methods in this implementation
+...
+ 66 |     pub fn register(
+    |            ^^^^^^^^
+...
+ 97 |     pub fn len(&self) -> usize {
+    |            ^^^
+...
+101 |     pub fn is_empty(&self) -> bool {
+    |            ^^^^^^^^
+
+warning: methods `read_u8`, `read_u16`, `write_u8`, and `write_u16` are never used
+   --> src/cpu.rs:445:8
+    |
+142 | impl GuestMemory {
+    | ---------------- methods in this implementation
+...
+445 |     fn read_u8(&self, address: u32) -> Result<u8, String> {
+    |        ^^^^^^^
+...
+449 |     fn read_u16(&self, address: u32) -> Result<u16, String> {
+    |        ^^^^^^^^
+...
+463 |     fn write_u8(&mut self, address: u32, value: u8) -> Result<(), String> {
+    |        ^^^^^^^^
+...
+467 |     fn write_u16(&mut self, address: u32, value: u16) -> Result<(), String> {
+    |        ^^^^^^^^^
+
+warning: function `validate_stack_segment_privilege` is never used
+   --> src/cpu.rs:799:4
+    |
+799 | fn validate_stack_segment_privilege(
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: field `cpl` is never read
+   --> src/cpu.rs:902:5
+    |
+894 | struct IncomingTaskSegments {
+    |        -------------------- field in this struct
+...
+902 |     cpl: u8,
+    |     ^^^
+
+warning: associated items `decode` and `encode` are never used
+   --> src/cpu.rs:912:8
+    |
+911 | impl DescriptorTableRegister {
+    | ---------------------------- associated items in this implementation
+912 |     fn decode(bytes: [u8; 6]) -> Self {
+    |        ^^^^^^
+...
+919 |     fn encode(self) -> [u8; 6] {
+    |        ^^^^^^
+
+warning: multiple methods are never used
+    --> src/cpu.rs:3276:8
+     |
+1515 | impl Cpu {
+     | -------- methods in this implementation
+...
+3276 |     fn commit_task_switch_busy_states(
+     |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+3297 |     fn save_current_task_state(&mut self, mapped: &mut MappedImage) -> Result<(), String> {
+     |        ^^^^^^^^^^^^^^^^^^^^^^^
+...
+4515 |     fn push(&mut self, value: u32) -> Result<(), String> {
+     |        ^^^^
+...
+4594 |     fn pop32(&mut self) -> Result<u32, String> {
+     |        ^^^^^
+...
+4603 |     fn push16(&mut self, value: u16) -> Result<(), String> {
+     |        ^^^^^^
+...
+4613 |     fn pop16(&mut self) -> Result<u16, String> {
+     |        ^^^^^
+...
+4987 |     fn translate_linear(
+     |        ^^^^^^^^^^^^^^^^
+
+warning: methods `request_external_interrupt`, `interrupt_shadow_remaining`, `step`, and `run` are never used
+     --> src/cpu.rs:7454:12
+      |
+ 5713 | impl Cpu {
+      | -------- methods in this implementation
+...
+ 7454 |     pub fn request_external_interrupt(&mut self, vector: u8) -> Result<(), String> {
+      |            ^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+ 7462 |     pub fn interrupt_shadow_remaining(&self) -> u8 {
+      |            ^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+ 7466 |     pub fn step(&mut self, mapped: &mut MappedImage) -> Result<Option<StopReason>, String> {
+      |            ^^^^
+...
+11576 |     pub fn run(
+      |            ^^^
+
+warning: variants `GdiSelectObject` and `GdiGetObjectA` are never constructed
+   --> src/dispatch_discovery.rs:352:5
+    |
+ 81 | pub enum InternalProvider {
+    |          ---------------- variants in this enum
+...
+352 |     GdiSelectObject,
+    |     ^^^^^^^^^^^^^^^
+...
+355 |     GdiGetObjectA,
+    |     ^^^^^^^^^^^^^
+    |
+    = note: `InternalProvider` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: field `next_palette_handle` is never read
+   --> src/dispatch_discovery.rs:524:9
+    |
+516 | pub struct DdrawState {
+    |            ---------- field in this struct
+...
+524 |     pub next_palette_handle: u32,
+    |         ^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `DdrawState` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
+
+warning: constant `DDRAW_CLIPPER_METHOD_NAMES` is never used
+    --> src/dispatch_discovery.rs:2504:11
+     |
+2504 | pub const DDRAW_CLIPPER_METHOD_NAMES: [&str; DDRAW_CLIPPER_METHOD_COUNT] = [
+     |           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: constant `DDERR_UNSUPPORTED` is never used
+    --> src/dispatch_discovery.rs:2548:7
+     |
+2548 | const DDERR_UNSUPPORTED: u32 = 0x8000_4001;
+     |       ^^^^^^^^^^^^^^^^^
+
+warning: constant `E_FAIL` is never used
+    --> src/dispatch_discovery.rs:2553:7
+     |
+2553 | const E_FAIL: u32 = 0x8000_4005;
+     |       ^^^^^^
+
+warning: constant `DDSCAPS_FRONTBUFFER` is never used
+    --> src/dispatch_discovery.rs:2567:7
+     |
+2567 | const DDSCAPS_FRONTBUFFER: u32 = 0x0000_0020;
+     |       ^^^^^^^^^^^^^^^^^^^
+
+warning: struct `NoGuestIo` is never constructed
+    --> src/dispatch_discovery.rs:5440:12
+     |
+5440 | pub struct NoGuestIo;
+     |            ^^^^^^^^^
+
+warning: method `invoke` is never used
+    --> src/dispatch_discovery.rs:5716:12
+     |
+5517 | impl GuestCallRegistry {
+     | ---------------------- method in this implementation
+...
+5716 |     pub fn invoke(
+     |            ^^^^^^
+
+warning: field `provider_address` is never read
+   --> src/iat.rs:107:9
+    |
+102 | pub struct IatPlanEntry {
+    |            ------------ field in this struct
+...
+107 |     pub provider_address: Option<ProviderAddress>,
+    |         ^^^^^^^^^^^^^^^^
+    |
+    = note: `IatPlanEntry` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
+
+warning: method `write_u32_va` is never used
+   --> src/image.rs:402:12
+    |
+139 | impl MappedImage {
+    | ---------------- method in this implementation
+...
+402 |     pub fn write_u32_va(&mut self, address: u32, value: u32) -> Result<(), String> {
+    |            ^^^^^^^^^^^^
+
+warning: struct `Va` is never constructed
+  --> src/pe.rs:29:19
+   |
+29 | pub(crate) struct Va(pub(crate) u32);
+   |                   ^^
+
+warning: methods `rva_to_va`, `export_names`, and `export_ordinals` are never used
+   --> src/pe.rs:381:19
+    |
+ 96 | impl<'a> Pe<'a> {
+    | --------------- methods in this implementation
+...
+381 |     pub(crate) fn rva_to_va(&self, rva: Rva) -> Result<Va, String> {
+    |                   ^^^^^^^^^
+...
+513 |     pub(crate) fn export_names(&self) -> Result<Vec<(String, u32)>, String> {
+    |                   ^^^^^^^^^^^^
+...
+569 |     pub(crate) fn export_ordinals(&self) -> Result<Vec<(u16, u32)>, String> {
+    |                   ^^^^^^^^^^^^^^^
+
+warning: field `ordinal` is never read
+   --> src/pe.rs:862:19
+    |
+862 |     OrdinalOnly { ordinal: u16, rva: u32 },
+    |     -----------   ^^^^^^^
+    |     |
+    |     field in this variant
+    |
+    = note: `ExportResolution` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
+
+warning: methods `privilege_stack` and `set_privilege_stack` are never used
+   --> src/task.rs:204:19
+    |
+167 | impl TaskState16 {
+    | ---------------- methods in this implementation
+...
+204 |     pub(crate) fn privilege_stack(&self, cpl: u8) -> Result<(u16, u16), &'static str> {
+    |                   ^^^^^^^^^^^^^^^
+...
+212 |     pub(crate) fn set_privilege_stack(
+    |                   ^^^^^^^^^^^^^^^^^^^
+
+warning: associated function `decode` is never used
+   --> src/task.rs:250:19
+    |
+249 | impl IncomingTaskState16 {
+    | ------------------------ associated function in this implementation
+250 |     pub(crate) fn decode(task: &TaskState16) -> Result<Self, &'static str> {
+    |                   ^^^^^^
+
+warning: methods `u16_at`, `privilege_stack`, and `set_privilege_stack` are never used
+   --> src/task.rs:295:19
+    |
+279 | impl TaskState32 {
+    | ---------------- methods in this implementation
+...
+295 |     pub(crate) fn u16_at(&self, offset: usize) -> Result<u16, &'static str> {
+    |                   ^^^^^^
+...
+331 |     pub(crate) fn privilege_stack(&self, cpl: u8) -> Result<(u32, u16), &'static str> {
+    |                   ^^^^^^^^^^^^^^^
+...
+339 |     pub(crate) fn set_privilege_stack(
+    |                   ^^^^^^^^^^^^^^^^^^^
+
+warning: associated function `decode` is never used
+   --> src/task.rs:385:19
+    |
+384 | impl IncomingTaskState32 {
+    | ------------------------ associated function in this implementation
+385 |     pub(crate) fn decode(task: &TaskState32) -> Result<Self, &'static str> {
+    |                   ^^^^^^
+
+warning: `recoil-runtime` (bin "recoil-runtime") generated 49 warnings (run `cargo fix --bin "recoil-runtime" -p recoil-runtime` to apply 1 suggestion)
+    Finished `release` profile [optimized] target(s) in 11.29s
+BUILD_EXIT_STATUS=0

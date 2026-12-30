@@ -1,0 +1,16 @@
+model 468 vertices 36 faces 25
+model 490 vertices 47 faces 48
+model 509 vertices 12 faces 10
+model 517 vertices 21 faces 10
+model 520 vertices 4 faces 1
+model 521 vertices 15 faces 7
+model 522 vertices 4 faces 1
+node horizon model 468
+node g113 model 490
+node g899 model 509
+node g15 model 517
+node g326 model 520
+node g327 model 521
+node g328 model 522
+nonempty named model references 2170
+descriptor count 6000 node slots 16000 model payload end 0x1b3d54 mismatches 0

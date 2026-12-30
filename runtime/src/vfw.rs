@@ -3,9 +3,9 @@
 //! Registration is explicit and opt-in: callers must provide a module base,
 //! a direct `DriverProc` entrypoint, and an executable-mapping predicate.
 //! This module never loads side DLLs, resolves imports, calls a proprietary
-//! `DriverProc`, or decodes frames. MSVFW32 providers use the registry only
-//! to decide whether a compatible decompressor handle may be allocated and
-//! to track its initialization/decompression lifecycle.
+//! `DriverProc`, or decodes frames. It builds validated `DriverProc` call
+//! requests and tracks handle lifecycle; the native bridge performs the
+//! actual five-argument stdcall and commits state after a successful call.
 
 use std::collections::BTreeMap;
 
@@ -19,6 +19,9 @@ pub const FOURCC_IV50: u32 = fourcc(b"IV50");
 pub const ICMODE_DECOMPRESS: u32 = 2;
 pub const ICM_DECOMPRESS_BEGIN: u32 = 0x400c;
 pub const ICM_DECOMPRESS_END: u32 = 0x400e;
+/// MSVFW32's direct DriverProc path pushes `1` as `hdrvr`.
+pub const DRIVER_PROC_HDRVR: u32 = 1;
+pub const DRIVER_PROC_ARGUMENT_COUNT: usize = 5;
 
 pub const ICERR_OK: u32 = 0;
 pub const ICERR_UNSUPPORTED: u32 = (-1i32) as u32;
@@ -59,9 +62,43 @@ pub enum VfwHandleState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VfwHandle {
     pub codec: RegisteredCodec,
+    /// HIC instance field passed as `dwDriverId` on the direct `DriverProc`
+    /// path. Zero until a future driver-open initialization sequence exists.
+    pub driver_id: u32,
     pub input_format: u32,
     pub output_format: u32,
     pub state: VfwHandleState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VfwDriverOperation {
+    BeginDecompress,
+    EndDecompress,
+}
+
+/// Validated request for the verified 32-bit `DriverProc` stdcall ABI:
+/// `(dwDriverId, hdrvr, msg, lParam1, lParam2)`, callee-pops 20 bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VfwDriverCall {
+    pub driver_proc: u32,
+    pub handle: u32,
+    pub driver_id: u32,
+    pub message: u32,
+    pub operation: VfwDriverOperation,
+    pub lparam1: u32,
+    pub lparam2: u32,
+}
+
+impl VfwDriverCall {
+    pub fn arguments(&self) -> [u32; DRIVER_PROC_ARGUMENT_COUNT] {
+        [
+            self.driver_id,
+            DRIVER_PROC_HDRVR,
+            self.message,
+            self.lparam1,
+            self.lparam2,
+        ]
+    }
 }
 
 /// Shared MSVFW32 compatibility state stored in `CrtState`.
@@ -157,6 +194,7 @@ impl VfwState {
             handle,
             VfwHandle {
                 codec,
+                driver_id: 0,
                 input_format,
                 output_format,
                 state: VfwHandleState::Located,
@@ -177,39 +215,131 @@ impl VfwState {
         self.handles.remove(&handle).is_some()
     }
 
-    /// `ICM_DECOMPRESS_BEGIN` lifecycle transition. Format pointers must be
-    /// the ones accepted by `ICLocate`; no `DriverProc` message is sent.
-    pub fn begin_decompress(
-        &mut self,
+    /// Validate an `ICM_DECOMPRESS_BEGIN` request and build its five-argument
+    /// `DriverProc` call without changing lifecycle state.
+    pub fn begin_decompress_call(
+        &self,
         handle: u32,
         input_format: u32,
         output_format: u32,
-    ) -> Result<(), VfwError> {
-        let entry = self
-            .handles
-            .get_mut(&handle)
-            .ok_or(VfwError::InvalidHandle)?;
+    ) -> Result<VfwDriverCall, VfwError> {
+        let entry = self.handles.get(&handle).ok_or(VfwError::InvalidHandle)?;
         if entry.state != VfwHandleState::Located {
             return Err(VfwError::InvalidState);
         }
         if input_format != entry.input_format || output_format != entry.output_format {
             return Err(VfwError::FormatMismatch);
         }
-        entry.state = VfwHandleState::DecompressInitialized;
-        Ok(())
+        let call = VfwDriverCall {
+            driver_proc: entry.codec.driver_proc,
+            handle,
+            driver_id: entry.driver_id,
+            message: ICM_DECOMPRESS_BEGIN,
+            operation: VfwDriverOperation::BeginDecompress,
+            lparam1: input_format,
+            lparam2: output_format,
+        };
+        self.validate_driver_call(&call)?;
+        Ok(call)
     }
 
-    /// `ICM_DECOMPRESS_END` lifecycle transition. Returns the HIC to the
-    /// located state so it may be closed or initialized again.
-    pub fn end_decompress(&mut self, handle: u32) -> Result<(), VfwError> {
-        let entry = self
-            .handles
-            .get_mut(&handle)
-            .ok_or(VfwError::InvalidHandle)?;
+    /// `ICM_DECOMPRESS_BEGIN` lifecycle transition after a successful driver
+    /// return. Format pointers must be the ones accepted by `ICLocate`.
+    pub fn begin_decompress(
+        &mut self,
+        handle: u32,
+        input_format: u32,
+        output_format: u32,
+    ) -> Result<(), VfwError> {
+        let call = self.begin_decompress_call(handle, input_format, output_format)?;
+        self.complete_driver_call(&call, ICERR_OK)
+    }
+
+    /// Validate an `ICM_DECOMPRESS_END` request and build its `DriverProc`
+    /// call without changing lifecycle state.
+    pub fn end_decompress_call(&self, handle: u32) -> Result<VfwDriverCall, VfwError> {
+        let entry = self.handles.get(&handle).ok_or(VfwError::InvalidHandle)?;
         if entry.state != VfwHandleState::DecompressInitialized {
             return Err(VfwError::InvalidState);
         }
-        entry.state = VfwHandleState::Located;
+        let call = VfwDriverCall {
+            driver_proc: entry.codec.driver_proc,
+            handle,
+            driver_id: entry.driver_id,
+            message: ICM_DECOMPRESS_END,
+            operation: VfwDriverOperation::EndDecompress,
+            lparam1: 0,
+            lparam2: 0,
+        };
+        self.validate_driver_call(&call)?;
+        Ok(call)
+    }
+
+    /// `ICM_DECOMPRESS_END` lifecycle transition after a successful driver
+    /// return. Returns the HIC to the located state.
+    pub fn end_decompress(&mut self, handle: u32) -> Result<(), VfwError> {
+        let call = self.end_decompress_call(handle)?;
+        self.complete_driver_call(&call, ICERR_OK)
+    }
+
+    /// Revalidate a `DriverProc` request against the current HIC and codec
+    /// before dispatching or committing it.
+    pub fn validate_driver_call(&self, call: &VfwDriverCall) -> Result<(), VfwError> {
+        let entry = self.handles.get(&call.handle).ok_or(VfwError::InvalidHandle)?;
+        if entry.codec.driver_proc != call.driver_proc || entry.driver_id != call.driver_id {
+            return Err(VfwError::InvalidCodec);
+        }
+        match call.operation {
+            VfwDriverOperation::BeginDecompress => {
+                if call.message != ICM_DECOMPRESS_BEGIN {
+                    return Err(VfwError::InvalidCodec);
+                }
+                if entry.state != VfwHandleState::Located {
+                    return Err(VfwError::InvalidState);
+                }
+                if call.lparam1 != entry.input_format || call.lparam2 != entry.output_format {
+                    return Err(VfwError::FormatMismatch);
+                }
+            }
+            VfwDriverOperation::EndDecompress => {
+                if call.message != ICM_DECOMPRESS_END {
+                    return Err(VfwError::InvalidCodec);
+                }
+                if entry.state != VfwHandleState::DecompressInitialized {
+                    return Err(VfwError::InvalidState);
+                }
+                if call.lparam1 != 0 || call.lparam2 != 0 {
+                    return Err(VfwError::FormatMismatch);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Commit the lifecycle transition associated with a validated driver call
+    /// only after `DriverProc` returned `ICERR_OK`. Error returns are preserved
+    /// by the caller and leave the handle state unchanged.
+    pub fn complete_driver_call(
+        &mut self,
+        call: &VfwDriverCall,
+        result: u32,
+    ) -> Result<(), VfwError> {
+        if result != ICERR_OK {
+            return Ok(());
+        }
+        self.validate_driver_call(call)?;
+        let entry = self
+            .handles
+            .get_mut(&call.handle)
+            .ok_or(VfwError::InvalidHandle)?;
+        match call.operation {
+            VfwDriverOperation::BeginDecompress => {
+                entry.state = VfwHandleState::DecompressInitialized;
+            }
+            VfwDriverOperation::EndDecompress => {
+                entry.state = VfwHandleState::Located;
+            }
+        }
         Ok(())
     }
 
@@ -425,5 +555,45 @@ mod tests {
             .locate(FOURCC_VIDC, FOURCC_IV50, ICMODE_DECOMPRESS, 0x100, 0x200)
             .is_some());
         assert_eq!(state.active_hic(), MAX_OPEN_HIC);
+    }
+
+    #[test]
+    fn driver_calls_validate_five_arguments_and_error_returns() {
+        let mut state = VfwState::default();
+        state
+            .register_codec(FOURCC_VIDC, FOURCC_IV50, 0x1000_2000, 0x1000_0000, |_| true)
+            .unwrap();
+        let handle = state
+            .locate(FOURCC_VIDC, FOURCC_IV50, ICMODE_DECOMPRESS, 0x100, 0x200)
+            .unwrap();
+        let begin = state.begin_decompress_call(handle, 0x100, 0x200).unwrap();
+        assert_eq!(begin.arguments(), [0, DRIVER_PROC_HDRVR, ICM_DECOMPRESS_BEGIN, 0x100, 0x200]);
+        assert_eq!(
+            state.validate_driver_call(&begin),
+            Ok(())
+        );
+        let mut wrong_driver = begin;
+        wrong_driver.driver_proc = 0x1000_3000;
+        assert_eq!(
+            state.validate_driver_call(&wrong_driver),
+            Err(VfwError::InvalidCodec)
+        );
+        let error = (-2i32) as u32;
+        state.complete_driver_call(&begin, error).unwrap();
+        assert_eq!(state.hic(handle).unwrap().state, VfwHandleState::Located);
+        state.complete_driver_call(&begin, ICERR_OK).unwrap();
+        assert_eq!(
+            state.hic(handle).unwrap().state,
+            VfwHandleState::DecompressInitialized
+        );
+        let end = state.end_decompress_call(handle).unwrap();
+        assert_eq!(end.arguments(), [0, DRIVER_PROC_HDRVR, ICM_DECOMPRESS_END, 0, 0]);
+        state.complete_driver_call(&end, ICERR_OK).unwrap();
+        assert_eq!(state.hic(handle).unwrap().state, VfwHandleState::Located);
+        assert_eq!(state.validate_driver_call(&begin), Ok(()));
+        assert_eq!(
+            state.validate_driver_call(&end),
+            Err(VfwError::InvalidState)
+        );
     }
 }

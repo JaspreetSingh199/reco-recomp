@@ -1,0 +1,8 @@
+Seven native i386 versus discovery CPU cases matched. Radius 1, explicit translated matrix and empty span rows.
+bottom: accepted=0 centre=(0.0, -25.0, 13.0) horizontal_bounds=(294, 346)
+left-edge: accepted=1 centre=(-12.0, 0.0, 13.0) horizontal_bounds=(0, 50)
+near: accepted=1 centre=(0.0, 0.0, 1.0) horizontal_bounds=(0, 0)
+offscreen: accepted=0 centre=(40.0, 0.0, 13.0) horizontal_bounds=(1278, 0)
+partial: accepted=1 centre=(13.0, 0.0, 13.0) horizontal_bounds=(614, 638)
+top: accepted=0 centre=(0.0, 25.0, 13.0) horizontal_bounds=(294, 346)
+visible: accepted=1 centre=(0.0, 0.0, 13.0) horizontal_bounds=(294, 346)

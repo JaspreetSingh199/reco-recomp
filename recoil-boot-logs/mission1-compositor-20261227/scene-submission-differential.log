@@ -1,0 +1,10 @@
+All eight native i386 vs discovery CPU fixture cases passed.
+The bounds predicate and final model/child callbacks are fixture stubs.
+active model=0x0 type5_child=0x0 other_child=0x0
+bound-accept model=0x57c100 type5_child=0x57c180 other_child=0x57c200
+bound-bypass model=0x57c100 type5_child=0x57c180 other_child=0x57c200
+bound-reject model=0x0 type5_child=0x0 other_child=0x0
+inactive model=0x0 type5_child=0x0 other_child=0x0
+null-model model=0x0 type5_child=0x57c180 other_child=0x57c200
+visibility-denied model=0x57c100 type5_child=0x0 other_child=0x57c200
+wildcard model=0x57c100 type5_child=0x57c180 other_child=0x57c200

@@ -1,0 +1,25 @@
+24 native i386 vs discovery CPU cases passed. Acceptance, count, and accepted XYZ/UV bytes matched.
+27f-both-flags accepted=1 count=5
+27f-far-mixed accepted=1 count=3
+27f-far-reject accepted=0 count=3
+27f-fractional-cross accepted=1 count=5
+27f-near-cross accepted=1 count=4
+27f-near-reject accepted=0 count=0
+27f-no-flags accepted=1 count=3
+27f-on-near accepted=1 count=3
+37f-both-flags accepted=1 count=5
+37f-far-mixed accepted=1 count=3
+37f-far-reject accepted=0 count=3
+37f-fractional-cross accepted=1 count=5
+37f-near-cross accepted=1 count=4
+37f-near-reject accepted=0 count=0
+37f-no-flags accepted=1 count=3
+37f-on-near accepted=1 count=3
+7f-both-flags accepted=1 count=5
+7f-far-mixed accepted=1 count=3
+7f-far-reject accepted=0 count=3
+7f-fractional-cross accepted=1 count=5
+7f-near-cross accepted=1 count=4
+7f-near-reject accepted=0 count=0
+7f-no-flags accepted=1 count=3
+7f-on-near accepted=1 count=3

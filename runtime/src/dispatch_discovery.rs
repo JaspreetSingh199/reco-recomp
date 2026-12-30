@@ -950,6 +950,7 @@ pub enum ProviderReturn {
     Void,
     GuestPointer(u32),
     U32(u32),
+    VfwDriverCall(crate::vfw::VfwDriverCall),
     GuestCallSequence {
         calls: Vec<GuestCall>,
         final_eax: Option<u32>,
@@ -13647,19 +13648,24 @@ impl GuestCallRegistry {
                 let message = frame.arguments[1];
                 let first = frame.arguments[2];
                 let second = frame.arguments[3];
-                let result = match message {
-                    crate::vfw::ICM_DECOMPRESS_BEGIN => crt
+                match message {
+                    crate::vfw::ICM_DECOMPRESS_BEGIN => match crt
                         .msvfw
-                        .begin_decompress(handle, first, second)
-                        .map_or_else(msvfw_error_result, |_| crate::vfw::ICERR_OK),
-                    crate::vfw::ICM_DECOMPRESS_END => crt
-                        .msvfw
-                        .end_decompress(handle)
-                        .map_or_else(msvfw_error_result, |_| crate::vfw::ICERR_OK),
-                    _ if crt.msvfw.hic(handle).is_some() => crate::vfw::ICERR_UNSUPPORTED,
-                    _ => crate::vfw::ICERR_BADHANDLE,
-                };
-                Ok(ProviderReturn::U32(result))
+                        .begin_decompress_call(handle, first, second)
+                    {
+                        Ok(call) => Ok(ProviderReturn::VfwDriverCall(call)),
+                        Err(error) => Ok(ProviderReturn::U32(msvfw_error_result(error))),
+                    },
+                    crate::vfw::ICM_DECOMPRESS_END => match crt.msvfw.end_decompress_call(handle)
+                    {
+                        Ok(call) => Ok(ProviderReturn::VfwDriverCall(call)),
+                        Err(error) => Ok(ProviderReturn::U32(msvfw_error_result(error))),
+                    },
+                    _ if crt.msvfw.hic(handle).is_some() => {
+                        Ok(ProviderReturn::U32(crate::vfw::ICERR_UNSUPPORTED))
+                    }
+                    _ => Ok(ProviderReturn::U32(crate::vfw::ICERR_BADHANDLE)),
+                }
             }
             InternalProvider::MsvfwICDecompress => {
                 let handle = frame.arguments[0];
@@ -25755,18 +25761,36 @@ mod injected_command_tests {
                 .unwrap(),
             ProviderReturn::U32(ICERR_BADPARAM)
         );
+        let begin_call = match registry
+            .invoke_with_io(
+                &send_id,
+                send_target,
+                &send(handle, ICM_DECOMPRESS_BEGIN, 0x100, 0x200),
+                &mut crt,
+                &mut io,
+            )
+            .unwrap()
+        {
+            ProviderReturn::VfwDriverCall(call) => call,
+            other => panic!("ICM_DECOMPRESS_BEGIN returned unexpected value: {other:?}"),
+        };
         assert_eq!(
-            registry
-                .invoke_with_io(
-                    &send_id,
-                    send_target,
-                    &send(handle, ICM_DECOMPRESS_BEGIN, 0x100, 0x200),
-                    &mut crt,
-                    &mut io,
-                )
-                .unwrap(),
-            ProviderReturn::U32(ICERR_OK)
+            begin_call.arguments(),
+            [
+                0,
+                crate::vfw::DRIVER_PROC_HDRVR,
+                ICM_DECOMPRESS_BEGIN,
+                0x100,
+                0x200,
+            ]
         );
+        assert_eq!(
+            crt.msvfw.hic(handle).unwrap().state,
+            VfwHandleState::Located
+        );
+        crt.msvfw
+            .complete_driver_call(&begin_call, ICERR_OK)
+            .unwrap();
         assert_eq!(
             crt.msvfw.hic(handle).unwrap().state,
             VfwHandleState::DecompressInitialized
@@ -25835,18 +25859,36 @@ mod injected_command_tests {
             crt.msvfw.hic(handle).unwrap().state,
             VfwHandleState::DecompressInitialized
         );
+        let end_call = match registry
+            .invoke_with_io(
+                &send_id,
+                send_target,
+                &send(handle, ICM_DECOMPRESS_END, 0, 0),
+                &mut crt,
+                &mut io,
+            )
+            .unwrap()
+        {
+            ProviderReturn::VfwDriverCall(call) => call,
+            other => panic!("ICM_DECOMPRESS_END returned unexpected value: {other:?}"),
+        };
         assert_eq!(
-            registry
-                .invoke_with_io(
-                    &send_id,
-                    send_target,
-                    &send(handle, ICM_DECOMPRESS_END, 0, 0),
-                    &mut crt,
-                    &mut io,
-                )
-                .unwrap(),
-            ProviderReturn::U32(ICERR_OK)
+            end_call.arguments(),
+            [
+                0,
+                crate::vfw::DRIVER_PROC_HDRVR,
+                ICM_DECOMPRESS_END,
+                0,
+                0,
+            ]
         );
+        assert_eq!(
+            crt.msvfw.hic(handle).unwrap().state,
+            VfwHandleState::DecompressInitialized
+        );
+        crt.msvfw
+            .complete_driver_call(&end_call, ICERR_OK)
+            .unwrap();
         assert_eq!(
             crt.msvfw.hic(handle).unwrap().state,
             VfwHandleState::Located

@@ -1,0 +1,3 @@
+Instructions executed: 753237746
+Stop: reached configured probe boundary at 0x0042f82e.
+PROBE_EXIT_STATUS=0

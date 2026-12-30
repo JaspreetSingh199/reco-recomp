@@ -1,0 +1,20 @@
+before: 12 frames, 0.2751 FPS, 3635.5 ms mean, 3651.7 ms median, 3516.2–3787.6 ms range, 2.989 MIPS, 10.866M instructions/frame
+BENCH_TOTAL conversion_ms=3488.313 sdl_ms=2094.694 executing_ms=37846.976 idle_wait_ms=0.000 presents=2001
+after: 12 frames, 0.7509 FPS, 1331.8 ms mean, 1321.7 ms median, 1238.6–1444.6 ms range, 8.159 MIPS, 10.867M instructions/frame
+BENCH_TOTAL conversion_ms=1614.042 sdl_ms=984.075 executing_ms=13301.944 idle_wait_ms=0.000 presents=912
+after CPU samples by object: [('after', 7122), ('libc.so.6', 483), ('libSDL3.so.0.4.22', 177), ('libgallium-26.3.2-arch3.2.so', 52), ('libdbus-1.so.3.38.5', 16), ('libX11.so.6.4.0', 5), ('libxcb.so.1.1.0', 4), ('libGLdispatch.so.0.0.0', 3), ('libGLX_mesa.so.0.0.0', 3), ('libdrm.so.2.134.0', 2)]
+after CPU samples by runtime function:
+797 <recoil_runtime::cpu::Cpu>::step_inner_unchecked_body
+404 <recoil_runtime::image::MappedImage>::read_executable_va
+403 recoil_runtime::dispatch::ddraw_unpack_channel
+359 <recoil_runtime::cpu::Cpu>::fetch_u8
+300 <core::result::Result<core::ops::range::Range<usize>, alloc::string::String> as core::ops::try_trait::Try>::branch
+287 <recoil_runtime::cpu::Cpu>::step_inner_unchecked
+259 <recoil_runtime::image::MappedImage>::checked_range
+256 <usize>::checked_sub
+239 <recoil_runtime::cpu::Cpu>::run_with_dispatch_until
+238 <recoil_runtime::cpu::Cpu>::decode_modrm
+208 <recoil_runtime::cpu::GuestMemory>::backed_slice
+208 <core::result::Result<&[u8], alloc::string::String> as core::ops::try_trait::Try>::branch
+200 <u32>::checked_sub
+194 <core::result::Result<u8, alloc::string::String> as core::ops::try_trait::Try>::branch

@@ -1,0 +1,103 @@
+BRANCH=work/discovery-shadow
+HEAD=6104ee0447d996a317492681cede57ff915786fd
+COMMAND= RECOIL_INJECT_COMMAND=0x68
+COMMAND_SEQUENCE=
+MAX_STEPS=1200000000
+WALL_TIMEOUT=45m
+## work/discovery-shadow...origin/work/discovery-shadow
+ D recoil-boot-logs/20261224-171104.tar.gz
+ D recoil-boot-logs/20261224-171104/boot-probe.log
+ D recoil-boot-logs/20261224-171104/build.log
+ D recoil-boot-logs/20261224-171104/environment.log
+ D recoil-boot-logs/20261224-171104/run.log
+ D recoil-boot-logs/20261224-171104/summary.txt
+ D recoil-validation-logs/20261224-172619.tar.gz
+ D recoil-validation-logs/20261224-172619/repository-state.log
+ D recoil-validation-logs/20261224-172619/run.log
+ D recoil-validation-logs/20261224-172619/summary.txt
+ D recoil-validation-logs/20261224-173713.tar.gz
+ D recoil-validation-logs/20261224-173713/build.log
+ D recoil-validation-logs/20261224-173713/commit-history.log
+ D recoil-validation-logs/20261224-173713/committed-diff-head.log
+ D recoil-validation-logs/20261224-173713/committed-head-show.log
+ D recoil-validation-logs/20261224-173713/fmt-check.log
+ D recoil-validation-logs/20261224-173713/full-test.log
+ D recoil-validation-logs/20261224-173713/recent-committed-diff.log
+ D recoil-validation-logs/20261224-173713/repository-state.log
+ D recoil-validation-logs/20261224-173713/run.log
+ D recoil-validation-logs/20261224-173713/staged-whitespace-check.log
+ D recoil-validation-logs/20261224-173713/summary.txt
+ D recoil-validation-logs/20261224-173713/target-indirect_iat_call_dispatches_exact_crt_provider_and_returns_cdecl.log
+ D recoil-validation-logs/20261224-173713/target-indirect_iat_jump_dispatches_controlfp_and_consumes_return_address.log
+ D recoil-validation-logs/20261224-173713/target-indirect_iat_tail_jump_memset_reads_arguments_and_preserves_cdecl_stack.log
+ D recoil-validation-logs/20261224-173713/target-stdcall_provider_cleans_its_stack_arguments.log
+ D recoil-validation-logs/20261224-173713/whitespace-check.log
+ D recoil-validation-logs/20261224-174128.tar.gz
+ D recoil-validation-logs/20261224-174128/build.log
+ D recoil-validation-logs/20261224-174128/commit-history.log
+ D recoil-validation-logs/20261224-174128/committed-diff-head.log
+ D recoil-validation-logs/20261224-174128/committed-head-show.log
+ D recoil-validation-logs/20261224-174128/fmt-check.log
+ D recoil-validation-logs/20261224-174128/full-test.log
+ D recoil-validation-logs/20261224-174128/recent-committed-diff.log
+ D recoil-validation-logs/20261224-174128/repository-state.log
+ D recoil-validation-logs/20261224-174128/run.log
+ D recoil-validation-logs/20261224-174128/staged-whitespace-check.log
+ D recoil-validation-logs/20261224-174128/summary.txt
+ D recoil-validation-logs/20261224-174128/target-indirect_iat_call_dispatches_exact_crt_provider_and_returns_cdecl.log
+ D recoil-validation-logs/20261224-174128/target-indirect_iat_jump_dispatches_controlfp_and_consumes_return_address.log
+ D recoil-validation-logs/20261224-174128/target-indirect_iat_tail_jump_memset_reads_arguments_and_preserves_cdecl_stack.log
+ D recoil-validation-logs/20261224-174128/target-stdcall_provider_cleans_its_stack_arguments.log
+ D recoil-validation-logs/20261224-174128/whitespace-check.log
+ D recoil-validation-logs/20261224-180104.tar.gz
+ D recoil-validation-logs/20261224-180104/build.log
+ D recoil-validation-logs/20261224-180104/commit-history.log
+ D recoil-validation-logs/20261224-180104/committed-diff-head.log
+ D recoil-validation-logs/20261224-180104/committed-head-show.log
+ D recoil-validation-logs/20261224-180104/fmt-check.log
+ D recoil-validation-logs/20261224-180104/full-test.log
+ D recoil-validation-logs/20261224-180104/recent-committed-diff.log
+ D recoil-validation-logs/20261224-180104/repository-state.log
+ D recoil-validation-logs/20261224-180104/run.log
+ D recoil-validation-logs/20261224-180104/staged-whitespace-check.log
+ D recoil-validation-logs/20261224-180104/summary.txt
+ D recoil-validation-logs/20261224-180104/target-explicit_stack_region_inside_low_memory_reuses_bounded_ram.log
+ D recoil-validation-logs/20261224-180104/target-indirect_iat_call_dispatches_exact_crt_provider_and_returns_cdecl.log
+ D recoil-validation-logs/20261224-180104/target-indirect_iat_jump_dispatches_controlfp_and_consumes_return_address.log
+ D recoil-validation-logs/20261224-180104/target-indirect_iat_tail_jump_memset_reads_arguments_and_preserves_cdecl_stack.log
+ D recoil-validation-logs/20261224-180104/target-low_memory_is_bounded_writable_ram.log
+ D recoil-validation-logs/20261224-180104/target-stack_mapping_does_not_extend_below_original_guard.log
+ D recoil-validation-logs/20261224-180104/target-stack_regions_partially_overlapping_low_memory_are_rejected.log
+ D recoil-validation-logs/20261224-180104/target-stack_top_address_and_one_page_slack_are_mapped.log
+ D recoil-validation-logs/20261224-180104/target-stdcall_provider_cleans_its_stack_arguments.log
+ D recoil-validation-logs/20261224-180104/whitespace-check.log
+ D recoil-validation-logs/20261224-181102.tar.gz
+ D recoil-validation-logs/20261224-181102/build.log
+ D recoil-validation-logs/20261224-181102/commit-history.log
+ D recoil-validation-logs/20261224-181102/committed-diff-head.log
+ D recoil-validation-logs/20261224-181102/committed-head-show.log
+ D recoil-validation-logs/20261224-181102/fmt-check.log
+ D recoil-validation-logs/20261224-181102/full-test.log
+ D recoil-validation-logs/20261224-181102/recent-committed-diff.log
+ D recoil-validation-logs/20261224-181102/repository-state.log
+ D recoil-validation-logs/20261224-181102/run.log
+ D recoil-validation-logs/20261224-181102/staged-whitespace-check.log
+ D recoil-validation-logs/20261224-181102/summary.txt
+ D recoil-validation-logs/20261224-181102/target-explicit_stack_region_inside_low_memory_reuses_bounded_ram.log
+ D recoil-validation-logs/20261224-181102/target-indirect_iat_call_dispatches_exact_crt_provider_and_returns_cdecl.log
+ D recoil-validation-logs/20261224-181102/target-indirect_iat_jump_dispatches_controlfp_and_consumes_return_address.log
+ D recoil-validation-logs/20261224-181102/target-indirect_iat_tail_jump_memset_reads_arguments_and_preserves_cdecl_stack.log
+ D recoil-validation-logs/20261224-181102/target-large_low_stack_fixture_fits_bounded_low_memory.log
+ D recoil-validation-logs/20261224-181102/target-low_memory_is_bounded_writable_ram.log
+ D recoil-validation-logs/20261224-181102/target-stack_mapping_does_not_extend_below_original_guard.log
+ D recoil-validation-logs/20261224-181102/target-stack_regions_partially_overlapping_low_memory_are_rejected.log
+ D recoil-validation-logs/20261224-181102/target-stack_top_address_and_one_page_slack_are_mapped.log
+ D recoil-validation-logs/20261224-181102/target-stdcall_provider_cleans_its_stack_arguments.log
+ D recoil-validation-logs/20261224-181102/whitespace-check.log
+ M runtime/src/cpu.rs
+?? recoil-boot-logs/mission1-compositor-20261227/
+?? recoil-boot-logs/mission1-face-trace-20261227/
+?? recoil-boot-logs/mission1-scene-trace-20261227/
+22423e0bb090b6be6e10bca10a7c2d851da7e3708c30d27687369d40f93987d0  /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe
+f50b12f32d3ba0b34cc07d5cd89ba78e58d3a4ff2781eca646da171951910fd1  /home/jaspreets/Recoil_Extract/msvc_dlls/mfc42.dll
+e390b0529fb9ee1214bb68302a4658b578134d92ab76bc5eb48f3badd843d210  /home/jaspreets/Recoil_Extract/crt_research/Msvc_DLLs/MSVCRT.DLL

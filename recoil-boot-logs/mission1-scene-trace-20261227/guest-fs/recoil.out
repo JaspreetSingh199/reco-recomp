@@ -1,0 +1,35 @@
+File started
+---
+
+ENUMERATE GRAPHICS DEVICES...
+
+0: Device [display] - Primary Display Driver
+
+ENUMERATE DRIVERS (display)...
+gModInit:  PASSED
+gClsInit:  PASSED
+zEffInit:  PASSED
+zRndrInit: PASSED
+zSndInit:  PASSED
+zUtlInit:  PASSED
+zWepInit:  PASSED
+zImgInit:  PASSED
+zInInit:  PASSED
+turret:    PASSED
+Loading common sounds
+RECOIL ��M
+Device: x>c
+Driver: �2N
+Loading Mission Objectives
+Processing GW database files
+Loading Sounds
+Loading textures
+Updating database
+Creating effects
+Creating animations
+Creating DEClient
+Creating weapons
+Creating enemies
+Creating HUD
+Creating player
+Find mission objectives
