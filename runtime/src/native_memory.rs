@@ -9049,6 +9049,7 @@ impl NativeDispatch {
         let stack=self.memory.allocate(1024*1024)?;
         let teb=teb::Teb::new(&mut self.memory,stack,1024*1024)?;
         let peb=teb.attach_peb(&mut self.memory,base)?;
+        self.publish_process_heap(peb)?;
         teb.process_parameters(&mut self.memory,peb,path)?;
         for &(dll_base,entry) in entries {
         // stdcall DllMain(hModule, DLL_PROCESS_ATTACH, NULL).
@@ -9078,10 +9079,15 @@ impl NativeDispatch {
         drop(teb);
         Ok(result)
     }
+    fn publish_process_heap(&mut self,peb:u32)->Result<(),String>{
+        let heap=self.crt.ensure_process_heap().ok_or("native process heap handle exhausted")?;
+        self.memory.write_u32(peb+0x18,heap)
+    }
     pub(crate) fn prepare_process(&mut self,base:u32,path:&str)->Result<(),String>{
         let stack=self.memory.allocate(1024*1024)?;
         let teb=teb::Teb::new(&mut self.memory,stack,1024*1024)?;
         let peb=teb.attach_peb(&mut self.memory,base)?;
+        self.publish_process_heap(peb)?;
         let params=teb.process_parameters(&mut self.memory,peb,path)?;
         println!("NATIVE_PROCESS teb={:08x} peb={peb:08x} params={params:08x} stack={stack:08x}",teb.base);
         drop(teb);
@@ -9100,7 +9106,9 @@ impl NativeDispatch {
     // Runtime-owned modules expose only explicitly approved function thunks.
     // Their handles are opaque tokens, not fabricated PE image headers.
     pub(crate) fn register_provider_modules(&mut self)->Result<(),String>{
-        for name in ["kernel32.dll","user32.dll","gdi32.dll","ddraw.dll","dinput.dll","winmm.dll","dsound.dll","ole32.dll","advapi32.dll","avifil32.dll","msvfw32.dll","msvcp50.dll"]{
+        let mut names=vec!["kernel32.dll","user32.dll","gdi32.dll","ddraw.dll","dinput.dll","winmm.dll","dsound.dll","ole32.dll","advapi32.dll","avifil32.dll","msvfw32.dll","msvcp50.dll"];
+        if self.registry.registration(&crate::dispatch::ImportIdentity::new("ucrtbase.dll",crate::compat::ImportSymbol::Name("malloc".into()))).is_some(){names.extend(["ucrtbase.dll","ntdll.dll"]);}
+        for name in names{
             if self.crt.modules.contains_key(name){continue;}
             let token=self.memory.allocate(1)?;
             self.provider_modules.insert(token,name.to_owned());
@@ -9185,6 +9193,19 @@ impl NativeDispatch {
             .map_err(|error| format!("MSVFW32 codec registration rejected: {error:?}"))
     }
     pub(crate) fn approved(&self,identity:&crate::dispatch::ImportIdentity)->bool{
+        // Only explicitly registered, bounded Cinepak CRT imports. Do not
+        // expose arbitrary UCRT/NTDLL functions or side DLLs.
+        if matches!(identity.module.as_str(),"ucrtbase.dll"|"ntdll.dll"){
+            return self.registry.registration(identity).is_some_and(|r|matches!(r.implementation,
+                crate::dispatch::InternalProvider::CodecCrtIob|crate::dispatch::InternalProvider::CodecCrtCommonVsprintf|
+                crate::dispatch::InternalProvider::CodecCrtVsnprintf|crate::dispatch::InternalProvider::CodecCrtGetenv|
+                crate::dispatch::InternalProvider::CodecCrtFwrite|crate::dispatch::InternalProvider::CodecCrtStrcspn|
+                crate::dispatch::InternalProvider::CrtStrdup|crate::dispatch::InternalProvider::CrtFree|
+                crate::dispatch::InternalProvider::CrtCtype(_)|crate::dispatch::InternalProvider::CrtMalloc|
+                crate::dispatch::InternalProvider::CrtMemcmp|crate::dispatch::InternalProvider::CrtMemcpy|
+                crate::dispatch::InternalProvider::CrtMemmove|crate::dispatch::InternalProvider::CrtStrChr|
+                crate::dispatch::InternalProvider::CrtStrcmp|crate::dispatch::InternalProvider::CrtStrlen));
+        }
         if self.registry.registration(identity).is_some_and(|r|r.implementation==crate::dispatch::InternalProvider::NativeGuest){
             return NATIVE_GAME_APIS.iter().any(|(dll,name,_)|identity.module==*dll &&
                 matches!(&identity.symbol,crate::compat::ImportSymbol::Name(symbol) if symbol.as_str()==*name));
@@ -9292,6 +9313,8 @@ impl NativeDispatch {
             | crate::dispatch::InternalProvider::KernelFreeEnvironmentStringsA
             | crate::dispatch::InternalProvider::KernelFreeEnvironmentStringsW
             | crate::dispatch::InternalProvider::KernelGetModuleHandleA
+            | crate::dispatch::InternalProvider::KernelGetModuleHandleW
+            | crate::dispatch::InternalProvider::KernelGetProcessHeap
             | crate::dispatch::InternalProvider::KernelGetCommandLineA
             | crate::dispatch::InternalProvider::KernelGetCommandLineW
             | crate::dispatch::InternalProvider::KernelGetStringTypeA
@@ -12133,6 +12156,10 @@ fn native_memory_teb_peb_bridge(){
     let teb=teb::Teb::new(&mut d.memory,stack,1024*1024).unwrap();
     let base=0x00900000u32;
     let peb=teb.attach_peb(&mut d.memory,base).unwrap();
+    d.publish_process_heap(peb).unwrap();
+    let heap=d.memory.read_u32(peb+0x18).unwrap();
+    assert_eq!(d.crt.process_heap,Some(heap));
+    assert!(d.crt.heaps.contains_key(&heap));
     // mov eax,fs:[30h]; mov eax,[eax+8]; ret
     let mut image=vec![0;4096];
     image[..10].copy_from_slice(&[0x64,0xa1,0x30,0,0,0,0x8b,0x40,8,0xc3]);

@@ -161,6 +161,14 @@ pub enum InternalProvider {
     KernelLstrlenA,
     KernelGetStartupInfoA,
     KernelGetModuleHandleA,
+    KernelGetModuleHandleW,
+    KernelGetProcessHeap,
+    CodecCrtGetenv,
+    CodecCrtIob,
+    CodecCrtFwrite,
+    CodecCrtStrcspn,
+    CodecCrtVsnprintf,
+    CodecCrtCommonVsprintf,
     KernelSetErrorMode,
     KernelExitProcess,
     KernelGetModuleFileNameA,
@@ -708,6 +716,7 @@ pub struct CrtState {
     /// Synthetic KERNEL32 heap handles and the guest pointers allocated from each heap.
     pub heaps: BTreeMap<u32, GuestHeap>,
     pub next_heap_handle: u32,
+    pub process_heap:Option<u32>,
     /// Reserved VirtualAlloc regions keyed by 64 KiB-aligned base address.
     pub virtual_allocations: BTreeMap<u32, VirtualRegion>,
     /// Guest environment blocks returned by GetEnvironmentStrings{A,W}.
@@ -855,6 +864,15 @@ pub struct ResourceHandle {
     pub size: u32,
 }
 
+impl CrtState {
+    pub fn ensure_process_heap(&mut self)->Option<u32>{
+        if let Some(handle)=self.process_heap{return Some(handle);}
+        let handle=self.next_heap_handle;
+        self.next_heap_handle=handle.checked_add(4)?;
+        self.heaps.insert(handle,GuestHeap::default());self.process_heap=Some(handle);Some(handle)
+    }
+}
+
 impl Default for CrtState {
     fn default() -> Self {
         Self {
@@ -875,6 +893,7 @@ impl Default for CrtState {
             thread_tls: BTreeMap::new(),
             heaps: BTreeMap::new(),
             next_heap_handle: 0x7400_0000,
+            process_heap:None,
             virtual_allocations: BTreeMap::new(),
             environment_blocks: BTreeMap::new(),
             std_handles: [0x7f00_0010, 0x7f00_0014, 0x7f00_0018],
@@ -7760,6 +7779,9 @@ impl GuestCallRegistry {
                 };
                 Ok(ProviderReturn::Thread(action))
             }
+            InternalProvider::KernelGetProcessHeap => {
+                Ok(ProviderReturn::U32(crt.ensure_process_heap().unwrap_or(0)))
+            }
             InternalProvider::KernelHeapCreate => {
                 let handle = crt.next_heap_handle;
                 let Some(next_handle) = handle.checked_add(4) else {
@@ -7772,6 +7794,7 @@ impl GuestCallRegistry {
             }
             InternalProvider::KernelHeapDestroy => {
                 let handle = frame.arguments[0];
+                if crt.process_heap==Some(handle){crt.last_error=6;return Ok(ProviderReturn::U32(0));}
                 let Some(heap) = crt.heaps.remove(&handle) else {
                     crt.last_error = 6; // ERROR_INVALID_HANDLE
                     return Ok(ProviderReturn::U32(0));
@@ -9088,6 +9111,25 @@ impl GuestCallRegistry {
                 io.write_bytes(pointer, &buffer)
                     .map_err(DispatchError::GuestIo)?;
                 Ok(ProviderReturn::Void)
+            }
+            InternalProvider::KernelGetModuleHandleW => {
+                let pointer=frame.arguments[0];
+                if pointer==0{return Ok(ProviderReturn::U32(crt.main_module_base));}
+                let mut units=Vec::new();
+                for index in 0..4096u32{
+                    let at=pointer.checked_add(index*2).ok_or_else(||DispatchError::GuestIo("module name overflow".into()))?;
+                    let bytes=io.read_bytes(at,2).map_err(DispatchError::GuestIo)?;
+                    let unit=u16::from_le_bytes([bytes[0],bytes[1]]);
+                    if unit==0{break;}
+                    units.push(unit);
+                }
+                if units.len()==4096{crt.last_error=126;return Ok(ProviderReturn::U32(0));}
+                let Ok(name)=String::from_utf16(&units)else{crt.last_error=126;return Ok(ProviderReturn::U32(0));};
+                let name=name.to_ascii_lowercase();
+                let basename=name.rsplit(['/', '\\']).next().unwrap_or("");
+                let result=crt.modules.get(basename).or_else(||crt.modules.get(&format!("{basename}.dll"))).or_else(||crt.modules.get(&format!("{basename}.exe"))).copied().unwrap_or(0);
+                if result==0{crt.last_error=126;}
+                Ok(ProviderReturn::U32(result))
             }
             InternalProvider::KernelGetModuleHandleA => {
                 let name_pointer = frame.arguments[0];
@@ -11272,6 +11314,64 @@ impl GuestCallRegistry {
                         )))
                     }
                 }
+            }
+            InternalProvider::CodecCrtGetenv=>{
+                // The compatibility guest's environment blocks are empty;
+                // do not leak host WINEDEBUG or unrelated environment data.
+                let _=read_guest_c_string_bytes(io,frame.arguments[0])?;
+                Ok(ProviderReturn::U32(0))
+            }
+            InternalProvider::CodecCrtIob=>{
+                Ok(ProviderReturn::U32(crt.std_handles.get(frame.arguments[0] as usize).copied().unwrap_or(0)))
+            }
+            InternalProvider::CodecCrtFwrite=>{
+                let [pointer,size,count,stream]=<[u32;4]>::try_from(frame.arguments.as_slice()).unwrap();
+                if size==0||count==0{return Ok(ProviderReturn::U32(0));}
+                let Some(total)=size.checked_mul(count).filter(|size|*size<=1024*1024)else{return Ok(ProviderReturn::U32(0));};
+                if stream!=crt.std_handles[1]&&stream!=crt.std_handles[2]{return Ok(ProviderReturn::U32(0));}
+                let bytes=io.read_bytes(pointer,total as usize).map_err(DispatchError::GuestIo)?;
+                use std::io::Write as _;
+                let wrote=if stream==crt.std_handles[2]{std::io::stderr().lock().write_all(&bytes)}else{std::io::stdout().lock().write_all(&bytes)};
+                Ok(ProviderReturn::U32(if wrote.is_ok(){count}else{0}))
+            }
+            InternalProvider::CodecCrtStrcspn=>{
+                let source=read_guest_c_string_bytes(io,frame.arguments[0])?;
+                let reject=read_guest_c_string_bytes(io,frame.arguments[1])?;
+                Ok(ProviderReturn::U32(source.iter().position(|b|reject.contains(b)).unwrap_or(source.len()) as u32))
+            }
+            InternalProvider::CodecCrtVsnprintf|InternalProvider::CodecCrtCommonVsprintf=>{
+                let common=registration.implementation==InternalProvider::CodecCrtCommonVsprintf;
+                let (buffer,capacity,format,va)=if common{
+                    // Supplied Cinepak uses option 6 (standard snprintf,
+                    // legacy wide specifiers), NULL locale, x86 va_list.
+                    if frame.arguments[0]!=6||frame.arguments[1]!=0||frame.arguments[5]!=0{return Ok(ProviderReturn::U32(u32::MAX));}
+                    (frame.arguments[2],frame.arguments[3],frame.arguments[4],frame.arguments[6])
+                }else{(frame.arguments[0],frame.arguments[1],frame.arguments[2],frame.arguments[3])};
+                if capacity>1024*1024||format==0||(capacity!=0&&buffer==0){return Ok(ProviderReturn::U32(u32::MAX));}
+                let raw=read_guest_c_string_bytes(io,format)?;
+                let fmt=String::from_utf8_lossy(&raw);
+                // Actual Wine debug format uses pointer-width %Id on x86.
+                let mut normalized=String::new();
+                let mut chars=fmt.chars().peekable();
+                while let Some(ch)=chars.next(){
+                    normalized.push(ch);
+                    if ch=='%'&&chars.peek()==Some(&'%'){normalized.push(chars.next().unwrap());}
+                    else if ch=='%'&&chars.peek()==Some(&'I'){
+                        let mut look=chars.clone();look.next();
+                        if look.peek()==Some(&'d'){chars.next();}
+                    }
+                }
+                let Ok(output)=format_guest_string(io,va,0,&normalized,None)else{return Ok(ProviderReturn::U32(u32::MAX));};
+                let output=output.as_bytes();
+                if output.len()>1024*1024{return Ok(ProviderReturn::U32(u32::MAX));}
+                let cap=capacity as usize;
+                if cap!=0{
+                    let copy=output.len().min(if common{cap-1}else{cap});
+                    let mut bytes=output[..copy].to_vec();
+                    if common||copy<cap{bytes.push(0);}
+                    io.write_bytes(buffer,&bytes).map_err(DispatchError::GuestIo)?;
+                }
+                Ok(ProviderReturn::U32(if !common&&output.len()>=cap{u32::MAX}else{output.len() as u32}))
             }
             InternalProvider::UserWvsprintfA=>{
                 let buffer=frame.arguments[0];let format=frame.arguments[1];let va=frame.arguments[2];
@@ -16435,6 +16535,35 @@ pub fn register_bootstrap_mfc42(registry: &mut GuestCallRegistry) -> Result<(), 
     )
 }
 
+// Exact imported CRT surface of the supplied, locally sourced Cinepak DLL.
+// No UCRT PE image or host CRT pointer is substituted for a guest pointer.
+pub fn register_bootstrap_codec_crt(registry:&mut GuestCallRegistry)->Result<(),String>{
+    use InternalProvider::*;
+    let functions=[
+        ("ucrtbase.dll","__acrt_iob_func",1,CodecCrtIob),
+        ("ucrtbase.dll","__stdio_common_vsprintf",7,CodecCrtCommonVsprintf),
+        ("ucrtbase.dll","_strdup",1,CrtStrdup),
+        ("ucrtbase.dll","free",1,CrtFree),
+        ("ucrtbase.dll","fwrite",4,CodecCrtFwrite),
+        ("ucrtbase.dll","getenv",1,CodecCrtGetenv),
+        ("ucrtbase.dll","isprint",1,CrtCtype(CtypeKind::Print)),
+        ("ucrtbase.dll","malloc",1,CrtMalloc),
+        ("ucrtbase.dll","memcmp",3,CrtMemcmp),
+        ("ucrtbase.dll","memcpy",3,CrtMemcpy),
+        ("ucrtbase.dll","memmove",3,CrtMemmove),
+        ("ucrtbase.dll","strchr",2,CrtStrChr),
+        ("ucrtbase.dll","strcmp",2,CrtStrcmp),
+        ("ucrtbase.dll","strcspn",2,CodecCrtStrcspn),
+        ("ucrtbase.dll","strlen",1,CrtStrlen),
+        ("ntdll.dll","_vsnprintf",4,CodecCrtVsnprintf),
+    ];
+    for (index,(module,name,count,implementation)) in functions.into_iter().enumerate(){
+        registry.register_internal(ImportIdentity::new(module,ImportSymbol::Name(name.into())),ProviderRegistration{
+            address:GuestFunctionAddress(0x7ffe_3110+index as u32*4),convention:CallingConvention::Cdecl{argument_count:count},implementation})?;
+    }
+    Ok(())
+}
+
 pub fn register_bootstrap_msvcp50(registry: &mut GuestCallRegistry) -> Result<(), String> {
     for (name, address, implementation) in [
         (
@@ -16686,6 +16815,9 @@ fn system_time_fields_to_unix(fields: &[u16; 8]) -> i64 {
 }
 
 pub fn register_bootstrap_kernel32(registry: &mut GuestCallRegistry) -> Result<(), String> {
+    for (name,address,count,implementation) in [("GetModuleHandleW",0x7ffe_3100,1,InternalProvider::KernelGetModuleHandleW),("GetProcessHeap",0x7ffe_3104,0,InternalProvider::KernelGetProcessHeap)]{
+        registry.register_internal(ImportIdentity::new("kernel32.dll",ImportSymbol::Name(name.into())),ProviderRegistration{address:GuestFunctionAddress(address),convention:CallingConvention::Stdcall{argument_count:count},implementation})?;
+    }
     registry.register_internal(ImportIdentity::new("kernel32.dll",ImportSymbol::Name("WritePrivateProfileStringA".into())),ProviderRegistration{address:GuestFunctionAddress(0x7ffe_0e54),convention:CallingConvention::Stdcall{argument_count:4},implementation:InternalProvider::KernelWritePrivateProfileStringA})?;
     registry.register_internal(ImportIdentity::new("kernel32.dll",ImportSymbol::Name("GetShortPathNameA".into())),ProviderRegistration{address:GuestFunctionAddress(0x7ffe_0e58),convention:CallingConvention::Stdcall{argument_count:3},implementation:InternalProvider::KernelGetShortPathNameA})?;
     registry.register_internal(ImportIdentity::new("kernel32.dll",ImportSymbol::Name("GetLocaleInfoA".into())),ProviderRegistration{address:GuestFunctionAddress(0x7ffe_0e2c),convention:CallingConvention::Stdcall{argument_count:4},implementation:InternalProvider::KernelGetLocaleInfoA})?;
@@ -21784,6 +21916,38 @@ mod tests {
             ProviderReturn::U32(1)
         );
         assert!(crt.virtual_allocations.is_empty());
+    }
+
+    #[test]
+    fn cinepak_crt_imports_and_process_heap_are_bounded(){
+        let mut registry=GuestCallRegistry::new();
+        register_bootstrap_kernel32(&mut registry).unwrap();
+        register_bootstrap_codec_crt(&mut registry).unwrap();
+        let mut crt=CrtState::default();
+        crt.modules.insert("ntdll.dll".into(),0x7000);
+        let mut io=WritableTestIo{bytes:vec![0;0x800],allocations:BTreeMap::new(),next_allocation:0x1000};
+        let wide:Vec<u8>="NTDLL.DLL".encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+        io.write_bytes(0x100,&wide).unwrap();
+        io.write_bytes(0x200,b"%Id\0").unwrap();
+        io.write_u32(0x300,12345).unwrap();
+        io.write_bytes(0x400,&[0xaa;8]).unwrap();
+        let mut call=|module:&str,name:&str,args:Vec<u32>|{
+            let identity=ImportIdentity::new(module,ImportSymbol::Name(name.into()));
+            let frame=GuestCallFrame{return_address:0,ecx:0,argument_base:0,arguments:args};
+            registry.invoke_with_io(&identity,registry.target_address(&identity).unwrap(),&frame,&mut crt,&mut io).unwrap()
+        };
+        assert_eq!(call("kernel32.dll","GetModuleHandleW",vec![0x100]),ProviderReturn::U32(0x7000));
+        let heap=match call("kernel32.dll","GetProcessHeap",vec![]){ProviderReturn::U32(h)=>h,_=>panic!("heap result")};
+        assert_ne!(heap,0);
+        assert_eq!(call("kernel32.dll","GetProcessHeap",vec![]),ProviderReturn::U32(heap));
+        assert_eq!(call("kernel32.dll","HeapDestroy",vec![heap]),ProviderReturn::U32(0));
+        assert_eq!(call("ucrtbase.dll","__stdio_common_vsprintf",vec![6,0,0x400,4,0x200,0,0x300]),ProviderReturn::U32(5));
+        assert_eq!(call("ntdll.dll","_vsnprintf",vec![0x410,4,0x200,0x300]),ProviderReturn::U32(u32::MAX));
+        assert_eq!(call("ucrtbase.dll","__stdio_common_vsprintf",vec![0,0,0x420,4,0x200,0,0x300]),ProviderReturn::U32(u32::MAX));
+        drop(call);
+        assert_eq!(io.read_bytes(0x400,8).unwrap(),[b'1',b'2',b'3',0,0xaa,0xaa,0xaa,0xaa]);
+        assert_eq!(io.read_bytes(0x410,4).unwrap(),b"1234");
+        assert!(crt.heaps.contains_key(&heap));
     }
 
     #[test]

@@ -420,6 +420,7 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
     register_bootstrap_avifil32(&mut registry)?;
     register_bootstrap_msvfw32(&mut registry)?;
     register_bootstrap_msvcp50(&mut registry)?;
+    if sources.contains_key("iccvid.dll"){register_bootstrap_codec_crt(&mut registry)?;}
     crate::native_memory::register_native_game_providers(&mut registry)?;
     let mut d=NativeDispatch::new(registry);
     let main_path=std::fs::canonicalize(&paths[0]).map_err(|e|e.to_string())?;
