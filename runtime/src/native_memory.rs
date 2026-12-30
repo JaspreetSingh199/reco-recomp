@@ -5188,6 +5188,29 @@ recoil_timer_layout_end:
             }
             Ok(())
         }
+
+        pub(crate) fn install_movie_audio_clock_thunk(&mut self,provider:u32)->Result<(),String>{
+            let site=0x00463704u32;
+            let original=[0xe8,0x9d,0x29,6,0];
+            let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("movie clock image missing")?;
+            let off=(site-base) as usize;
+            if off+original.len()>*len||off%4096+original.len()>4096||pages[off/4096]!=5||
+               unsafe{std::slice::from_raw_parts(site as *const u8,5)}!=original{
+                return Err("movie audio clock signature mismatch".into());
+            }
+            // Retain the original x87 truncation and pass controller, wall
+            // target and previous displayed frame to a stdcall provider.
+            let mut code=vec![0xb8,0xa6,0x60,0x4c,0,0xff,0xd0,0x57,0x50,0x53,0xb8];
+            code.extend(provider.to_le_bytes());
+            code.extend([0xff,0xd0,0x68,0x09,0x37,0x46,0,0xc3]);
+            let thunk=self.map_thunks(&code)?;
+            let mut patch=[0xe9,0,0,0,0];patch[1..].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
+            let page=(site&!4095) as *mut c_void;
+            if unsafe{mprotect(page,4096,3)}!=0{return Err("movie audio clock protection change failed".into());}
+            unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,5);}
+            if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
+            Ok(())
+        }
         // Both retail movie update paths truncate dwRate/dwScale to integer
         // FPS. Use the original stream header fraction, and bypass playback
         // when initialization never published the active video controller.
@@ -7367,6 +7390,20 @@ recoil_timer_layout_end:
         let mut m=LiveMemory::default();m.map_image(base,&page,&[5]).unwrap();
         m.install_cd_selection_guard().unwrap();
         for (site,_) in LiveMemory::CD_SELECTION_SITES{assert_eq!(m.read_bytes(site,1).unwrap(),[0xe9]);}
+    }
+
+
+    #[test]
+    fn movie_audio_clock_thunk_preserves_original_conversion(){
+        let mut m=LiveMemory::default();let mut page=vec![0u8;4096];
+        page[0x704..0x709].copy_from_slice(&[0xe8,0x9d,0x29,6,0]);
+        m.map_image(0x00463000,&page,&[5]).unwrap();
+        m.install_movie_audio_clock_thunk(0x10000000).unwrap();
+        let p=m.read_bytes(0x00463704,5).unwrap();
+        assert_eq!(p[0],0xe9);
+        let target=0x00463709u32.wrapping_add(u32::from_le_bytes(p[1..5].try_into().unwrap()));
+        assert_eq!(m.read_bytes(target,23).unwrap(),[0xb8,0xa6,0x60,0x4c,0,0xff,0xd0,0x57,0x50,0x53,0xb8,
+            0,0,0,0x10,0xff,0xd0,0x68,9,0x37,0x46,0,0xc3]);
     }
 
     #[test]
@@ -9563,6 +9600,8 @@ const NATIVE_GAME_APIS:&[(&str,&str,usize)]=&[
     ("kernel32.dll","UnmapViewOfFile",1),
     ("kernel32.dll","CreateSemaphoreA",4),
     ("kernel32.dll","ReleaseSemaphore",3),
+    // Startup-only thunk, not a Win32 module export.
+    ("recoil.internal","MovieAudioClock",3),
 ];
 
 #[cfg(all(target_os="linux",target_arch="x86"))]
@@ -10651,6 +10690,43 @@ impl NativeDispatch {
             _=>Err("unknown native codec mapping operation".into())
         }
     }
+
+    #[cfg(feature="interactive")]
+    pub(crate) fn install_movie_audio_clock(&mut self)->Result<(),String>{
+        let identity=crate::dispatch::ImportIdentity::new("recoil.internal",
+            crate::compat::ImportSymbol::Name("MovieAudioClock".into()));
+        let id=self.next_dynamic_id;
+        if id>=0x8000_0000{return Err("movie clock provider ID exhausted".into());}
+        self.next_dynamic_id+=1;
+        let code=self.bind(id,identity,bridge_address())?;
+        let provider=self.memory.map_thunks(&code)?;
+        self.memory.install_movie_audio_clock_thunk(provider)
+    }
+    // Consumed host frames determine video time while the actual PCM
+    // stream has audio left; after PCM ends retain elapsed-time fallback.
+    fn movie_audio_frame(played:u64,audio_len:u32,audio_rate:u32,audio_scale:u32,
+        video_rate:u32,video_scale:u32,previous:u32)->Option<u32>{
+        if audio_len==0||audio_rate==0||audio_scale==0||video_rate==0||video_scale==0{return None;}
+        let time=u128::from(played);
+        if time*u128::from(audio_rate)>=48000*u128::from(audio_len)*u128::from(audio_scale){return None;}
+        let frame=time*u128::from(video_rate)/(48000*u128::from(video_scale));
+        let frame=u32::try_from(frame).ok().filter(|&f|f<=i32::MAX as u32)?;
+        Some(if previous<=i32::MAX as u32{frame.max(previous)}else{frame})
+    }
+    #[cfg(feature="interactive")]
+    fn native_movie_audio_frame(&self,controller:u32,wall:u32,previous:u32)->u32{
+        let read=|offset:u32|controller.checked_add(offset).and_then(|p|self.memory.read_u32(p).ok());
+        let Some(frame)=(||{
+            if self.memory.read_u32(0x0056b2ac).ok()?!=0||read(0x130)?!=1{return None;}
+            let sound=read(0x1d0)?;
+            if sound==0{return None;}
+            let buffer=self.memory.read_u32(sound.checked_add(0x4c)?).ok()?;
+            let played=self.crt.audio.movie_played_frames(buffer)?;
+            Self::movie_audio_frame(played,read(0x158)?,read(0x150)?,read(0x14c)?,
+                read(0x68)?,read(0x64)?,previous)
+        })() else{return wall;};
+        frame
+    }
     fn native_sync(&mut self,name:&str,args:&[u32])->Result<u32,String>{
         match name{
             "CreateFileMappingA"|"OpenFileMappingA"|"MapViewOfFile"|"UnmapViewOfFile"=>self.codec_mapping(name,args),
@@ -10880,7 +10956,12 @@ impl NativeDispatch {
                 };
                 return Ok(NativeBoundaryResult::WaitEvents(handles,all,ms));
             }
-            let value=if identity.module=="advapi32.dll"{self.native_registry(name,&frame.arguments)?}
+            let value=if name=="MovieAudioClock"&&identity.module=="recoil.internal"{
+                    #[cfg(feature="interactive")]
+                    {self.native_movie_audio_frame(frame.arguments[0],frame.arguments[1],frame.arguments[2])}
+                    #[cfg(not(feature="interactive"))]
+                    {frame.arguments[1]}
+                }else if identity.module=="advapi32.dll"{self.native_registry(name,&frame.arguments)?}
                 else if name=="SetCurrentDirectoryA"{self.native_directory(name,&frame.arguments)?}
                 else{self.native_sync(name,&frame.arguments)?};
             Ok(ProviderReturn::U32(value))
@@ -13912,6 +13993,16 @@ fn native_memory_provider_module_dynamic_exports_are_callable(){
     assert_eq!(d.crt.last_error,127);
     assert_eq!(call(&mut d,4,&[module]),1);
     assert_eq!(call(&mut d,4,&[0]),0);
+}
+
+
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn movie_audio_frame_uses_consumed_rational_clock_and_falls_back_at_pcm_end(){
+    assert_eq!(NativeDispatch::movie_audio_frame(24000,44100,44100,1,30000,1001,u32::MAX),Some(14));
+    assert_eq!(NativeDispatch::movie_audio_frame(24000,44100,44100,1,30000,1001,16),Some(16));
+    assert_eq!(NativeDispatch::movie_audio_frame(48000,44100,44100,1,30000,1001,16),None);
+    assert_eq!(NativeDispatch::movie_audio_frame(0,44100,44100,1,30,0,0),None);
 }
 
 #[cfg(all(test,target_os="linux",target_arch="x86"))]

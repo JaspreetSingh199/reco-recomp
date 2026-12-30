@@ -76,6 +76,9 @@ pub struct AudioState{
     buffers:BTreeMap<u32,Buffer>,
     data:BTreeMap<u32,Data>,
     window_unfocused:bool,
+    // Absolute host-frame positions; the SDL queue is ahead of playback.
+    mixed_host_frames:u64,
+    playback_starts:BTreeMap<u32,u64>,
     #[cfg(feature="interactive")]
     host:u32,
     #[cfg(feature="interactive")]
@@ -238,7 +241,7 @@ impl AudioState{
             0=>{let r=query(io,p,a,&DSBUFFER)?;if r==OK{b.refs=b.refs.saturating_add(1);}Ok(r)}
             1=>{b.refs=b.refs.saturating_add(1);Ok(b.refs)}
             2=>{b.refs-=1;let refs=b.refs;if refs==0{
-                let storage=b.storage;let owner=b.owner;self.buffers.remove(&p);io.free(p)?;
+                let storage=b.storage;let owner=b.owner;self.buffers.remove(&p);self.playback_starts.remove(&p);io.free(p)?;
                 if let Some(data)=self.data.get_mut(&storage){data.refs-=1;if data.refs==0{self.data.remove(&storage);io.free(storage)?;}}
                 let device=self.devices.get_mut(&owner).unwrap();device.children-=1;
                 if device.children==0&&device.refs==0{self.devices.remove(&owner);io.free(owner)?;}
@@ -267,6 +270,7 @@ impl AudioState{
                 if b.storage==0 && a[3]&1==0{return Ok(INVALID_CALL);}
                 b.looping=a[3]&1!=0;
                 if b.cursor>=f64::from(len)/b.format.align() as f64{b.cursor=0.0;}
+                if !b.playing {self.playback_starts.insert(p,self.mixed_host_frames);}
                 b.playing=true;
                 if std::env::var_os("RECOIL_AUDIO_TRACE").is_some(){eprintln!("DSOUND_PLAY id={p:#x} loop={} rate={}",b.looping,b.frequency);}
                 Ok(OK)}
@@ -282,7 +286,7 @@ impl AudioState{
             17=>{if b.flags&CTRL_FREQ==0{return Ok(CONTROL_UNAVAILABLE);}
                 if a[1]!=0 && !(100..=200000).contains(&a[1]){return Ok(INVALID);}
                 b.frequency=if a[1]==0{b.format.rate}else{a[1]};Ok(OK)}
-            18=>{b.playing=false;if std::env::var_os("RECOIL_AUDIO_TRACE").is_some(){eprintln!("DSOUND_STOP id={p:#x}");}Ok(OK)}
+            18=>{b.playing=false;self.playback_starts.remove(&p);if std::env::var_os("RECOIL_AUDIO_TRACE").is_some(){eprintln!("DSOUND_STOP id={p:#x}");}Ok(OK)}
             19=>self.unlock_buffer(io,p,a),
             20=>Ok(OK), // software storage is never lost
             _=>Ok(UNSUPPORTED),
@@ -378,6 +382,19 @@ impl AudioState{
         // Reducing a clipped i16 bus cannot undo the lost dynamic range.
         mix.into_iter().map(|v|(v*host_gain).clamp(-32768.0,32767.0) as i16).collect()
     }
+    // SDL's queued byte count includes PCM not yet heard. Subtract it
+    // from the submitted host timeline before measuring this buffer's play
+    // interval. Queue underrun freezes rather than advancing the movie.
+    fn played_host_frames(submitted:u64,queued_bytes:u32,start:u64)->u64{
+        submitted.saturating_sub(u64::from(queued_bytes).div_ceil(4)).saturating_sub(start)
+    }
+    #[cfg(feature="interactive")]
+    pub(crate) fn movie_played_frames(&self,buffer:u32)->Option<u64>{
+        if self.host==0||!self.buffers.get(&buffer).is_some_and(|b|b.playing&&b.storage!=0){return None;}
+        let start=*self.playback_starts.get(&buffer)?;
+        let queued=unsafe{recoil_audio_queued(self.host)};
+        Some(Self::played_host_frames(self.mixed_host_frames,queued,start))
+    }
     pub(crate) fn set_window_focus(&mut self,focused:bool){self.window_unfocused=!focused;}
     #[cfg(feature="interactive")]
     pub(crate) fn set_host_volume(&mut self,percent:u32){self.host_gain=Some(percent.min(100) as f32/100.0);}
@@ -403,6 +420,7 @@ impl AudioState{
                 self.cd.fail();
                 break;
             }
+            self.mixed_host_frames=self.mixed_host_frames.saturating_add(CHUNK as u64);
             self.cd.queued(queued.saturating_add(bytes));
         }
     }
@@ -431,6 +449,26 @@ mod tests{
         }
         fn free(&mut self,p:u32)->Result<(),String>{self.alloc.remove(&p).map(|_|()).ok_or("unknown allocation".into())}
         fn allocation_size(&self,p:u32)->Result<u32,String>{self.alloc.get(&p).copied().ok_or("unknown allocation".into())}
+    }
+
+    #[test]
+    fn movie_audio_clock_excludes_preexisting_and_queued_frames(){
+        assert_eq!(AudioState::played_host_frames(1024,4096,512),0);
+        assert_eq!(AudioState::played_host_frames(2048,4096,512),512);
+        assert_eq!(AudioState::played_host_frames(2048,0,512),1536);
+        assert_eq!(AudioState::played_host_frames(2048,1,512),1535);
+        assert_eq!(AudioState::played_host_frames(0,4096,512),0);
+        let mut m=Mem::new();let mut a=AudioState::default();
+        a.create_device(&mut m,64).unwrap();let dev=m.read_u32(64).unwrap();
+        let f=Format{channels:1,rate:48000,bits:16};
+        m.write_bytes(100,&f.bytes()).unwrap();words(&mut m,128,&[20,0,4096,0,100]).unwrap();
+        a.device(&mut m,3,&[dev,128,68,0]).unwrap();let b=m.read_u32(68).unwrap();
+        a.mixed_host_frames=512;a.buffer(&mut m,12,&[b,0,0,1]).unwrap();
+        a.mixed_host_frames=1024;a.buffer(&mut m,12,&[b,0,0,1]).unwrap();
+        assert_eq!(a.playback_starts.get(&b),Some(&512));
+        a.buffer(&mut m,18,&[b]).unwrap();assert!(!a.playback_starts.contains_key(&b));
+        a.buffer(&mut m,12,&[b,0,0,1]).unwrap();assert_eq!(a.playback_starts.get(&b),Some(&1024));
+        a.buffer(&mut m,2,&[b]).unwrap();assert!(!a.playback_starts.contains_key(&b));
     }
 
     #[test]
