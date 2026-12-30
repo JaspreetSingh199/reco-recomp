@@ -700,14 +700,69 @@ fn append_known_depth_clear(out:&mut Vec<TransferRect>,rect:TransferRect,writes:
     if rect.x<l {out.push(TransferRect{x:rect.x,y:t,width:l-rect.x,height:b-t});}
     if r<right {out.push(TransferRect{x:r,y:t,width:right-r,height:b-t});}
 }
+// Retain disjoint later viewport clips instead of treating their bounding
+// box as rasterized. This preserves a precisely cleared gap between e.g.
+// two small independent views, even on GLES2 without depth readback.
+// Bound memory/work for pathological viewport streams: when the fixed
+// clip list or fragment budget overflows, fall back to the old conservative
+// bounding-box subtraction (unknown pixels are never published).
+const MAX_DEPTH_WRITE_CLIPS:usize=8;
+const MAX_DEPTH_CLEAR_FRAGMENTS:usize=64;
+
+fn depth_rect_union(a:TransferRect,b:TransferRect)->TransferRect{
+    let x=a.x.min(b.x);let y=a.y.min(b.y);
+    TransferRect{x,y,width:(a.x+a.width).max(b.x+b.width)-x,
+        height:(a.y+a.height).max(b.y+b.height)-y}
+}
+struct LaterDepthWrites{
+    bounds:Option<TransferRect>,
+    clips:[Option<TransferRect>;MAX_DEPTH_WRITE_CLIPS],
+    collapsed:bool,
+}
+impl LaterDepthWrites{
+    fn new()->Self{Self{bounds:None,clips:[None;MAX_DEPTH_WRITE_CLIPS],collapsed:false}}
+    fn add(&mut self,clip:TransferRect){
+        self.bounds=Some(self.bounds.map_or(clip,|r|depth_rect_union(r,clip)));
+        if self.collapsed{return;}
+        if self.clips.iter().flatten().any(|&r|clear_rect_contains(r,clip)){return;}
+        for entry in &mut self.clips{
+            if entry.is_some_and(|r|clear_rect_contains(clip,r)){*entry=None;}
+        }
+        if let Some(slot)=self.clips.iter_mut().find(|r|r.is_none()){*slot=Some(clip);}
+        else{self.collapsed=true;}
+    }
+    fn covers(&self,rect:TransferRect)->bool{
+        if self.collapsed{return self.bounds.is_some_and(|r|clear_rect_contains(r,rect));}
+        self.clips.iter().flatten().any(|&r|clear_rect_contains(r,rect))
+    }
+    fn append_clear(&self,out:&mut Vec<TransferRect>,rect:TransferRect){
+        if self.collapsed || self.clips.iter().flatten().count()<=1{
+            append_known_depth_clear(out,rect,self.bounds);
+            return;
+        }
+        let mut parts=vec![rect];
+        let mut next=Vec::new();
+        for &clip in self.clips.iter().flatten(){
+            next.clear();
+            for &part in &parts{
+                append_known_depth_clear(&mut next,part,Some(clip));
+                if next.len()>MAX_DEPTH_CLEAR_FRAGMENTS{
+                    append_known_depth_clear(out,rect,self.bounds);
+                    return;
+                }
+            }
+            std::mem::swap(&mut parts,&mut next);
+            if parts.is_empty(){break;}
+        }
+        out.extend(parts);
+    }
+}
 fn depth_clear_writeback_plan<'a>(io:&dyn GuestIo,crt:&'a CrtState,target:&DdrawSurface,
     scene:&[SceneDraw],fallback:TransferRect,initial_flags:u32,initial_rect:Option<TransferRect>)
     ->Result<Option<DepthClearWriteback<'a>>,String> {
     let mut rects=Vec::new();
-    // The union bounding box of later depth-writing clips may conservatively
-    // hide more pixels than rasterization, but cannot expose an unknown Z.
-    // A normal full-viewport draw still terminates this scan immediately.
-    let mut writes:Option<TransferRect>=None;
+    // A normal full-viewport draw still terminates the scan immediately.
+    let mut writes=LaterDepthWrites::new();
     let mut reached_start=true;
     fallback.validate(target.width,target.height)?;
     for entry in scene.iter().rev() {
@@ -715,17 +770,13 @@ fn depth_clear_writeback_plan<'a>(io:&dyn GuestIo,crt:&'a CrtState,target:&Ddraw
             if flags&2!=0 {
                 let rect=entry.clip.unwrap_or(fallback);
                 rect.validate(target.width,target.height)?;
-                append_known_depth_clear(&mut rects,rect,writes);
+                writes.append_clear(&mut rects,rect);
             }
         } else if entry.state.depth!=0 && entry.state.depth_write!=0 {
             let clip=entry.clip.unwrap_or(fallback);
             clip.validate(target.width,target.height)?;
-            writes=Some(writes.map_or(clip,|r|{
-                let x=r.x.min(clip.x);let y=r.y.min(clip.y);
-                TransferRect{x,y,width:(r.x+r.width).max(clip.x+clip.width)-x,
-                    height:(r.y+r.height).max(clip.y+clip.height)-y}
-            }));
-            if writes.is_some_and(|r|clear_rect_contains(r,fallback)){
+            writes.add(clip);
+            if writes.covers(fallback){
                 reached_start=false;
                 break;
             }
@@ -734,7 +785,7 @@ fn depth_clear_writeback_plan<'a>(io:&dyn GuestIo,crt:&'a CrtState,target:&Ddraw
     if reached_start && initial_flags&2!=0 {
         let rect=initial_rect.unwrap_or(fallback);
         rect.validate(target.width,target.height)?;
-        append_known_depth_clear(&mut rects,rect,writes);
+        writes.append_clear(&mut rects,rect);
     }
     if rects.is_empty() {return Ok(None);}
     let Some((surface,size))=matching_guest_depth(crt,target)? else {return Ok(None);};
@@ -3110,6 +3161,40 @@ mod tests {
         out.clear();
         append_known_depth_clear(&mut out,left,Some(full));
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn depth_clear_writeback_preserves_gap_between_disjoint_views(){
+        let mut io=Memory(RefCell::new(vec![0;0x5000]));
+        let (width,height,pitch)=(12u32,4u32,28u32);
+        let mut crt=CrtState::default();
+        let mut target=test_rgb565_surface(width,height,24,0x100);
+        target.attached=vec![2];
+        crt.ddraw.surfaces.insert(1,target);
+        crt.ddraw.surfaces.insert(2,test_depth_surface(width,height,pitch,0x2000));
+        io.write_bytes(0x2000,&vec![0x44;(pitch*height) as usize]).unwrap();
+        let full=TransferRect{x:0,y:0,width,height};
+        let left=TransferRect{x:0,y:0,width:3,height};
+        let right=TransferRect{x:9,y:0,width:3,height};
+        let draw=|clip|SceneDraw{draw:TriangleDraw{topology:TriangleTopology::List,vertices:Vec::new(),indices:None},
+            state:RenderState::opaque(true),texture:None,clip:Some(clip),clear:None};
+        let plan=depth_clear_writeback_plan(&io,&crt,&crt.ddraw.surfaces[&1],
+            &[draw(left),draw(right)],full,2,Some(full)).unwrap().unwrap();
+        assert_eq!(plan.rects,vec![TransferRect{x:3,y:0,width:6,height}]);
+        plan.commit(&mut io).unwrap();
+        for y in 0..height{for x in 0..pitch{
+            assert_eq!(io.read_bytes(0x2000+y*pitch+x,1).unwrap(),
+                [if (6..18).contains(&x){0xff}else{0x44}]);
+        }}
+        // More distinct clips than the bounded tracker can retain:
+        // conservatively subtract their union bounds, never expose a draw.
+        let mut writes=LaterDepthWrites::new();
+        let many=TransferRect{x:0,y:0,width:40,height:1};
+        for x in (0..18).step_by(2){writes.add(TransferRect{x,y:0,width:1,height:1});}
+        assert!(writes.collapsed);
+        let mut rects=Vec::new();
+        writes.append_clear(&mut rects,many);
+        assert_eq!(rects,[TransferRect{x:17,y:0,width:23,height:1}]);
     }
 
     #[cfg(feature = "d3d2-gpu-test")]

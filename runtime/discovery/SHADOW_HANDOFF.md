@@ -3873,3 +3873,30 @@ P0 implementation status (validation deferred):
 | Depth and occlusion | Partial | Portable arbitrary rasterized Z |
 
 8 Done, 7 Partial, 1 Pending (50%). Fish validation: `cargo test --manifest-path runtime/Cargo.toml briefing_wordwrap_and_font_scale_together_at_verified_binder`; compare briefing at 100% and 150%/200% with original and extended resolutions, including long objective text and navigation. No P1/P2, CI, retail executable or asset distribution.
+
+### P0 batch 57 — retain cleared Z between disjoint later viewport draws
+- [x] On the portable known-clear writeback path, track up to eight distinct, non-contained later depth-writing clips and subtract their actual rectangles instead of their enclosing bounding box. This retains exactly known cleared gaps between separate viewports while never publishing unknown rasterized pixels. A single full-viewport write still exits the reverse scan immediately; the tracker uses a fixed stack array, and only multiple clips require temporary fragment vectors. Cap fragments at 64 and collapse excessive clip complexity to the previous conservative bounding-box behavior.
+- [x] Regression source covers a full clear followed by two disjoint depth-writing views, exact gap publication, preserved unknown samples and padding, and conservative bounded fallback after too many clips. Existing partial/ordered clear and exact-Z16 tests retained. Not compiled/executed.
+- No new GPU transfer/readback or changes to software rendering. Arbitrary portable Z export and retail rear-view lifecycle still outstanding; depth and occlusion remains Partial.
+
+P0 implementation status (validation deferred):
+| Task | Status | Remaining |
+| --- | --- | --- |
+| HUD semantic anchoring | Partial | Additional semantic objects |
+| Widescreen backgrounds | Done | Retail validation |
+| Weapon panel | Done | Retail validation |
+| Health/shield | Done | Retail validation |
+| Ammunition | Done | Retail validation |
+| Timer | Done | Retail validation |
+| Reticle | Done | Retail validation |
+| Rear-view camera | Partial | Retail lifecycle and portable shared Z |
+| CPU HUD | Partial | Additional CPU-painted objects |
+| Bitmap text | Done | Retail validation |
+| Custom menus | Partial | DPI/image states/horizontal layout |
+| Mission briefing | Partial | Wrapped typography integrated; full background/control geometry outstanding |
+| Hitboxes | Partial | Matching custom-control geometry |
+| Signal Lost | Pending | Identify effect-specific failure |
+| Transparency | Done | Retail/provider validation |
+| Depth and occlusion | Partial | Portable arbitrary rasterized Z |
+
+8 Done, 7 Partial, 1 Pending (50%). Fish validation: `cargo test --manifest-path runtime/Cargo.toml depth_clear_writeback_`; run prior Z16 and briefing regression commands. No compilation, regression execution, gameplay, CI, P1/P2 or retail asset changes.
