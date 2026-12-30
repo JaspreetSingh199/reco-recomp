@@ -1080,9 +1080,21 @@ impl ObjectRegistry {
         }
     }
     pub fn set_viewport_parameters(&mut self, id:u32, parameters:ViewportParameters) -> Result<(),String> {
+        self.set_viewport_parameters_with_target(None,id,parameters)
+    }
+    fn set_viewport_parameters_with_target(&mut self,crt:Option<&CrtState>,id:u32,parameters:ViewportParameters)->Result<(),String>{
         parameters.validate()?;
-        if self.objects.values().any(|entry| matches!(&entry.payload,ObjectPayload::Device { current:Some(v),device,.. } if *v==id && device.scene.is_some())) {
-            return Err("viewport update during scene unsupported".into());
+        // Earlier TL submissions and clear commands own their rectangles.
+        // A live update is safe if every affected active target can accept
+        // the new parameters; never mutate on a failed preflight.
+        for entry in self.objects.values() {
+            if let ObjectPayload::Device{current:Some(v),device,target,..}=&entry.payload {
+                if *v==id && device.scene.is_some() {
+                    let surface=crt.and_then(|c|c.ddraw.surfaces.get(target)).ok_or("active viewport update requires a valid target")?;
+                    parameters.validate_target(surface.width,surface.height)?;
+                    if parameters.min_z!=0.0 || parameters.max_z!=1.0 {return Err("nondefault viewport depth range unsupported".into());}
+                }
+            }
         }
         match &mut self.objects.get_mut(&id).ok_or("unknown viewport")?.payload {
             ObjectPayload::Viewport { parameters: stored, .. } => { *stored = Some(parameters); Ok(()) }
@@ -1139,7 +1151,12 @@ impl ObjectRegistry {
         Ok(())
     }
     pub fn detach_viewport(&mut self, device: u32, viewport: u32) -> Result<(),String> {
-        if self.device_mut(device)?.scene.is_some() { return Err("viewport detach during scene unsupported".into()); }
+        // Nonselected viewports can be released while queued draws retain
+        // their independent clips. Do not implicitly select the full target.
+        if matches!(&self.objects.get(&device).ok_or("unknown device")?.payload,
+            ObjectPayload::Device{current:Some(v),device,..} if *v==viewport && device.scene.is_some()) {
+            return Err("current viewport detach during scene unsupported".into());
+        }
         match &mut self.objects.get_mut(&device).ok_or("unknown device")?.payload {
             ObjectPayload::Device { viewports, current, .. } => {
                 let index = viewports.iter().position(|&v| v == viewport).ok_or("viewport not attached")?;
@@ -1548,7 +1565,7 @@ impl GuestAdapter {
             17 if kind == ObjectKind::Viewport => {
                 if args[1] == 0 { return Ok(0x80004003); }
                 let parameters = ViewportParameters::read(io,args[1])?;
-                self.registry.set_viewport_parameters(id,parameters)?;
+                self.registry.set_viewport_parameters_with_target(Some(crt),id,parameters)?;
                 Ok(0)
             }
             5 if kind == ObjectKind::Direct3D => {
@@ -1615,14 +1632,25 @@ impl GuestAdapter {
                         _=>return Err("invalid background material".into()),
                     }
                 };
-                let devices:Vec<u32>=self.registry.objects.iter().filter_map(|(&key,e)|match &e.payload {
-                    ObjectPayload::Device {current:Some(v),..} if *v==id=>Some(key),_=>None
-                }).collect();
-                if devices.len()!=1 { return Ok(0x80004001); }
-                let device_id=devices[0];
-                // Validate the selected viewport against its actual target
-                // before queuing any clear (including a depth-only clear).
-                self.registry.scene_transfer_rect(crt,device_id)?;
+                // Clear belongs to the viewport's device, not necessarily
+                // the current drawing viewport. In a main/inset sequence a
+                // caller can clear the inset before selecting it.
+                let mut attached=self.registry.objects.iter().filter_map(|(&key,e)|match &e.payload {
+                    ObjectPayload::Device {viewports,..} if viewports.contains(&id)=>Some(key),_=>None
+                });
+                let Some(first)=attached.next() else{return Ok(0x80004001);};
+                let device_id=if attached.next().is_none(){first}else{
+                    let mut selected=self.registry.objects.iter().filter_map(|(&key,e)|match &e.payload {
+                        ObjectPayload::Device {current:Some(v),..} if *v==id=>Some(key),_=>None
+                    });
+                    let Some(selected_id)=selected.next() else{return Ok(0x80004001);};
+                    if selected.next().is_some(){return Ok(0x80004001);}
+                    selected_id
+                };
+                let target=self.registry.target(device_id)?;
+                let surface=crt.ddraw.surfaces.get(&target).ok_or("released render target")?;
+                v.validate_target(surface.width,surface.height)?;
+                if v.min_z!=0.0 || v.max_z!=1.0 {return Ok(0x80004001);}
                 let depth_preservable={
                     let device=match &self.registry.objects.get(&device_id).ok_or("unknown D3D device")?.payload {
                         ObjectPayload::Device { device,.. }=>device,
@@ -3594,6 +3622,60 @@ mod tests {
         assert_eq!(scene[2].clip,Some(right));
         assert_eq!(scene_draw_region(&scene,right,Some(left)).unwrap(),
             (TransferRect{x:0,y:0,width:32,height:16},true));
+    }
+
+    #[test]
+    fn attached_inset_clear_and_resize_keep_scene_order_and_selection() {
+        let mut io=Memory(RefCell::new(vec![0;0x2000]));
+        let mut crt=CrtState::default();
+        crt.ddraw.surfaces.insert(1,test_rgb565_surface(32,16,64,0x100));
+        let mut adapter=GuestAdapter::new([0x1000,0x2000,0x3000,0x4000,0x5000]).unwrap();
+        let r=&mut adapter.registry;
+        let root=r.create_root().unwrap();
+        let device=r.create_device(&crt,root,1).unwrap();
+        let main=r.create_viewport(root).unwrap();
+        let inset=r.create_viewport(root).unwrap();
+        let p=ViewportParameters{x:0,y:0,width:12,height:16,clip:[-1.0,1.0,2.0,2.0],min_z:0.0,max_z:1.0};
+        let q=ViewportParameters{x:20,..p};
+        r.set_viewport_parameters(main,p).unwrap();
+        r.set_viewport_parameters(inset,q).unwrap();
+        r.attach_viewport(device,main).unwrap();
+        r.attach_viewport(device,inset).unwrap();
+        r.set_current_viewport(&crt,device,main).unwrap();
+        let main_rect=r.scene_transfer_rect(&crt,device).unwrap();
+        adapter.pointers.insert(0x10000,inset);
+        let address=0x4000+12*4;
+        assert_eq!(adapter.invoke(&mut io,&crt,address,&[0x10000,0,0,3]).unwrap(),0);
+        assert_eq!(adapter.registry.current_viewport(device).unwrap(),main);
+        let old_rect=TransferRect{x:20,y:0,width:12,height:16};
+        assert_eq!(adapter.registry.device_mut(device).unwrap().pending_clear_rect,Some(old_rect));
+        adapter.registry.invoke_device_input(&io,&crt,10,&[device]).unwrap();
+        assert_eq!(adapter.registry.device_mut(device).unwrap().queue_viewport_clear(main_rect,3,0,false),0);
+        adapter.registry.set_current_viewport(&crt,device,inset).unwrap();
+        let resized=ViewportParameters{x:22,width:8,..q};
+        io.write_bytes(0x1800,&resized.encode().unwrap()).unwrap();
+        assert_eq!(adapter.invoke(&mut io,&crt,0x4000+17*4,&[0x10000,0x1800]).unwrap(),0);
+        let new_rect=TransferRect{x:22,y:0,width:8,height:16};
+        assert_eq!(adapter.registry.scene_transfer_rect(&crt,device).unwrap(),new_rect);
+        io.write_bytes(0x1800,&ViewportParameters{x:28,..resized}.encode().unwrap()).unwrap();
+        assert!(adapter.invoke(&mut io,&crt,0x4000+17*4,&[0x10000,0x1800]).is_err());
+        assert_eq!(adapter.registry.viewport_parameters(inset).unwrap(),resized);
+        assert_eq!(adapter.invoke(&mut io,&crt,address,&[0x10000,0,0,2]).unwrap(),0);
+        adapter.registry.set_current_viewport(&crt,device,main).unwrap();
+        adapter.registry.detach_viewport(device,inset).unwrap();
+        assert!(adapter.registry.detach_viewport(device,main).is_err());
+        assert_eq!(adapter.invoke(&mut io,&crt,address,&[0x10000,0,0,2]).unwrap(),0x80004001);
+        let d=adapter.registry.device_mut(device).unwrap();
+        assert_eq!(d.pending_clear_rect,Some(old_rect));
+        let scene=d.scene.as_ref().unwrap();
+        assert_eq!(scene.len(),2);
+        assert_eq!(scene[0].clip,Some(main_rect));
+        assert_eq!(scene[1].clip,Some(new_rect));
+        assert_eq!(scene_draw_region(scene,main_rect,d.pending_clear_rect).unwrap(),
+            (TransferRect{x:0,y:0,width:32,height:16},true));
+        d.abort_scene();
+        assert_eq!(d.pending_clear_rect,None);
+        assert_eq!(adapter.registry.current_viewport(device).unwrap(),main);
     }
 
     #[test]
