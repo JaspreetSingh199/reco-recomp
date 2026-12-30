@@ -5146,6 +5146,48 @@ recoil_timer_layout_end:
             }
             Ok(())
         }
+
+        const CD_SELECTION_SITES:[(u32,&'static [u8]);2]=[
+            (0x0042f1ea,&[0x83,0xe9,2,0xf7,0xf9]),
+            (0x0042f8c0,&[0x83,0xe9,2,0xf7,0xf9]),
+        ];
+        fn cd_selection_guard_code(site:u32)->Vec<u8>{
+            let mut code=vec![0x83,0xf9,2,0x72,0,0x74,0,0x83,0xe9,2,0xf7,0xf9];
+            let jump=|code:&mut Vec<u8>,addr:u32|{code.push(0x68);code.extend(addr.to_le_bytes());code.push(0xc3);};
+            jump(&mut code,site+5);
+            // A single audio track is track 2; keep the original caller's
+            // subsequent +2. A data-only/no-device disc starts no playback.
+            code[6]=(code.len()-7) as u8;
+            code.extend([0x33,0xd2]);jump(&mut code,site+5);
+            code[4]=(code.len()-5) as u8;
+            jump(&mut code,if site==0x0042f1ea{0x0042f1fe}else{0x0042f8d4});
+            code
+        }
+        pub(crate) fn install_cd_selection_guard(&mut self)->Result<(),String>{
+            for (site,expected) in Self::CD_SELECTION_SITES.into_iter().chain([
+                (0x0042f1e0,&[0xe8,0x4b,0x37,7,0,0x8b,0xc8,0x8b,0xc6,0x99][..]),
+                (0x0042f8b6,&[0xe8,0x75,0x30,7,0,0x8b,0xc8,0x8b,0xc6,0x99][..]),
+                (0x0042f1ef,&[0x8b,0xca,0xba,5,0,0,0,0x83,0xc1,2,0xe8,0xe2,0x33,7,0][..]),
+                (0x0042f8c5,&[0x8b,0xca,0xba,5,0,0,0,0x83,0xc1,2,0xe8,0x0c,0x2d,7,0][..]),
+            ]){
+                let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("CD selection image missing")?;
+                let off=(site-base) as usize;
+                if off.checked_add(expected.len()).is_none_or(|end|end>*len)||off%4096+expected.len()>4096||
+                   pages[off/4096]!=5||unsafe{std::slice::from_raw_parts(site as *const u8,expected.len())}!=expected{
+                    return Err("CD selection signature mismatch".into());
+                }
+            }
+            let thunks=[self.map_thunks(&Self::cd_selection_guard_code(0x0042f1ea))?,
+                self.map_thunks(&Self::cd_selection_guard_code(0x0042f8c0))?];
+            for ((site,_),thunk) in Self::CD_SELECTION_SITES.into_iter().zip(thunks){
+                let mut patch=[0xe9,0,0,0,0];patch[1..].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
+                let page=(site&!4095) as *mut c_void;
+                if unsafe{mprotect(page,4096,3)}!=0{return Err("CD selection protection change failed".into());}
+                unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,5);}
+                if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
+            }
+            Ok(())
+        }
         // Both retail movie update paths truncate dwRate/dwScale to integer
         // FPS. Use the original stream header fraction, and bypass playback
         // when initialization never published the active video controller.
@@ -7301,6 +7343,30 @@ recoil_timer_layout_end:
         let mut m=LiveMemory::default();m.map_image(base,&image,&[5,5]).unwrap();
         m.install_palette_attachment_fix().unwrap();
         for (site,_) in LiveMemory::PALETTE_ATTACH_SITES{assert_eq!(m.read_bytes(site,1).unwrap(),[0xe9]);}
+    }
+
+
+    #[test]
+    fn cd_selection_guard_handles_single_audio_track_and_no_audio(){
+        for (site,_) in LiveMemory::CD_SELECTION_SITES{
+            let code=LiveMemory::cd_selection_guard_code(site);
+            assert_eq!(&code[..7],&[0x83,0xf9,2,0x72,21,0x74,11]);
+            assert_eq!(&code[7..12],&[0x83,0xe9,2,0xf7,0xf9]);
+            assert_eq!(&code[18..20],&[0x33,0xd2]);
+            assert_eq!(u32::from_le_bytes(code[27..31].try_into().unwrap()),if site==0x0042f1ea{0x0042f1fe}else{0x0042f8d4});
+        }
+        let base=0x0042f000u32;let mut page=vec![0u8;4096];
+        for (site,bytes) in LiveMemory::CD_SELECTION_SITES.into_iter().chain([
+            (0x0042f1e0,&[0xe8,0x4b,0x37,7,0,0x8b,0xc8,0x8b,0xc6,0x99][..]),
+            (0x0042f8b6,&[0xe8,0x75,0x30,7,0,0x8b,0xc8,0x8b,0xc6,0x99][..]),
+            (0x0042f1ef,&[0x8b,0xca,0xba,5,0,0,0,0x83,0xc1,2,0xe8,0xe2,0x33,7,0][..]),
+            (0x0042f8c5,&[0x8b,0xca,0xba,5,0,0,0,0x83,0xc1,2,0xe8,0x0c,0x2d,7,0][..]),
+        ]){
+            let off=(site-base) as usize;page[off..off+bytes.len()].copy_from_slice(bytes);
+        }
+        let mut m=LiveMemory::default();m.map_image(base,&page,&[5]).unwrap();
+        m.install_cd_selection_guard().unwrap();
+        for (site,_) in LiveMemory::CD_SELECTION_SITES{assert_eq!(m.read_bytes(site,1).unwrap(),[0xe9]);}
     }
 
     #[test]
