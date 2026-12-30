@@ -4519,3 +4519,23 @@ The original script routes both Object3DSetScroll and Object3DSetScrollAlways of
 
 ### P2 batch 144 — pickup instance exhaustion
 Comparative retail 0x41dab0/0x41db98 and reference 0x433cf0/0x433e19 show the original generates pu%03d%02d but parses the entire numeric tail and divides by 100, so instance 100 alters the type. Keep generated names unchanged; implement independent fixed-three-digit type and variable decimal instance parsing, bounded by the 24-byte node name, valid types 0..39, nonempty decimal instance <= INT_MAX-1 (original subsequent increment). Invalid input exits through existing failure path; success retains model setup, IDs, and next-instance counter. Install only on verified original interactive native image with exact parser, generator string and relevant call/continuation signatures. Synthetic x86 regression covers 99→100, large instances, maximum safe counter, malformed/unterminated names, and missing signature rejection. Validate `cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu pickup_parser_keeps_type_after_ninety_nine_instances -- --test-threads=1`. No claim that every save/network pickup defect is fixed; original generator and serialized names unchanged. Other retail fixes still Partial (paletted transparency and remaining timing/retail defects); P2 8/12 Done (66.7%), four Partial, P0 100%, P1 unchanged 0%. Compilation and gameplay validation deferred.
+
+
+### P2 batch 145 — skippable cinematic buffered keyboard handling
+Retail controller 0x463000 tests skip-enable at +0x10 and calls 0x46fa10 at 0x46301d, then normal input handler 0x471de0 drains remaining events on no reported press. The one-event helper returns zero for a release/modifier, so a queued subsequent press can be swallowed. Preserve original nonblocking behavior at all other callers and original blocking behavior; at verified cinematic return address 0x463022 only, retry when a nonpress event was actually received, stop at empty queue or first nonzero press. On actual skip, call original keyboard drain/reset 0x46f450 (which clears key-state table but not callback pointers), then execute the existing virtual scene cleanup and continuation. This avoids carrying the consumed Escape press into the pause menu. Signature preflight covers caller/control paths and reset routine; exact original interactive native only. Synthetic x86 regression exercises empty queue, release-before-press retry, ordinary caller, blocking caller and success. Validate `cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu scene_skip_drains_nonpress_events_only_for_scene_caller -- --test-threads=1`. Skippability flags themselves and finale-specific controller admission unchanged; no claim of full movie/audio synchronization. P2 8/12 Done (66.7%), four Partial; P0 100%, P1 0%. No compilation or gameplay validation.
+ 
+Current implementation table (validation excluded):
+| P2 work package | Status | Remaining implementation |
+|---|---|---|
+| DirectSound PCM core | Done | — |
+| AVI container/index | Done | — |
+| AVI metadata/raw reads | Done | — |
+| Explicit VFW registration | Done | — |
+| Native DriverProc bridge | Done | — |
+| VFW open/query/close | Done | — |
+| VFW begin/end/frame | Done | — |
+| MCI/CD audio | Done | — (retail command subset) |
+| Codec dependency resolution | Partial | Complex dialog controls and general nested SEH paths; actual codec admission/attach trace needed to establish remaining behavior |
+| Movie presentation/PCM | Partial | Confirm integration of codec outputs and retail presentation; outstanding output/queue lifecycle evidence |
+| Movie synchronization/skip | Partial | Audio-master synchronization and finale admission; scoped key skip now implemented |
+| Remaining retail fixes | Partial | Difficulty, scroll-off and pickup count fixed; paletted transparency and other verified timing/retail defects outstanding |

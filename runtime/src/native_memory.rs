@@ -5004,6 +5004,51 @@ recoil_timer_layout_end:
             if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
             Ok(())
         }
+        // 46fa10 reads one buffered event; the scene controller then drains
+        // the rest through normal gameplay input. Retry non-key events only
+        // for that exact caller, stopping immediately at an empty queue.
+        fn scene_skip_retry_code(caller:u32,done:u32,retry:u32)->Vec<u8>{
+            let mut code=vec![0x85,0xf6,0x75,0x1e, // nonzero key -> done
+                0x83,0x7c,0x24,0x14,0,0x75,0x11, // original blocking mode -> retry
+                0x81,0x7c,0x24,0x18];
+            code.extend(caller.to_le_bytes());
+            code.extend([0x75,0x0d,0x83,0x7c,0x24,0x10,0,0x74,0x06,0x68]);
+            code.extend(retry.to_le_bytes());code.push(0xc3);
+            code.push(0x68);code.extend(done.to_le_bytes());code.push(0xc3);
+            code
+        }
+        pub(crate) fn install_scene_skip_input_fix(&mut self)->Result<(),String>{
+            let sites:[(u32,&[u8]);2]=[
+                (0x0046fb5b,&[0x85,0xf6,0x75,0x28,0x8b,0x44,0x24,0x14,0x85,0xc0,0x74,0x20,0xe9,0xc5,0xfe,0xff,0xff]),
+                (0x00463026,&[0x8b,0x4e,0x1c,0x8b,0x01,0xff,0x50,0x0c]),
+            ];
+            for (addr,expected) in sites.iter().copied().chain([
+                (0x0046301b,&[0x33,0xc9,0xe8,0xee,0xc9,0,0,0x85,0xc0,0x74,0x23][..]),
+                (0x0046fa10,&[0x83,0xec,0x08,0x53,0x55,0x56,0x57,0x89,0x4c,0x24,0x14,0xc7,0x44,0x24,0x10,1,0,0,0][..]),
+                (0x0046f59c,&[0xb8,0xd4,0x1c,0x56,0,0xc7,0,0,0,0,0,0x83,0xc0,0x08,0x3d,0xc4,0x5b,0x56,0,0x72,0xf0][..])
+            ]){
+                let (&base,(len,pages))=self.images.range(..=addr).next_back().ok_or("scene skip image missing")?;
+                let off=(addr-base) as usize;
+                if off.checked_add(expected.len()).is_none_or(|end|end>*len)||off%4096+expected.len()>4096||
+                    pages[off/4096]!=5||unsafe{std::slice::from_raw_parts(addr as *const u8,expected.len())}!=expected{
+                    return Err("scene skip signature mismatch".into());
+                }
+            }
+            let retry=self.map_thunks(&Self::scene_skip_retry_code(0x00463022,0x0046fb87,0x0046fa31))?;
+            // Consume the scene's skip press/release through the original
+            // keyboard reset routine, then perform the original scene cleanup.
+            let cleanup=self.map_thunks(&[0xb8,0x50,0xf4,0x46,0,0xff,0xd0,
+                0x8b,0x4e,0x1c,0x8b,0x01,0xff,0x50,0x0c,0x68,0x2e,0x30,0x46,0,0xc3])?;
+            for ((site,expected),target) in sites.into_iter().zip([retry,cleanup]){
+                let mut patch=vec![0x90;expected.len()];patch[0]=0xe9;
+                patch[1..5].copy_from_slice(&target.wrapping_sub(site+5).to_le_bytes());
+                let page=(site&!4095) as *mut c_void;
+                if unsafe{mprotect(page,4096,3)}!=0{return Err("scene skip code protection failed".into());}
+                unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,patch.len());}
+                if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
+            }
+            Ok(())
+        }
         // Startup-only code fixup, before any guest thread executes.
         pub(crate) fn install_sprite_offset_fix(&mut self)->Result<(),String>{
             let site=0x004b9911u32;
@@ -6623,6 +6668,29 @@ recoil_timer_layout_end:
     }
     impl Drop for LiveMemory {
         fn drop(&mut self){for (&a,&(len,_)) in &self.regions{unsafe{munmap(a as *mut c_void,len);}} for (&a,(len,_)) in &self.images{unsafe{munmap(a as *mut c_void,*len);}}}
+    }
+
+    #[test]
+    fn scene_skip_drains_nonpress_events_only_for_scene_caller(){
+        let mut memory=LiveMemory::default();
+        // Synthetic endpoints unwind the mock 28-byte frame and ESI save.
+        let done=memory.map_thunks(&[0x83,0xc4,0x1c,0x5e,0x31,0xc0,0xc3]).unwrap();
+        let retry=memory.map_thunks(&[0x83,0xc4,0x1c,0x5e,0xb8,1,0,0,0,0xc3]).unwrap();
+        let scene=0x00463022u32;
+        let thunk=memory.map_thunks(&LiveMemory::scene_skip_retry_code(scene,done,retry)).unwrap();
+        for (key,caller,blocking,count,again) in [
+            (0u32,scene,0u32,1u32,true),(0,scene,0,0,false),
+            (1,scene,0,1,false),(0,0x12345678,0,1,false),
+            (0,0x12345678,1,0,true),(1,0x12345678,1,1,false)]{
+            let mut wrapper=vec![0x56,0x68];wrapper.extend(caller.to_le_bytes());
+            wrapper.push(0x68);wrapper.extend(blocking.to_le_bytes());
+            wrapper.push(0x68);wrapper.extend(count.to_le_bytes());
+            wrapper.extend([0x83,0xec,0x10,0xbe]);wrapper.extend(key.to_le_bytes());
+            wrapper.push(0x68);wrapper.extend(thunk.to_le_bytes());wrapper.push(0xc3);
+            let run:extern "C" fn()->u32=unsafe{std::mem::transmute(memory.map_thunks(&wrapper).unwrap())};
+            assert_eq!(run(),u32::from(again));
+        }
+        assert!(memory.install_scene_skip_input_fix().is_err());
     }
 
     #[test]
