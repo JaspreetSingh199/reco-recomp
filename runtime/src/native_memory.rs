@@ -934,6 +934,49 @@ recoil_menu_button_start:
     mov dword ptr [ebp-32],3
     jmp .Lbutton_position_method
 .Lbutton_not_checkbox:
+    cmp dword ptr [eax+0x7c],0x004b82e0
+    jne .Lbutton_not_cycle
+    cmp dword ptr [eax+0x2c],0x004b5350
+    jne .Lbutton_tail
+    cmp dword ptr [eax+0x78],0x004b5740
+    jne .Lbutton_tail
+    cmp dword ptr [esi+0x3c],0
+    jne .Lbutton_tail
+    cmp dword ptr [esi+0xdc],0
+    jne .Lbutton_tail
+    cmp dword ptr [esi+0xe0],0
+    jne .Lbutton_tail
+    cmp dword ptr [esi+0xf4],0
+    jne .Lbutton_tail
+    cmp dword ptr [esi+0x1c],0
+    jne .Lbutton_tail
+    cmp dword ptr [esi+0x48],0
+    jne .Lbutton_tail
+    mov edx,[esi+0x14]
+    cmp edx,[esi+0xbc]
+    jne .Lbutton_tail
+    mov edx,[esi+0x18]
+    cmp edx,[esi+0xc0]
+    jne .Lbutton_tail
+    mov edx,[esi+0x150]
+    cmp edx,1
+    jb .Lbutton_tail
+    cmp edx,20
+    ja .Lbutton_tail
+    // Text cycles and resolution-preview image cycles are distinct.
+    // Only the former can reuse the single rollover image transaction.
+    xor edx,edx
+.Lbutton_cycle_preflight:
+    cmp dword ptr [esi+edx*4+0x168],0
+    je .Lbutton_tail
+    cmp dword ptr [esi+edx*4+0x1b8],0
+    jne .Lbutton_tail
+    inc edx
+    cmp edx,[esi+0x150]
+    jb .Lbutton_cycle_preflight
+    mov dword ptr [ebp-32],4
+    jmp .Lbutton_position_method
+.Lbutton_not_cycle:
     cmp dword ptr [eax+0x7c],0x004b85c0
     jne .Lbutton_cached
     // Briefing transport progress and options music/sound volume use
@@ -998,7 +1041,7 @@ recoil_menu_button_start:
     cmp dword ptr [eax+0xc],0x004b3dd0
     jne .Lbutton_tail
     cmp dword ptr [ebp-32],3
-    je .Lbutton_ownership_ok
+    jae .Lbutton_ownership_ok
     cmp dword ptr [esi+0x34],1
     jne .Lbutton_tail
 .Lbutton_ownership_ok:
@@ -1007,12 +1050,14 @@ recoil_menu_button_start:
     mov dword ptr [ebp-276],0
     mov edi,[esi+0x3c]
     cmp dword ptr [ebp-32],3
-    jne .Lbutton_normal_header
+    jb .Lbutton_normal_header
     mov edi,[esi+0xe4]
     test edi,edi
     jz .Lbutton_tail
     // Verified original checkbox rollover is 33x23. A different
     // control definition must not inherit this hitbox policy.
+    cmp dword ptr [ebp-32],3
+    jne .Lbutton_header_ok
     cmp dword ptr [edi+4],0x00170021
     jne .Lbutton_tail
     jmp .Lbutton_header_ok
@@ -1038,7 +1083,7 @@ recoil_menu_button_start:
     ja .Lbutton_tail
     mov [ebp-20],eax
     cmp dword ptr [ebp-32],3
-    jne .Lbutton_clip_check
+    jb .Lbutton_clip_check
     // A cached hitbox is either empty before initial publication or
     // already exactly describes the original rollover extent.
     mov eax,[esi+0xcc]
@@ -1305,6 +1350,18 @@ recoil_menu_button_height:
     add dword ptr [ebp-284],16
     cmp dword ptr [ebp-284],0x150
     jb .Lbutton_label_vector
+    cmp dword ptr [ebp-32],4
+    jne .Lbutton_checked_child
+    cmp dword ptr [ebp-284],0x150
+    jne .Lbutton_labels_complete
+    mov dword ptr [ebp-284],0x168
+    lea eax,[esi+0x168]
+    mov [ebp-288],eax
+    mov edx,[esi+0x150]
+    lea eax,[eax+edx*4]
+    mov [ebp-292],eax
+    jmp .Lbutton_label
+.Lbutton_checked_child:
     cmp dword ptr [ebp-32],3
     jne .Lbutton_labels_complete
     cmp dword ptr [ebp-284],0x150
@@ -1431,7 +1488,7 @@ recoil_menu_button_group:
     mov [esi+0x168],eax
 .Lbutton_restore:
     cmp dword ptr [ebp-32],3
-    jne .Lbutton_restore_position
+    jb .Lbutton_restore_position
     mov eax,[ebp-52]
     mov [esi+0xbc],eax
     mov [esi+0xcc],eax
@@ -1618,6 +1675,41 @@ recoil_text_button_getter:
     push 0x004b5621
     ret
 .Ltext_button_getter_fallback:
+    // An idle cycle has no current bitmap. Use the committed rollover
+    // rectangle only when it matches the actual visual state; retain
+    // normal label semantics and unsupported/empty rectangles.
+    mov eax,[edi]
+    cmp dword ptr [eax+0x7c],0x004b82e0
+    jne .Ltext_button_retail_fallback
+    cmp dword ptr [eax+0x78],0x004b5740
+    jne .Ltext_button_retail_fallback
+    mov eax,[edi+0xe4]
+    test eax,eax
+    jz .Ltext_button_retail_fallback
+    mov ecx,[edi+0x14]
+    cmp ecx,[edi+0xcc]
+    jne .Ltext_button_retail_fallback
+    mov edx,[edi+0x18]
+    cmp edx,[edi+0xd0]
+    jne .Ltext_button_retail_fallback
+    movzx edx,word ptr [eax+4]
+    test edx,edx
+    jz .Ltext_button_retail_fallback
+    add ecx,edx
+    cmp ecx,[edi+0xd4]
+    jne .Ltext_button_retail_fallback
+    movzx ecx,word ptr [eax+6]
+    test ecx,ecx
+    jz .Ltext_button_retail_fallback
+    mov edx,[edi+0x18]
+    add edx,ecx
+    cmp edx,[edi+0xd8]
+    jne .Ltext_button_retail_fallback
+    lea eax,[edi+0xcc]
+    push 0x004b5621
+    ret
+.Ltext_button_retail_fallback:
+    xor eax,eax
     mov ecx,[edi+0x110]
     push 0x004b53a5
     ret
@@ -6268,6 +6360,57 @@ recoil_timer_layout_end:
         obj[0xe0/4]=1; // Mixed bitmap states belong to the bitmap transaction.
         run(obj.as_mut_ptr() as u32);
         assert_eq!(&a[0x14/4..0x1c/4],&[240,260]);
+    }
+
+    #[test]
+    fn text_cycle_scales_every_option_and_idle_rollover_hitbox(){
+        use std::cell::Cell;
+        thread_local!{static BUF:Cell<u32>=const{Cell::new(0)};}
+        extern "C" fn alloc(_:u32)->u32{BUF.with(|b|b.replace(0))}
+        extern "C" fn free(_:u32){}
+        extern "fastcall" fn refresh(_:u32){}
+        extern "fastcall" fn init(p:u32)->u32{unsafe{*(p as *mut u32).add(0x14c/4)=1;}7}
+        extern "thiscall" fn position(p:u32,x:u32,y:u32){unsafe{*(p as *mut u32).add(5)=x;*(p as *mut u32).add(6)=y;}}
+        let mut m=LiveMemory::default();let mut page=[0u8;4096];
+        for (off,val) in [(0xc,0x004b3dd0u32),(0x20,refresh as *const () as u32),
+            (0x2c,0x004b5350),(0x78,0x004b5740),(0x7c,0x004b82e0),(0x80,init as *const () as u32)]{
+            page[0x640+off..0x644+off].copy_from_slice(&val.to_le_bytes());
+        }
+        page[0x394..0x398].copy_from_slice(&(position as *const () as u32).to_le_bytes());
+        m.map_image(0x004cd000,&page,&[1]).unwrap();
+        // Return stubs let the exact getter entry be invoked with a
+        // synthetic EDI rather than the complete retail caller frame.
+        let mut p=[0u8;4096];p[0x621]=0xc3;p[0x3a5]=0xc3;
+        m.map_image(0x004b5000,&p,&[5]).unwrap();
+        let malloc=alloc as *const () as u32;let release=free as *const () as u32;
+        let group=m.map_thunks(&LiveMemory::ui_group_code(200,4,0,[0,0],
+            Some([&malloc as *const u32 as u32,&release as *const u32 as u32])).unwrap()).unwrap();
+        let layout=m.map_thunks(&LiveMemory::menu_layout_code(200,1920,1080).unwrap()).unwrap();
+        let code=LiveMemory::menu_button_code(200,1920,1080,group,layout).unwrap();
+        let run:extern "fastcall" fn(u32)->u32=unsafe{std::mem::transmute(m.map_thunks(&code).unwrap())};
+        let (code,entries)=LiveMemory::text_button_code().unwrap();
+        let get=m.map_thunks(&code).unwrap()+entries[0];
+        let mut shim=vec![0x57,0x89,0xcf,0xb8];shim.extend_from_slice(&get.to_le_bytes());
+        shim.extend_from_slice(&[0xff,0xd0,0x5f,0xc3]);
+        let hit:extern "fastcall" fn(u32)->u32=unsafe{std::mem::transmute(m.map_thunks(&shim).unwrap())};
+        let old=vec![4u8;50*20];let mut new=vec![0u8;100*40];
+        let mut hdr=[0u32;14];hdr[0]=50*20;hdr[1]=0x00140032;hdr[2]=0x2000;hdr[4]=old.as_ptr() as u32;hdr[13]=50;
+        let mut labels=[[0u32;0x2c0/4];2];
+        for l in &mut labels{l[0]=0x004cd388;l[5]=230;l[6]=566;l[0x144/4]=1;l[0x25c/4]=32;l[0x260/4]=12;}
+        let mut obj=[0u32;0x208/4];obj[0]=0x004cd640;obj[5]=205;obj[6]=560;obj[0xbc/4]=205;obj[0xc0/4]=560;
+        obj[0xe4/4]=hdr.as_mut_ptr() as u32;obj[0x150/4]=2;
+        for (i,l) in labels.iter_mut().enumerate(){obj[0x168/4+i]=l.as_mut_ptr() as u32;}
+        let ptr=obj.as_mut_ptr() as u32;
+        assert_eq!(hit(ptr),0);
+        let original=hdr;let original_labels=labels;
+        assert_eq!(run(ptr),7);assert_eq!(hdr,original);assert_eq!(labels,original_labels);
+        BUF.with(|b|b.set(new.as_mut_ptr() as u32));
+        assert_eq!(run(ptr),7);
+        assert_eq!(&obj[0xcc/4..0xdc/4],&[410,580,510,620]);assert_eq!(hit(ptr),ptr+0xcc);
+        for l in labels{assert_eq!(&l[5..7],&[460,592]);}
+        assert_eq!(obj[0x14c/4],1);assert_eq!(obj[0x150/4],2);
+        assert!(new.iter().all(|&v|v==4));
+        obj[0xd4/4]-=1;assert_eq!(hit(ptr),0);
     }
 
     #[test]
