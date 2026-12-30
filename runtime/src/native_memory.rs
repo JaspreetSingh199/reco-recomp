@@ -885,14 +885,39 @@ recoil_menu_button_start:
     push ebx
     push esi
     push edi
-    sub esp,228
+    sub esp,260
     mov esi,ecx
     mov eax,[esi]
+    mov dword ptr [ebp-32],0
     cmp dword ptr [eax+0x7c],0x004b59f0
-    jne .Lbutton_tail
-    cmp dword ptr [eax+0x80],0x00404e80
-    jne .Lbutton_tail
+    jne .Lbutton_explicit
     cmp dword ptr [eax+0x2c],0x004b5350
+    jne .Lbutton_tail
+    jmp .Lbutton_common
+.Lbutton_explicit:
+    // The alternate binder caches its own MOUSERECT and retains aliases
+    // for the enabled/disabled and rollover states. These are not new
+    // owners; scale their shared headers through the same transaction.
+    cmp dword ptr [eax+0x7c],0x004b8850
+    jne .Lbutton_tail
+    cmp dword ptr [eax+0x2c],0x004b8af0
+    jne .Lbutton_tail
+    cmp dword ptr [esi+0x158],1
+    jne .Lbutton_tail
+    mov edx,[esi+0x170]
+    cmp edx,[esi+0x3c]
+    jne .Lbutton_tail
+    mov edx,[esi+0xf4]
+    cmp edx,[esi+0x16c]
+    jne .Lbutton_tail
+    cmp edx,[esi+0x174]
+    jne .Lbutton_tail
+    mov edx,[esi+0xe4]
+    cmp edx,[esi+0x178]
+    jne .Lbutton_tail
+    mov dword ptr [ebp-32],1
+.Lbutton_common:
+    cmp dword ptr [eax+0x80],0x00404e80
     jne .Lbutton_tail
     cmp dword ptr [eax+0xc],0x004b3dd0
     jne .Lbutton_tail
@@ -998,9 +1023,58 @@ recoil_menu_button_height:
     cmp [ebp-28],eax
     ja .Lbutton_tail
 .Lbutton_collect:
+    cmp dword ptr [ebp-32],0
+    je .Lbutton_collect_states
+    // Scale explicit hit endpoints relative to the unchanged image origin.
+    // The retail MOUSERECT may be a subset of its bitmap. Preserve padding;
+    // reject custom rectangles extending outside the supported visual area.
+    mov eax,[esi+0x15c]
+    cmp eax,[esi+0x164]
+    jge .Lbutton_tail
+    mov eax,[esi+0x160]
+    cmp eax,[esi+0x168]
+    jge .Lbutton_tail
+    xor edi,edi
+.Lbutton_mouse_rect:
+    mov eax,[esi+edi*4+0x15c]
+    mov ecx,edi
+    and ecx,1
+    sub eax,[esi+ecx*4+0x14]
+    jo .Lbutton_tail
+    test eax,eax
+    js .Lbutton_tail
+    cmp ecx,0
+    jne .Lbutton_mouse_y
+    cmp eax,[ebp-16]
+    ja .Lbutton_tail
+    jmp .Lbutton_mouse_scale
+.Lbutton_mouse_y:
+    cmp eax,[ebp-20]
+    ja .Lbutton_tail
+.Lbutton_mouse_scale:
+    imul eax,ebx
+    add eax,50
+    xor edx,edx
+    push ecx
+    mov ecx,100
+    div ecx
+    pop ecx
+    add eax,[esi+ecx*4+0x14]
+    jc .Lbutton_tail
+    mov [ebp+edi*4-48],eax
+    inc edi
+    cmp edi,4
+    jb .Lbutton_mouse_rect
+    mov eax,[ebp-48]
+    cmp eax,[ebp-40]
+    jge .Lbutton_tail
+    mov eax,[ebp-44]
+    cmp eax,[ebp-36]
+    jge .Lbutton_tail
+.Lbutton_collect_states:
     // Temporary compact pointer array for the shared allocation transaction:
     // count at +0, pointers from +0xbc. No retail object fields repurposed.
-    lea edi,[ebp-240]
+    lea edi,[ebp-272]
     mov dword ptr [edi],0
     xor ebx,ebx
 .Lbutton_state:
@@ -1033,6 +1107,17 @@ recoil_menu_button_group:
     call eax
     test eax,eax
     jz .Lbutton_tail
+    cmp dword ptr [ebp-32],0
+    je .Lbutton_restore
+    mov eax,[ebp-48]
+    mov [esi+0x15c],eax
+    mov eax,[ebp-44]
+    mov [esi+0x160],eax
+    mov eax,[ebp-40]
+    mov [esi+0x164],eax
+    mov eax,[ebp-36]
+    mov [esi+0x168],eax
+.Lbutton_restore:
     cmp dword ptr [esi+0x1c],0
     je .Lbutton_refresh
     mov eax,[ebp-24]
@@ -1046,7 +1131,7 @@ recoil_menu_button_group:
 .Lbutton_tail:
     mov ecx,esi
     mov eax,[esi]
-    add esp,228
+    add esp,260
     pop edi
     pop esi
     pop ebx
@@ -3555,7 +3640,7 @@ recoil_timer_layout_end:
         let group=m.map_thunks(&code).unwrap();
         let code=LiveMemory::menu_button_code(200,100,80,group).unwrap();
         let run:extern "fastcall" fn(u32)->u32=unsafe{std::mem::transmute(m.map_thunks(&code).unwrap())};
-        let mut object=[0u32;0x14c/4];
+        let mut object=[0u32;0x17c/4];
         object[0]=vt.as_ptr() as u32;
         object[0x34/4]=1;
         object[0x14/4]=10;object[0x18/4]=20;
@@ -3603,6 +3688,30 @@ recoil_timer_layout_end:
         assert_eq!(object[0x3c/4],original_object[0x3c/4]);
         REFRESH.with(|v|assert_eq!(v.get(),1));
         FREED.with(|b|assert_eq!(&*b.borrow(),&[old[3].as_ptr() as u32,old[2].as_ptr() as u32,old[1].as_ptr() as u32,old[0].as_ptr() as u32]));
+
+        // Cached explicit MOUSERECT variant retains non-owning state aliases.
+        headers=original;object=original_object;
+        vt[0x7c/4]=0x004b8850;vt[0x2c/4]=0x004b8af0;
+        object[0x158/4]=1;
+        object[0x16c/4]=object[0xf4/4];
+        object[0x170/4]=object[0x3c/4];
+        object[0x174/4]=object[0xf4/4];
+        object[0x178/4]=object[0xe4/4];
+        object[0x15c/4]=9;object[0x160/4]=20;object[0x164/4]=12;object[0x168/4]=21;
+        FREED.with(|b|b.borrow_mut().clear());
+        BUFFERS.with(|b|*b.borrow_mut()=new.iter_mut().rev().map(|p|p.as_mut_ptr() as u32).collect());
+        assert_eq!(run(object.as_mut_ptr() as u32),0);
+        assert_eq!(headers,original);
+        assert_eq!(object[0x15c/4],9);
+        FREED.with(|b|assert!(b.borrow().is_empty()));
+        object[0x15c/4]=11;
+        assert_eq!(run(object.as_mut_ptr() as u32),0);
+        assert_eq!(&object[0x15c/4..0x16c/4],&[12,20,14,22]);
+        assert_eq!(&object[0x20/4..0x30/4],&[10,20,14,22]);
+        assert_eq!(object[0x16c/4],object[0xf4/4]);
+        assert_eq!(object[0x170/4],object[0x3c/4]);
+        for h in &headers {assert_eq!(h[1],0x00020004);}
+        REFRESH.with(|v|assert_eq!(v.get(),2));
     }
 
     #[test]
