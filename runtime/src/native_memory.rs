@@ -8608,6 +8608,7 @@ enum NativeBoundaryResult {
     #[cfg(feature="interactive")]
     FramePace(u32,std::time::Instant),
     Calls(Vec<crate::dispatch::GuestCall>,Option<u32>),
+    DialogInit(crate::dispatch::GuestCall,u32),
     Vfw(crate::vfw::VfwDriverCall),
     VfwOpen(u32),
     VfwClose(u32),
@@ -9144,6 +9145,7 @@ impl NativeDispatch {
             | crate::dispatch::InternalProvider::UserSetWindowPos
             | crate::dispatch::InternalProvider::UserGetTopWindow
             | crate::dispatch::InternalProvider::UserGetDlgItem
+            | crate::dispatch::InternalProvider::UserCreateDialogParamA
             | crate::dispatch::InternalProvider::UserWsprintfA
             | crate::dispatch::InternalProvider::UserGetDlgCtrlID
             | crate::dispatch::InternalProvider::UserGetWindow
@@ -10147,7 +10149,10 @@ impl NativeDispatch {
                 self.memory.write_bytes(output,&ticks.to_le_bytes())?;
                 Ok(ProviderReturn::U32(1))
             }
-         }else if r.implementation==crate::dispatch::InternalProvider::KernelVirtualAlloc && frame.arguments[3]!=4{
+         }else if r.implementation==crate::dispatch::InternalProvider::UserCreateDialogParamA&&!self.memory.is_executable(frame.arguments[3]){
+            self.crt.last_error=87;
+            Ok(ProviderReturn::U32(0))
+        }else if r.implementation==crate::dispatch::InternalProvider::KernelVirtualAlloc && frame.arguments[3]!=4{
             self.crt.last_error=87;
             Ok(ProviderReturn::U32(0))
         }else{
@@ -10199,7 +10204,7 @@ impl NativeDispatch {
             }
         }
         let callback_provider=matches!(r.implementation,
-            crate::dispatch::InternalProvider::UserSendMessageA | crate::dispatch::InternalProvider::UserDispatchMessageA | crate::dispatch::InternalProvider::DdrawEnumerateA | crate::dispatch::InternalProvider::UserCallWindowProcA);
+            crate::dispatch::InternalProvider::UserSendMessageA | crate::dispatch::InternalProvider::UserDispatchMessageA | crate::dispatch::InternalProvider::DdrawEnumerateA | crate::dispatch::InternalProvider::UserCallWindowProcA | crate::dispatch::InternalProvider::UserCreateDialogParamA);
         #[cfg(feature="d3d2-prototype")]
         let callback_provider=callback_provider || matches!(r.implementation,crate::dispatch::InternalProvider::D3d2Method);
         match outcome{
@@ -10275,6 +10280,7 @@ impl NativeDispatch {
                 }
                 Ok(NativeBoundaryResult::Value(0))
             },
+            Ok(ProviderReturn::GuestCallSequence{mut calls,final_eax:Some(hwnd)}) if r.implementation==crate::dispatch::InternalProvider::UserCreateDialogParamA&&calls.len()==1=>Ok(NativeBoundaryResult::DialogInit(calls.remove(0),hwnd)),
             Ok(ProviderReturn::GuestCallSequence{calls,final_eax}) if callback_provider=>Ok(NativeBoundaryResult::Calls(calls,final_eax)),
             Ok(ProviderReturn::VfwDriverCall(call))=>Ok(NativeBoundaryResult::Vfw(call)),
             Ok(ProviderReturn::WindowCreation(window))=>Ok(NativeBoundaryResult::Window(window)),
@@ -11468,6 +11474,10 @@ mod bridge {
                     let mut value=0;
                     for call in &calls{value=unsafe{call_guest(p,call)}?;}
                     Ok(final_eax.unwrap_or(value))
+                }
+                NativeBoundaryResult::DialogInit(call,hwnd)=>{
+                    unsafe{call_guest(p,&call)}?;
+                    Ok(if unsafe{(&*p).crt.window_proc.contains_key(&hwnd)}{hwnd}else{0})
                 }
                 NativeBoundaryResult::Vfw(call)=>unsafe{finish_vfw(p,call)},
                 NativeBoundaryResult::VfwOpen(handle)=>unsafe{open_vfw(p,handle)},

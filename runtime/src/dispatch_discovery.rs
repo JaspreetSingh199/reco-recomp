@@ -303,6 +303,7 @@ pub enum InternalProvider {
     UserSetTimer,
     UserKillTimer,
     UserGetDlgItem,
+    UserCreateDialogParamA,
     UserGetDlgCtrlID,
     UserGetFocus,
     UserSetFocus,
@@ -747,6 +748,7 @@ pub struct CrtState {
     pub window_menu: BTreeMap<u32, u32>,
     pub window_text: BTreeMap<u32, String>,
     window_button_checks: BTreeMap<u32,u32>,
+    hidden_dialogs: BTreeSet<u32>,
     pub window_rect: BTreeMap<u32, (i32, i32, i32, i32)>,
     pub screensaver_active: bool,
     pub window_parent: BTreeMap<u32, u32>,
@@ -904,6 +906,7 @@ impl Default for CrtState {
             window_menu: BTreeMap::new(),
             window_text: BTreeMap::new(),
             window_button_checks:BTreeMap::new(),
+            hidden_dialogs:BTreeSet::new(),
             window_rect: BTreeMap::new(),
             screensaver_active: true,
             window_parent: BTreeMap::new(),
@@ -1138,6 +1141,109 @@ impl ResourceKey {
         } else {
             Ok(ResourceKey::Name(read_guest_ascii(io, value)?))
         }
+    }
+}
+
+#[derive(Debug,PartialEq,Eq)]
+struct HiddenDialogControl {
+    style:u32, ex_style:u32, rect:[i16;4], id:u32, class:String, text:String,
+}
+#[derive(Debug,PartialEq,Eq)]
+struct HiddenDialogTemplate {
+    style:u32, ex_style:u32, rect:[i16;4], text:String, controls:Vec<HiddenDialogControl>,
+}
+fn parse_hidden_dialog_template(bytes:&[u8])->Option<HiddenDialogTemplate>{
+    struct Reader<'a>{b:&'a[u8],p:usize}
+    impl Reader<'_>{
+        fn word(&mut self)->Option<u16>{let v=u16::from_le_bytes(self.b.get(self.p..self.p.checked_add(2)?)?.try_into().ok()?);self.p+=2;Some(v)}
+        fn dword(&mut self)->Option<u32>{let a=self.word()?;Some(u32::from(a)|(u32::from(self.word()?)<<16))}
+        fn rect(&mut self)->Option<[i16;4]>{Some([self.word()? as i16,self.word()? as i16,self.word()? as i16,self.word()? as i16])}
+        fn field(&mut self)->Option<(Option<u16>,String)>{
+            let mut w=self.word()?;
+            if w==0xffff{return Some((Some(self.word()?),String::new()));}
+            let mut words=Vec::new();
+            while w!=0{if words.len()>=1024{return None;}words.push(w);w=self.word()?;}
+            Some((None,String::from_utf16(&words).ok()?))
+        }
+    }
+    let mut r=Reader{b:bytes,p:0};
+    let style=r.dword()?;let ex_style=r.dword()?;let count=r.word()?;
+    // Standard, initially hidden WS_CHILD templates only. No host modal
+    // surface or extended template is fabricated.
+    if style&0x50000000!=0x40000000||count>128{return None;}
+    let rect=r.rect()?;
+    if r.field()? != (None,String::new())||r.field()? != (None,String::new()){return None;}
+    let (ordinal,text)=r.field()?;if ordinal.is_some(){return None;}
+    if style&0x40!=0{
+        // Verified codec property pages use this classic font. The virtual
+        // dialog-unit geometry below is deterministic, not host DPI dependent.
+        if r.word()?!=8||r.field()? != (None,"MS Sans Serif".to_string()){return None;}
+    }
+    let mut controls=Vec::with_capacity(count as usize);
+    for _ in 0..count{
+        r.p=r.p.checked_add(3)?&!3;
+        let style=r.dword()?;let ex_style=r.dword()?;let rect=r.rect()?;let id=u32::from(r.word()?);
+        let(class,_)=r.field()?;
+        let class=match class?{0x80=>"button",0x81=>"edit",0x82=>"static",0x83=>"listbox",0x84=>"scrollbar",0x85=>"combobox",_=>return None};
+        let(ordinal,text)=r.field()?;
+        let text=ordinal.map_or(text,|v|format!("#{v}"));
+        if r.word()?!=0{return None;}
+        controls.push(HiddenDialogControl{style,ex_style,rect,id,class:class.into(),text});
+    }
+    Some(HiddenDialogTemplate{style,ex_style,rect,text,controls})
+}
+fn create_hidden_dialog(crt:&mut CrtState,template:HiddenDialogTemplate,parent:u32,module:u32,proc:u32,param:u32)->Option<(u32,GuestCall)>{
+    if proc==0||parent==0||!crt.window_proc.contains_key(&parent){return None;}
+    let hwnd=crt.next_object_handle;
+    let end=hwnd.checked_add(4*(1+template.controls.len() as u32))?;
+    if hwnd==0||(hwnd..end).step_by(4).any(|h|crt.window_proc.contains_key(&h)){return None;}
+    crt.next_object_handle=end;
+    // Classic virtual 8pt dialog base units; no host GUI is implied.
+    let geometry=|r:[i16;4]|{let x=i32::from(r[0])*6/4;let y=i32::from(r[1])*13/8;(x,y,x+i32::from(r[2])*6/4,y+i32::from(r[3])*13/8)};
+    let insert=|crt:&mut CrtState,h,owner,style,ex_style,rect,class:String,text:String,target|{
+        crt.window_proc.insert(h,target);crt.window_class.insert(h,class);
+        crt.window_parent.insert(h,owner);crt.window_style.insert(h,style);
+        crt.window_long.insert((h,-20),ex_style);crt.window_long.insert((h,-6),module);
+        crt.window_rect.insert(h,geometry(rect));crt.window_text.insert(h,text);
+        crt.window_enabled.insert(h,style&0x08000000==0);crt.window_visible.insert(h,style&0x10000000!=0);
+        crt.window_minimized.insert(h,false);
+    };
+    insert(crt,hwnd,parent,template.style,template.ex_style,template.rect,"#32770".into(),template.text,proc);
+    let mut first=0;
+    for (i,control) in template.controls.into_iter().enumerate(){
+        let h=hwnd+4*(i as u32+1);
+        let style=control.style;
+        insert(crt,h,hwnd,style,control.ex_style,control.rect,control.class,control.text,0x7ffe0254);
+        if first==0&&style&0x10010000==0x10010000&&style&0x08000000==0{first=h;}
+        // ID is the child control's numeric identifier, not a menu handle.
+        crt.window_id.insert(h,control.id);
+    }
+    crt.hidden_dialogs.insert(hwnd);
+    Some((hwnd,GuestCall{target:proc,arguments:vec![hwnd,0x110,first,param]}))
+}
+
+fn destroy_window_state(crt:&mut CrtState,hwnd:u32){
+    crt.window_proc.remove(&hwnd);
+    crt.window_class.remove(&hwnd);
+    crt.window_long
+        .retain(|(candidate, _), _| *candidate != hwnd);
+    crt.window_menu.remove(&hwnd);
+    crt.window_text.remove(&hwnd);
+    crt.window_button_checks.remove(&hwnd);
+    crt.window_rect.remove(&hwnd);
+    crt.window_parent.remove(&hwnd);
+    crt.window_id.remove(&hwnd);
+    crt.window_style.remove(&hwnd);
+    crt.window_enabled.remove(&hwnd);
+    crt.window_minimized.remove(&hwnd);
+    crt.window_visible.remove(&hwnd);
+    crt.hidden_dialogs.remove(&hwnd);
+    crt.message_queue.retain(|message|message.hwnd!=hwnd);
+    if crt.focused_window == hwnd {
+        crt.focused_window = 0;
+    }
+    if crt.foreground_window == hwnd {
+        crt.foreground_window = 0;
     }
 }
 
@@ -11917,6 +12023,28 @@ impl GuestCallRegistry {
                 crt.window_minimized.insert(hwnd, minimized);
                 Ok(ProviderReturn::U32(u32::from(was_visible)))
             }
+            InternalProvider::UserCreateDialogParamA => {
+                let module=if frame.arguments[0]==0{crt.main_module_base}else{frame.arguments[0]};
+                if module==0||frame.arguments[3]==0||!crt.window_proc.contains_key(&frame.arguments[2]){
+                    crt.last_error=87;return Ok(ProviderReturn::U32(0));
+                }
+                let Ok(resource)=ResourceKey::from_guest(io,frame.arguments[1]) else{
+                    crt.last_error=87;return Ok(ProviderReturn::U32(0));
+                };
+                let Ok(Some((rva,size)))=find_pe_resource(io,module,&ResourceKey::Id(5),&resource) else{
+                    crt.last_error=1814;return Ok(ProviderReturn::U32(0));
+                };
+                if size>65536{crt.last_error=13;return Ok(ProviderReturn::U32(0));}
+                let address=module.checked_add(rva).ok_or_else(||DispatchError::GuestIo("dialog resource overflow".into()))?;
+                let bytes=io.read_bytes(address,size as usize).map_err(DispatchError::GuestIo)?;
+                let Some(template)=parse_hidden_dialog_template(&bytes) else{
+                    crt.last_error=50;return Ok(ProviderReturn::U32(0));
+                };
+                let Some((hwnd,call))=create_hidden_dialog(crt,template,frame.arguments[2],module,frame.arguments[3],frame.arguments[4]) else{
+                    crt.last_error=87;return Ok(ProviderReturn::U32(0));
+                };
+                Ok(ProviderReturn::GuestCallSequence{calls:vec![call],final_eax:Some(hwnd)})
+            }
             InternalProvider::UserGetDlgItem => {
                 let hwnd = frame.arguments[0];
                 let id = frame.arguments[1];
@@ -12013,25 +12141,17 @@ impl GuestCallRegistry {
                 if !crt.window_proc.contains_key(&hwnd) {
                     return Ok(ProviderReturn::U32(0));
                 }
-                crt.window_proc.remove(&hwnd);
-                crt.window_class.remove(&hwnd);
-                crt.window_long
-                    .retain(|(candidate, _), _| *candidate != hwnd);
-                crt.window_menu.remove(&hwnd);
-                crt.window_text.remove(&hwnd);
-                crt.window_button_checks.remove(&hwnd);
-                crt.window_rect.remove(&hwnd);
-                crt.window_parent.remove(&hwnd);
-                crt.window_id.remove(&hwnd);
-                crt.window_style.remove(&hwnd);
-                crt.window_enabled.remove(&hwnd);
-                crt.window_minimized.remove(&hwnd);
-                if crt.focused_window == hwnd {
-                    crt.focused_window = 0;
+                // Remove hidden dialog roots owned by this window, including
+                // their controls, before removing the original parent.
+                let mut dialogs:Vec<u32>=crt.window_parent.iter().filter_map(|(&child,&parent)|
+                    (parent==hwnd&&crt.hidden_dialogs.contains(&child)).then_some(child)).collect();
+                if crt.hidden_dialogs.contains(&hwnd){dialogs.push(hwnd);}
+                for dialog in dialogs{
+                    let children:Vec<u32>=crt.window_parent.iter().filter_map(|(&child,&parent)|(parent==dialog).then_some(child)).collect();
+                    for child in children{destroy_window_state(crt,child);}
+                    if dialog!=hwnd{destroy_window_state(crt,dialog);}
                 }
-                if crt.foreground_window == hwnd {
-                    crt.foreground_window = 0;
-                }
+                destroy_window_state(crt,hwnd);
                 Ok(ProviderReturn::U32(1))
             }
             InternalProvider::UserGetDC => {
@@ -12266,7 +12386,10 @@ impl GuestCallRegistry {
                 let visible = if hwnd == DESKTOP_WINDOW_HANDLE {
                     true
                 } else {
-                    crt.window_visible.get(&hwnd).copied().unwrap_or(false)
+                    let own=crt.window_visible.get(&hwnd).copied().unwrap_or(false);
+                    let hidden_parent=crt.window_parent.get(&hwnd).is_some_and(|parent|
+                        crt.hidden_dialogs.contains(parent)&&!crt.window_visible.get(parent).copied().unwrap_or(false));
+                    own&&!hidden_parent
                 };
                 Ok(ProviderReturn::U32(u32::from(visible)))
             }
@@ -15567,6 +15690,7 @@ pub fn register_bootstrap_user32(registry: &mut GuestCallRegistry) -> Result<(),
             2usize,
             InternalProvider::UserKillTimer,
         ),
+        ("CreateDialogParamA",0x7ffe_0e64u32,5usize,InternalProvider::UserCreateDialogParamA),
         (
             "GetDlgItem",
             0x7ffe_0600u32,
@@ -19569,6 +19693,54 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    #[test]
+    fn hidden_dialog_template_creates_controls_and_cleans_up(){
+        let mut bytes=Vec::new();
+        for v in [0x40000000u32,0]{bytes.extend(v.to_le_bytes());}
+        for v in [1u16,0,0,80,40,0,0,0]{bytes.extend(v.to_le_bytes());}
+        while bytes.len()%4!=0{bytes.push(0);}
+        for v in [0x50010000u32,0]{bytes.extend(v.to_le_bytes());}
+        for v in [4u16,8,12,16,101,0xffff,0x80,0,0]{bytes.extend(v.to_le_bytes());}
+        let mut crt=CrtState::default();
+        crt.window_proc.insert(10,0x401000);
+        assert!(parse_hidden_dialog_template(&bytes[..bytes.len()-1]).is_none());
+        let mut registry=GuestCallRegistry::new();
+        register_bootstrap_user32(&mut registry).unwrap();
+        let mut io=DdrawTestIo::new(0x4000);
+        let base=0x1000u32;
+        io.write_u32(base+0x3c,0x80).unwrap();
+        io.write_bytes(base+0x98,&0x10bu16.to_le_bytes()).unwrap();
+        io.write_u32(base+0x98+112,0x200).unwrap();
+        let root=base+0x200;
+        for (offset,id,next) in [(0,5,0x80000020),(0x20,102,0x80000040),(0x40,0,0x60)]{
+            io.write_bytes(root+offset+14,&1u16.to_le_bytes()).unwrap();
+            io.write_u32(root+offset+16,id).unwrap();
+            io.write_u32(root+offset+20,next).unwrap();
+        }
+        io.write_u32(root+0x60,0x300).unwrap();
+        io.write_u32(root+0x64,bytes.len() as u32).unwrap();
+        io.write_bytes(base+0x300,&bytes).unwrap();
+        let id=ImportIdentity::new("user32",ImportSymbol::Name("CreateDialogParamA".into()));
+        let frame=GuestCallFrame{return_address:0,ecx:0,argument_base:0,arguments:vec![base,102,10,0x401000,42]};
+        let ProviderReturn::GuestCallSequence{calls,final_eax:Some(hwnd)}=
+            registry.invoke_with_io(&id,registry.target_address(&id).unwrap(),&frame,&mut crt,&mut io).unwrap()
+            else{panic!("hidden child dialog not created");};
+        let control=hwnd+4;
+        assert_eq!(calls.len(),1);
+        assert_eq!(calls[0].arguments,vec![hwnd,0x110,control,42]);
+        assert_eq!(crt.window_parent.get(&control),Some(&hwnd));
+        assert_eq!(crt.window_id.get(&control),Some(&101));
+        assert_eq!(crt.window_class[&control],"button");
+        let mut call=|name:&str,args:Vec<u32>|{
+            let id=ImportIdentity::new("user32",ImportSymbol::Name(name.into()));
+            registry.invoke_with_io(&id,registry.target_address(&id).unwrap(),&GuestCallFrame{return_address:0,ecx:0,argument_base:0,arguments:args},&mut crt,&mut io).unwrap()
+        };
+        assert_eq!(call("GetDlgItem",vec![hwnd,101]),ProviderReturn::U32(control));
+        assert_eq!(call("IsWindowVisible",vec![control]),ProviderReturn::U32(0));
+        assert_eq!(call("DestroyWindow",vec![hwnd]),ProviderReturn::U32(1));
+        assert_eq!(call("GetDlgItem",vec![hwnd,101]),ProviderReturn::U32(0));
+        assert!(!crt.window_proc.contains_key(&control));
+    }
     #[test]
     fn codec_locale_and_dialog_controls_use_guest_state(){
         let mut registry=GuestCallRegistry::new();
