@@ -30,13 +30,16 @@ struct gpu_draw { const struct gpu_vertex *vertices; size_t count; const uint16_
 struct cached_texture { uint64_t id, used; size_t bytes; GLuint name, alpha_name; int min_filter, mag_filter, address_u, address_v; };
 
 
+struct gpu_uniforms { GLint u_size, u_color_key, u_texture_blend, u_alpha_test, u_alpha_func, u_alpha_ref, u_fog, u_fog_color, u_textured, u_tex, u_material_alpha; };
 struct gpu_target {
     EGLDisplay display;
     EGLContext context;
     EGLSurface surface;
-    GLuint program;
-    GLint u_size, u_color_key, u_texture_blend, u_alpha_test, u_alpha_func, u_alpha_ref, u_fog, u_fog_color, u_textured, u_tex, u_material_alpha;
-    int width, height, depth_read_mode; /* 0: none, 1: NV direct, 2: OES depth texture */
+    GLuint program, replay_program;
+    struct gpu_uniforms normal, replay;
+    int replay_available, replay_probed, replay_requires_fbo;
+    GLuint replay_fbo,replay_color,replay_depth;
+    int width, height, depth_read_mode; /* 0: none, 1: NV direct, 2: OES depth texture, 3: exact D16 replay */
     int depth_pack_fallback;
     GLuint depth_fbo, depth_texture, depth_color, depth_pack_program;
     GLint depth_pack_size, depth_pack_sampler;
@@ -47,6 +50,45 @@ struct gpu_target {
     uint64_t clock, hits, uploads, transient_uploads, evictions, scenes;
     size_t texture_bytes;
 };
+static GLuint variant_shader(GLenum type,const char *source,const char *prefix) {
+    GLuint result=glCreateShader(type);
+    GLint success=0;
+    const char *parts[]={prefix,source};
+    glShaderSource(result,2,parts,NULL);
+    glCompileShader(result);
+    glGetShaderiv(result,GL_COMPILE_STATUS,&success);
+    if(!success){glDeleteShader(result);return 0;}
+    return result;
+}
+static void get_uniforms(GLuint program,struct gpu_uniforms *u) {
+    u->u_size=glGetUniformLocation(program,"size");
+    u->u_color_key=glGetUniformLocation(program,"color_key");
+    u->u_texture_blend=glGetUniformLocation(program,"texture_blend");
+    u->u_alpha_test=glGetUniformLocation(program,"alpha_test");
+    u->u_alpha_func=glGetUniformLocation(program,"alpha_func");
+    u->u_alpha_ref=glGetUniformLocation(program,"alpha_ref");
+    u->u_fog=glGetUniformLocation(program,"fog");
+    u->u_fog_color=glGetUniformLocation(program,"fog_color");
+    u->u_textured=glGetUniformLocation(program,"textured");
+    u->u_tex=glGetUniformLocation(program,"tex");
+    u->u_material_alpha=glGetUniformLocation(program,"material_alpha");
+    glUseProgram(program);
+    glUniform1i(u->u_tex,0);
+    glUniform1i(u->u_material_alpha,1);
+}
+static GLuint link_replay_program(const char *vs,const char *fs,struct gpu_uniforms *u) {
+    GLuint v=shader(GL_VERTEX_SHADER,vs),f=variant_shader(GL_FRAGMENT_SHADER,fs,"#define RECOIL_DEPTH_REPLAY 1\n");
+    if(!v || !f){if(v)glDeleteShader(v);if(f)glDeleteShader(f);return 0;}
+    GLuint p=glCreateProgram();
+    glAttachShader(p,v);glAttachShader(p,f);
+    glBindAttribLocation(p,0,"p");glBindAttribLocation(p,1,"color");
+    glBindAttribLocation(p,2,"uv");glBindAttribLocation(p,3,"fog_factor");glLinkProgram(p);
+    glDeleteShader(v);glDeleteShader(f);
+    GLint linked=0;glGetProgramiv(p,GL_LINK_STATUS,&linked);
+    if(!linked){glDeleteProgram(p);return 0;}
+    get_uniforms(p,u);
+    return p;
+}
 /* SDL may leave a context current on the same host thread. Preserve its
  * binding across offscreen rendering, including when the client APIs differ. */
 struct egl_binding {
@@ -304,7 +346,12 @@ struct gpu_target *recoil_d3d2_target_create(int width, int height, char *error,
         "if(alpha_func==7)return v>=alpha_ref; return true; }"
         "void main(){ vec4 sample_color=textured ? texture2D(tex,texcoord) : vec4(1.0); if(textured && color_key!=0){ if(sample_color.a==0.0)discard; if(color_key==2){sample_color.a=sample_color.a>0.5?1.0:0.0;} else {float coverage=sample_color.a; sample_color.rgb=clamp(sample_color.rgb/coverage,0.0,1.0); if(color_key>=3)sample_color.a=texture2D(material_alpha,texcoord).a;} } vec4 p=c*sample_color; if(textured){ if(texture_blend==1 || texture_blend==8) p=sample_color; else if(texture_blend==2) p=vec4(c.rgb*sample_color.rgb,c.a); else if(texture_blend==9) p=vec4(c.rgb*sample_color.rgb,sample_color.a); else if(texture_blend==3) p=vec4(mix(c.rgb,sample_color.rgb,sample_color.a),c.a); else if(texture_blend==7) p=vec4(min(c.rgb+sample_color.rgb,vec3(1.0)),c.a); }"
         "if(alpha_test && !pass_alpha(p.a))discard;"
-        "if(fog)p.rgb=mix(fog_color,p.rgb,clamp(fog_amount,0.0,1.0)); gl_FragColor=p; }";
+        "\n#ifdef RECOIL_DEPTH_REPLAY\n"
+        "highp float z=gl_FragCoord.z; z=floor(clamp(z,0.0,1.0)*65535.0+0.5);"
+        "highp float hi=floor(z/256.0); gl_FragColor=vec4((z-hi*256.0)/255.0,hi/255.0,0.0,1.0);"
+        "\n#else\n"
+        "if(fog)p.rgb=mix(fog_color,p.rgb,clamp(fog_amount,0.0,1.0)); gl_FragColor=p;"
+        "\n#endif\n}";
     vertex_shader=shader(GL_VERTEX_SHADER,vs); fragment_shader=shader(GL_FRAGMENT_SHADER,fs);
     if (!vertex_shader || !fragment_shader) { snprintf(error,error_size,"shader compilation failed"); goto done; }
     program=glCreateProgram(); glAttachShader(program,vertex_shader); glAttachShader(program,fragment_shader);
@@ -327,21 +374,26 @@ struct gpu_target *recoil_d3d2_target_create(int width, int height, char *error,
         precision>=23 && range[1]>=16 && has_extension(extensions,"GL_OES_depth_texture");
     const char *force_pack=getenv("RECOIL_D3D2_DEPTH_PACK");
     if(force_pack && !strcmp(force_pack,"0"))packed=0;
-    t->depth_read_mode=force_pack && !strcmp(force_pack,"1") ? (packed ? 2 : 0) : (direct ? 1 : (packed ? 2 : 0));
+    /* Exact depth replay needs no depth texture or read-depth extension.
+     * It is selected only for non-MSAA D16 + RGBA8 with highp fragments.
+     * Separate shader means normal submissions retain the original shader. */
+    const char *force_replay=getenv("RECOIL_D3D2_DEPTH_REPLAY");
+    t->replay_requires_fbo=depth_bits!=16;
+    int replay=sample_buffers==0 && r>=8 && g>=8 && b>=8 && a>=8 &&
+        precision>=23 && range[1]>=16 && !(force_replay && !strcmp(force_replay,"0"));
+    if(replay){
+        t->replay_program=link_replay_program(vs,fs,&t->replay);
+        t->replay_available=t->replay_program!=0;
+        if(!t->replay_available)for(int i=0;i<8 && glGetError()!=GL_NO_ERROR;i++){}
+    }
+    t->depth_read_mode=force_replay && !strcmp(force_replay,"1") ? (t->replay_available ? 3 : 0) :
+        (force_pack && !strcmp(force_pack,"1") ? (packed ? 2 : 0) :
+        (direct ? 1 : (packed ? 2 : (t->replay_available ? 3 : 0))));
     t->depth_pack_fallback=t->depth_read_mode==1 && packed;
-    t->u_size=glGetUniformLocation(program,"size");
-    t->u_color_key=glGetUniformLocation(program,"color_key");
-    t->u_texture_blend=glGetUniformLocation(program,"texture_blend");
-    t->u_alpha_test=glGetUniformLocation(program,"alpha_test");
-    t->u_alpha_func=glGetUniformLocation(program,"alpha_func");
-    t->u_alpha_ref=glGetUniformLocation(program,"alpha_ref");
-    t->u_fog=glGetUniformLocation(program,"fog");
-    t->u_fog_color=glGetUniformLocation(program,"fog_color");
-    t->u_textured=glGetUniformLocation(program,"textured");
-    t->u_tex=glGetUniformLocation(program,"tex");
-    t->u_material_alpha=glGetUniformLocation(program,"material_alpha");
-    glUseProgram(program);
-    glUniform1i(t->u_material_alpha,1);
+    /* Forced pack is a distinct diagnostic; never disguise its failure. */
+    if(force_pack && !strcmp(force_pack,"1") && !(force_replay && !strcmp(force_replay,"1")))
+        t->replay_available=0;
+    get_uniforms(program,&t->normal);
     if (!restore_binding(previous)) {
         snprintf(error, error_size, "EGL restore presenter binding failed (%#x)", eglGetError());
         goto done;
@@ -382,17 +434,17 @@ static uint64_t monotonic_ns(void) {
  * Only nonuniform preservation uses this path; bounded batches avoid a
  * full-frame vertex allocation. Max-depth pixels already match the clear. */
 static void seed_guest_depth(struct gpu_target *t, const uint16_t *depth,
-                             int x0,int y0,int w,int h) {
+                             int x0,int y0,int w,int h,const struct gpu_uniforms *u,int encode) {
     float positions[4096][4];
     size_t count=0;
-    glColorMask(GL_FALSE,GL_FALSE,GL_FALSE,GL_FALSE);
+    glColorMask(encode,encode,encode,encode);
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_ALWAYS);
     glDepthMask(GL_TRUE);
-    glUniform1i(t->u_textured,0);
-    glUniform1i(t->u_color_key,0);
-    glUniform1i(t->u_alpha_test,0);
-    glUniform1i(t->u_fog,0);
+    glUniform1i(u->u_textured,0);
+    glUniform1i(u->u_color_key,0);
+    glUniform1i(u->u_alpha_test,0);
+    glUniform1i(u->u_fog,0);
     glEnableVertexAttribArray(0);
     glDisableVertexAttribArray(1);
     glDisableVertexAttribArray(2);
@@ -444,6 +496,86 @@ static int seed_depth_texture(struct gpu_target *t,const uint16_t *depth,int x,i
     return ok;
 }
 
+/* If the EGL config has wider depth, provision exact D16 using a core
+ * GLES2 renderbuffer. Both normal and encoding passes use the same FBO.
+ * A driver that cannot supply D16/RGBA8 stays on its original color path. */
+static int prepare_replay_fbo(struct gpu_target *t){
+    if(!t->replay_requires_fbo || t->replay_fbo)return 1;
+    glActiveTexture(GL_TEXTURE0);
+    glGenTextures(1,&t->replay_color);glBindTexture(GL_TEXTURE_2D,t->replay_color);
+    depth_texture_params();
+    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,t->width,t->height,0,GL_RGBA,GL_UNSIGNED_BYTE,NULL);
+    glBindTexture(GL_TEXTURE_2D,0);
+    glGenRenderbuffers(1,&t->replay_depth);glBindRenderbuffer(GL_RENDERBUFFER,t->replay_depth);
+    glRenderbufferStorage(GL_RENDERBUFFER,GL_DEPTH_COMPONENT16,t->width,t->height);
+    glBindRenderbuffer(GL_RENDERBUFFER,0);
+    glGenFramebuffers(1,&t->replay_fbo);glBindFramebuffer(GL_FRAMEBUFFER,t->replay_fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,t->replay_color,0);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_RENDERBUFFER,t->replay_depth);
+    GLint bits=0,r=0,g=0,b=0,a=0,samples=0;
+    glGetIntegerv(GL_DEPTH_BITS,&bits);glGetIntegerv(GL_RED_BITS,&r);
+    glGetIntegerv(GL_GREEN_BITS,&g);glGetIntegerv(GL_BLUE_BITS,&b);glGetIntegerv(GL_ALPHA_BITS,&a);
+    glGetIntegerv(GL_SAMPLE_BUFFERS,&samples);
+    if(t->replay_color && t->replay_depth && t->replay_fbo &&
+        glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE &&
+        bits==16 && r>=8 && g>=8 && b>=8 && a>=8 && !samples && glGetError()==GL_NO_ERROR)return 1;
+    glBindFramebuffer(GL_FRAMEBUFFER,0);
+    if(t->replay_fbo)glDeleteFramebuffers(1,&t->replay_fbo);
+    if(t->replay_color)glDeleteTextures(1,&t->replay_color);
+    if(t->replay_depth)glDeleteRenderbuffers(1,&t->replay_depth);
+    t->replay_fbo=t->replay_color=t->replay_depth=0;
+    for(int i=0;i<8 && glGetError()!=GL_NO_ERROR;i++){}
+    return 0;
+}
+/* Probe actual raster depth equality and byte encoding, not just advertised
+ * shader precision. Both exact seed values and fractional draw depths must
+ * match D16 clear/compare semantics before enabling replay. */
+static int probe_depth_replay(struct gpu_target *t){
+    if(t->replay_probed)return t->replay_available;
+    t->replay_probed=1;
+    struct gpu_uniforms *u=&t->replay;
+    if(!prepare_replay_fbo(t)){t->replay_available=0;return 0;}
+    glBindFramebuffer(GL_FRAMEBUFFER,t->replay_fbo);
+    glUseProgram(t->replay_program);
+    glUniform2f(u->u_size,(float)t->width,(float)t->height);
+    glUniform1i(u->u_textured,0);glUniform1i(u->u_color_key,0);glUniform1i(u->u_alpha_test,0);
+    glViewport(0,0,t->width,t->height);
+    glEnable(GL_SCISSOR_TEST);glScissor(0,t->height-1,1,1);
+    glEnable(GL_DEPTH_TEST);glDepthMask(GL_TRUE);glDepthFunc(GL_EQUAL);
+    glDisable(GL_CULL_FACE);glDisable(GL_BLEND);
+    GLboolean dither=glIsEnabled(GL_DITHER);glDisable(GL_DITHER);
+    glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+    glEnableVertexAttribArray(0);glDisableVertexAttribArray(1);
+    glDisableVertexAttribArray(2);glDisableVertexAttribArray(3);
+    glVertexAttrib4f(1,1,1,1,1);glVertexAttrib2f(2,0,0);glVertexAttrib1f(3,0);
+    static const uint16_t expected[]={0,1,255,256,16384,32768,32769,65534,65535};
+    int ok=1;
+    for(size_t i=0;i<sizeof(expected)/sizeof(expected[0]);i++){
+        uint8_t pixel[4]={0};
+        float point[]={0.5f,0.5f,(float)expected[i]/65535.0f,1.0f};
+        if(i==4)point[2]=0.25f;
+        if(i==5)point[2]=0.5f;
+        glClearDepthf((float)expected[i]/65535.0f);
+        glClearColor(0,0,0,0);glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+        glVertexAttribPointer(0,4,GL_FLOAT,GL_FALSE,0,point);
+        glDrawArrays(GL_POINTS,0,1);
+        glReadPixels(0,t->height-1,1,1,GL_RGBA,GL_UNSIGNED_BYTE,pixel);
+        if(pixel[3]!=255 || ((uint16_t)pixel[0]|((uint16_t)pixel[1]<<8))!=expected[i] ||
+            glGetError()!=GL_NO_ERROR){ok=0;break;}
+    }
+    glDisable(GL_SCISSOR_TEST);
+    if(dither)glEnable(GL_DITHER);
+    if(!ok){for(int i=0;i<8 && glGetError()!=GL_NO_ERROR;i++){}t->replay_available=0;}
+    return ok;
+}
+static void clear_encoded_depth(float depth){
+    if(!(depth>0.0f))depth=0.0f;else if(depth>1.0f)depth=1.0f;
+    unsigned int z=(unsigned int)(depth*65535.0f+0.5f);
+    if(z>65535u)z=65535u;
+    glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+    glClearColor((z&255u)/255.0f,(z>>8)/255.0f,0,1);
+}
+
 int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, size_t draw_count,
                             int clip_x, int clip_y, int clip_width, int clip_height,
                             uint32_t clear_color, float clear_depth, const uint16_t *depth_seed, size_t depth_count,
@@ -482,24 +614,41 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
     int packed_depth=depth_out && t->depth_read_mode==2;
     if(packed_depth && !prepare_depth_pack(t)){
         fprintf(stderr,"D3D2_DEPTH_PACK unavailable: exact Z16 FBO/packing probe failed\n");
-        t->depth_read_mode=0;
+        t->depth_read_mode=t->replay_available?3:0;
         packed_depth=0;depth_failed=1;
     }
-    glBindFramebuffer(GL_FRAMEBUFFER,packed_depth?t->depth_fbo:0);
+    int replay_depth=depth_out && !depth_failed && t->depth_read_mode==3;
+    if(replay_depth && !probe_depth_replay(t)){
+        fprintf(stderr,"D3D2_DEPTH_REPLAY unavailable: exact D16 raster probe failed\n");
+        t->depth_read_mode=0;replay_depth=0;depth_failed=1;
+    }
+    GLboolean normal_dither=glIsEnabled(GL_DITHER);
+    const char *diagnostic=getenv("RECOIL_D3D2_DIAGNOSTIC");
+    /* "all" deliberately changes the scissor and depth state outside the
+     * supported rendering contract; don't publish a replay for it. */
+    if(replay_depth && diagnostic && !strcmp(diagnostic,"all")){replay_depth=0;depth_failed=1;t->depth_read_mode=0;}
+    GLenum gl_error=GL_NO_ERROR;
+    uint64_t readback_start=0,readback_time=0;
+    for(int pass=0;pass<1+replay_depth;pass++){
+    const int encode=pass!=0;
+    const struct gpu_uniforms *u=encode?&t->replay:&t->normal;
+    glBindFramebuffer(GL_FRAMEBUFFER,packed_depth?t->depth_fbo:(replay_depth?t->replay_fbo:0));
     glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,0);
-    GLuint program=t->program;
-    glUseProgram(program); glUniform2f(t->u_size,(float)width,(float)height);
-    glViewport(0,0,width,height); glDepthMask(GL_TRUE); glDisable(GL_CULL_FACE); glDisable(GL_BLEND);
+    glUseProgram(encode?t->replay_program:t->program);glUniform2f(u->u_size,(float)width,(float)height);
+    glViewport(0,0,width,height);glDepthMask(GL_TRUE);glDisable(GL_CULL_FACE);glDisable(GL_BLEND);
     glDisable(GL_SCISSOR_TEST);
-    glClearColor(((clear_color>>16)&255)/255.0f,((clear_color>>8)&255)/255.0f,(clear_color&255)/255.0f,((clear_color>>24)&255)/255.0f); glClearDepthf(clear_depth); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    if(encode){glDisable(GL_DITHER);clear_encoded_depth(clear_depth);}
+    else {
+        glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+        glClearColor(((clear_color>>16)&255)/255.0f,((clear_color>>8)&255)/255.0f,((clear_color>>0)&255)/255.0f,((clear_color>>24)&255)/255.0f);
+    }
+    glClearDepthf(clear_depth);glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
     glEnable(GL_SCISSOR_TEST);
     glScissor(clip_x,height-clip_y-clip_height,clip_width,clip_height);
-    if (depth_seed && !(packed_depth && t->depth_upload_enabled &&
+    if(depth_seed && !(packed_depth && t->depth_upload_enabled &&
             seed_depth_texture(t,depth_seed,clip_x,clip_y,clip_width,clip_height)))
-        seed_guest_depth(t,depth_seed,clip_x,clip_y,clip_width,clip_height);
-    glActiveTexture(GL_TEXTURE0);
-    glUniform1i(t->u_tex,0);
-    const char *diagnostic = getenv("RECOIL_D3D2_DIAGNOSTIC");
+        seed_guest_depth(t,depth_seed,clip_x,clip_y,clip_width,clip_height,u,encode);
+    glActiveTexture(GL_TEXTURE0);glUniform1i(u->u_tex,0);
     /* State is local to this scene: clear/setup and diagnostic overrides may
      * change GL state, so never trust cached values across scenes or diagnostics. */
     const struct gpu_state *prior = NULL;
@@ -514,7 +663,7 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
     }
     if (draws[i].clear_flags) {
         GLbitfield mask=0;
-        if (draws[i].clear_flags & 1) {
+        if (!encode && (draws[i].clear_flags & 1)) {
             uint32_t color=draws[i].clear_color;
             glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
             glClearColor(((color>>16)&255)/255.0f,((color>>8)&255)/255.0f,(color&255)/255.0f,((color>>24)&255)/255.0f);
@@ -524,6 +673,7 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
             glDepthMask(GL_TRUE);
             glClearDepthf(1.0f);
             mask |= GL_DEPTH_BUFFER_BIT;
+            if(encode){clear_encoded_depth(1.0f);mask|=GL_COLOR_BUFFER_BIT;}
         }
         glClear(mask);
         prior=NULL;
@@ -534,7 +684,9 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
     const uint16_t *indices = draws[i].indices;
     int topology = draws[i].topology;
     const struct gpu_state *s = &draws[i].state;
-    if (!prior || prior->dither != s->dither) {
+    // GL performs no depth writes with depth test off, or mask false.
+    if(encode && (!s->depth || !s->depth_write || (diagnostic && !strcmp(diagnostic,"depth"))))continue;
+    if (!encode && (!prior || prior->dither != s->dither)) {
         if (s->dither) glEnable(GL_DITHER); else glDisable(GL_DITHER);
     }
     if (!prior || prior->depth != s->depth) {
@@ -542,9 +694,10 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
     }
     if (!prior || prior->depth_write != s->depth_write) glDepthMask(s->depth_write ? GL_TRUE : GL_FALSE);
     if (!prior || prior->depth_func != s->depth_func) glDepthFunc((GLenum)s->depth_func);
-    if (!prior || prior->blend != s->blend) {
+    if (!encode && (!prior || prior->blend != s->blend)) {
         if (s->blend) glEnable(GL_BLEND); else glDisable(GL_BLEND);
     }
+    if(encode)glDisable(GL_BLEND);
     if (!prior) glBlendEquation(GL_FUNC_ADD);
     if (!prior || prior->src_blend != s->src_blend || prior->dst_blend != s->dst_blend)
         glBlendFunc((GLenum)s->src_blend,(GLenum)s->dst_blend);
@@ -563,18 +716,18 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
         glEnableVertexAttribArray(0); glEnableVertexAttribArray(1);
         glEnableVertexAttribArray(2); glEnableVertexAttribArray(3);
     }
-    if (!prior || prior->color_key != s->color_key) glUniform1i(t->u_color_key,s->color_key);
-    if (!prior || prior->texture_blend != s->texture_blend) glUniform1i(t->u_texture_blend,s->texture_blend);
-    if (!prior || prior->alpha_test != s->alpha_test) glUniform1i(t->u_alpha_test,s->alpha_test);
-    if (!prior || prior->alpha_func != s->alpha_func) glUniform1i(t->u_alpha_func,s->alpha_func);
-    if (!prior || prior->alpha_ref != s->alpha_ref) glUniform1f(t->u_alpha_ref,(float)s->alpha_ref);
-    if (!prior || prior->fog != s->fog) glUniform1i(t->u_fog,s->fog);
+    if (!prior || prior->color_key != s->color_key) glUniform1i(u->u_color_key,s->color_key);
+    if (!prior || prior->texture_blend != s->texture_blend) glUniform1i(u->u_texture_blend,s->texture_blend);
+    if (!prior || prior->alpha_test != s->alpha_test) glUniform1i(u->u_alpha_test,s->alpha_test);
+    if (!prior || prior->alpha_func != s->alpha_func) glUniform1i(u->u_alpha_func,s->alpha_func);
+    if (!prior || prior->alpha_ref != s->alpha_ref) glUniform1f(u->u_alpha_ref,(float)s->alpha_ref);
+    if (!prior || prior->fog != s->fog) glUniform1i(u->u_fog,s->fog);
     if (!prior || prior->fog_color != s->fog_color)
-        glUniform3f(t->u_fog_color,((s->fog_color>>16)&255)/255.0f,((s->fog_color>>8)&255)/255.0f,(s->fog_color&255)/255.0f);
+        glUniform3f(u->u_fog_color,((s->fog_color>>16)&255)/255.0f,((s->fog_color>>8)&255)/255.0f,(s->fog_color&255)/255.0f);
     GLuint texture=0, alpha_texture=0;
     int transient_texture=0;
     int textured=draws[i].texture != NULL;
-    if (!prior || prior_textured != textured) glUniform1i(t->u_textured,textured);
+    if (!prior || prior_textured != textured) glUniform1i(u->u_textured,textured);
     if (draws[i].texture) {
         uint64_t upload_start = timings ? monotonic_ns() : 0;
         uint64_t id = draws[i].texture_id;
@@ -683,16 +836,16 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
     /* Explicit diagnostic only: isolate fragment rejection without changing defaults. */
     if (diagnostic && (!strcmp(diagnostic,"depth") || !strcmp(diagnostic,"all"))) glDisable(GL_DEPTH_TEST);
     if (diagnostic && (!strcmp(diagnostic,"cull") || !strcmp(diagnostic,"all"))) glDisable(GL_CULL_FACE);
-    if (diagnostic && !strcmp(diagnostic,"alpha")) glUniform1i(t->u_alpha_test,0);
+    if (diagnostic && !strcmp(diagnostic,"alpha")) glUniform1i(u->u_alpha_test,0);
     if (diagnostic && !strcmp(diagnostic,"blend")) glDisable(GL_BLEND);
-    if (diagnostic && !strcmp(diagnostic,"key")) glUniform1i(t->u_color_key,0);
-    if (diagnostic && !strcmp(diagnostic,"fog")) glUniform1i(t->u_fog,0);
+    if (diagnostic && !strcmp(diagnostic,"key")) glUniform1i(u->u_color_key,0);
+    if (diagnostic && !strcmp(diagnostic,"fog")) glUniform1i(u->u_fog,0);
     if (diagnostic && (!strcmp(diagnostic,"all"))) {
         glDisable(GL_SCISSOR_TEST); glDisable(GL_BLEND);
-        glUniform1i(t->u_alpha_test,0);
-        glUniform1i(t->u_color_key,0);
-        glUniform1i(t->u_fog,0);
-        glUniform1i(t->u_textured,0);
+        glUniform1i(u->u_alpha_test,0);
+        glUniform1i(u->u_color_key,0);
+        glUniform1i(u->u_fog,0);
+        glUniform1i(u->u_textured,0);
         glDisableVertexAttribArray(1); glVertexAttrib4f(1,1,0,1,1);
     }
     if (indices) glDrawElements((GLenum)topology,(GLsizei)index_count,GL_UNSIGNED_SHORT,indices);
@@ -705,23 +858,44 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
     prior=diagnostic ? NULL : s;
     prior_textured=textured;
     }
+    glDisable(GL_SCISSOR_TEST);
+    readback_start=timings?monotonic_ns():0;
+    if(!encode){
+        glReadPixels(0,0,width,height,GL_RGBA,GL_UNSIGNED_BYTE,rgba);
+        gl_error=glGetError();
+        normal_dither=glIsEnabled(GL_DITHER);
+    }else{
+        size_t count=(size_t)clip_width*(size_t)clip_height;
+        if(count>SIZE_MAX/4 || !reserve_depth_scratch(t,count*4)){depth_failed=1;}
+        else{
+            glReadPixels(clip_x,height-clip_y-clip_height,clip_width,clip_height,
+                         GL_RGBA,GL_UNSIGNED_BYTE,t->depth_pack_pixels);
+            if(glGetError()!=GL_NO_ERROR)depth_failed=1;
+            else for(size_t k=0;k<count;k++)depth_out[k]=(uint16_t)(t->depth_pack_pixels[k*4]|((uint16_t)t->depth_pack_pixels[k*4+1]<<8));
+        }
+        if(normal_dither)glEnable(GL_DITHER);
+        if(depth_failed){
+            t->depth_read_mode=0;t->replay_available=0;
+            fprintf(stderr,"D3D2_DEPTH_REPLAY disabled: depth replay failed\n");
+        }
+    }
+    if(timings)readback_time+=monotonic_ns()-readback_start;
+    if(gl_error!=GL_NO_ERROR)break;
+    }
     if (++t->scenes % 120 == 0 && getenv("RECOIL_HW_PROFILE")) {
         fprintf(stderr,"HW_TEXTURE_CACHE scenes=%llu hits=%llu uploads=%llu transient=%llu evictions=%llu bytes=%zu\n",
             (unsigned long long)t->scenes,(unsigned long long)t->hits,
             (unsigned long long)t->uploads,(unsigned long long)t->transient_uploads,(unsigned long long)t->evictions,t->texture_bytes);
         t->hits=t->uploads=t->transient_uploads=t->evictions=0;
     }
-    glDisable(GL_SCISSOR_TEST);
-    uint64_t readback_start = timings ? monotonic_ns() : 0;
-    glReadPixels(0,0,width,height,GL_RGBA,GL_UNSIGNED_BYTE,rgba);
-    GLenum gl_error=glGetError();
+    uint64_t export_start=timings?monotonic_ns():0;
     if (packed_depth && gl_error==GL_NO_ERROR) {
         if(!pack_depth_region(t,clip_x,height-clip_y-clip_height,clip_width,clip_height,depth_out)){
             fprintf(stderr,"D3D2_DEPTH_PACK disabled: depth export failed\n");
             drop_depth_pack(t);
-            t->depth_read_mode=0;depth_failed=1;
+            t->depth_read_mode=t->replay_available?3:0;depth_failed=1;
         }
-    } else if (depth_out && !depth_failed && gl_error==GL_NO_ERROR) {
+    } else if (depth_out && !replay_depth && !depth_failed && gl_error==GL_NO_ERROR) {
         /* NV_read_depth permits ushort depth reads. Odd-width clips are
          * tightly packed; restore default alignment for later color reads. */
         glPixelStorei(GL_PACK_ALIGNMENT,1);
@@ -729,18 +903,21 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
                      GL_DEPTH_COMPONENT,GL_UNSIGNED_SHORT,depth_out);
         glPixelStorei(GL_PACK_ALIGNMENT,4);
         if (glGetError()!=GL_NO_ERROR) {
-            /* The Rust caller may replay the same uncommitted scene once
+            /* The Rust caller may retry the same uncommitted scene
              * with the independently probed portable depth path. Never
              * publish incomplete samples from the rejected direct read. */
-            t->depth_read_mode=t->depth_pack_fallback?2:0;
+            t->depth_read_mode=t->depth_pack_fallback?2:(t->replay_available?3:0);
             t->depth_pack_fallback=0;
             depth_failed=1;
         }
     }
     glBindFramebuffer(GL_FRAMEBUFFER,0);
     if (timings) {
-        timings[1] = readback_start - draw_start - timings[0];
-        timings[2] = monotonic_ns() - readback_start;
+        timings[2] = readback_time;
+        /* Direct/packed read follows the normal pass. */
+        if(!replay_depth)timings[2]+=monotonic_ns()-export_start;
+        uint64_t elapsed=monotonic_ns()-draw_start;
+        timings[1]=elapsed>=timings[0]+timings[2]?elapsed-timings[0]-timings[2]:0;
     }
     if (gl_error != GL_NO_ERROR)
         snprintf(error, error_size, "OpenGL draw/readback failed (%#x)", gl_error);

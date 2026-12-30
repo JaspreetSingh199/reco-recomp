@@ -4224,12 +4224,60 @@ mod gpu_test {
         let (rgba,_)=render_states_clipped(&mut target,&[],None,None).unwrap();
         assert!(rgba.chunks_exact(4).all(|p|p==[0xab,0xcd,0xef,0xff]));
     }
+    #[test]
+    fn depth16_readback_respects_nonwrites_keys_and_rect_clears(){
+        let mut target=Target::new(8,4).unwrap();
+        if !target.can_read_depth16(){
+            assert!(std::env::var("RECOIL_D3D2_DEPTH_REPLAY").ok().as_deref()!=Some("1"),"forced D16 replay is unavailable");
+            eprintln!("exact depth export unavailable");return;
+        }
+        let full=super::TransferRect{x:0,y:0,width:8,height:4};
+        let left=super::TransferRect{x:0,y:0,width:4,height:4};
+        let right=super::TransferRect{x:4,y:0,width:4,height:4};
+        let quad=|z,diffuse| TriangleDraw{topology:TriangleTopology::Strip,indices:None,
+            vertices:[(0.0,0.0),(8.0,0.0),(0.0,4.0),(8.0,4.0)].into_iter().map(|(x,y)|super::TlVertex{
+                position:[x,y,z],rhw:1.0,diffuse,specular:0,uv:[0.5,0.5]}).collect()};
+        let near=quad(0.25,0xffff0000);
+        let no_write=quad(0.125,0xffffffff);
+        let keyed=quad(0.0625,0xffffffff);
+        let alpha_reject=quad(0.0625,0x000000ff);
+        let far=quad(0.75,0xff0000ff);
+        let dummy=TriangleDraw{topology:TriangleTopology::List,vertices:Vec::new(),indices:None};
+        let tex=Texture{id:0,width:1,height:1,rgba:&[0,0,0,0]};
+        let base=RenderState::opaque(true);
+        let draws=[(&near,None,base),(&no_write,None,RenderState{depth_write:0,..base}),
+            (&keyed,Some(&tex),RenderState{color_key:1,..base}),
+            (&alpha_reject,None,RenderState{alpha_test:1,alpha_ref:1,alpha_func:7,..base}),
+            (&dummy,None,base),(&dummy,None,base),(&far,None,base)];
+        let clips=[Some(full),Some(full),Some(full),Some(full),Some(left),Some(right),Some(full)];
+        let clears=[None,None,None,None,Some((1,0xff00ff00)),Some((2,0)),None];
+        target.depth_readback.resize(32,0);
+        let (color,_)=render_states_clipped(&mut target,&draws,Some(&clips),Some(&clears)).unwrap();
+        if !target.can_read_depth16(){
+            assert!(std::env::var("RECOIL_D3D2_DEPTH_REPLAY").ok().as_deref()!=Some("1"),"forced D16 replay probe failed");
+            eprintln!("driver failed exact depth probe");return;
+        }
+        assert_eq!(target.depth_readback.len(),32);
+        for y in 0..4 {for x in 0..8{
+            assert_eq!(target.depth_readback[y*8+x],if x<4{0x4000}else{0xbfff});
+            let at=((3-y)*8+x)*4;
+            assert_eq!(&color[at..at+4],if x<4{&[0,255,0,255]}else{&[0,0,255,255]});
+        }}
+        target.depth_readback.clear();
+        let (normal,_)=render_states_clipped(&mut target,&draws,Some(&clips),Some(&clears)).unwrap();
+        assert_eq!(normal,color);
+    }
     // Result 2 means color succeeded but depth export did not. Retry only
     // when C has switched to an alternate exact mode; the same immutable
     // scene and seed are replayed before any guest framebuffer writeback.
     fn retry_depth_export(mut attempt:impl FnMut()->(i32,bool))->i32 {
-        let (result,alternate)=attempt();
-        if result==2 && alternate {attempt().0}else{result}
+        // NV direct -> OES packing -> D16 replay. Every alternate is
+        // independently capability-gated; never loop after a color error.
+        for _ in 0..2 {
+            let (result,alternate)=attempt();
+            if result!=2 || !alternate {return result;}
+        }
+        attempt().0
     }
 
     #[test]
@@ -4239,7 +4287,10 @@ mod gpu_test {
         assert_eq!(calls,2);
         calls=0;
         assert_eq!(retry_depth_export(||{calls+=1;(2,true)}),2);
-        assert_eq!(calls,2);
+        assert_eq!(calls,3);
+        calls=0;
+        assert_eq!(retry_depth_export(||{calls+=1;if calls<3{(2,true)}else{(1,false)}}),1);
+        assert_eq!(calls,3);
         calls=0;
         assert_eq!(retry_depth_export(||{calls+=1;(2,false)}),2);
         assert_eq!(calls,1);
