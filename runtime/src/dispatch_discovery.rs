@@ -5946,6 +5946,50 @@ fn hud_text_trace(kind: u8) -> bool {
     counter.fetch_add(1, Ordering::Relaxed) < 2048
 }
 
+// The same signed origins are used by rasterization and by the tight
+// window-DC staging region. NOCLIP disables the requested RECT, not the
+// actual surface bounds. Signed alignment also handles a too-small cell.
+fn gdi_text_start_y(bounds:(i32,i32,i32,i32),flags:u32,height:i32)->i32 {
+    if flags&0x20==0{return bounds.1;}
+    let spare=bounds.3.saturating_sub(bounds.1).saturating_sub(height);
+    bounds.1.saturating_add(if flags&4!=0 {spare/2} else if flags&8!=0 {spare} else {0})
+}
+fn gdi_text_line_x(bounds:(i32,i32,i32,i32),flags:u32,width:i32)->i32{
+    if flags&1!=0 {bounds.0.saturating_add(bounds.2.saturating_sub(bounds.0).saturating_sub(width)/2)}
+    else if flags&2!=0 {bounds.2.saturating_sub(width)} else {bounds.0}
+}
+fn gdi_unclipped_text_bounds(lines:&[GdiTextLine],bounds:(i32,i32,i32,i32),flags:u32,
+    font_height:i32,line_height:i32,font:Option<&crate::system_font::Font>)->Option<(i32,i32,i32,i32)>{
+    let start=gdi_text_start_y(bounds,flags,font_height);
+    let mut region:Option<(i32,i32,i32,i32)>=None;
+    let mut include=|r:(i32,i32,i32,i32)| {
+        if r.2<=r.0||r.3<=r.1{return;}
+        region=Some(match region {
+            Some(old)=>(old.0.min(r.0),old.1.min(r.1),old.2.max(r.2),old.3.max(r.3)),
+            None=>r,
+        });
+    };
+    for (index,line) in lines.iter().enumerate(){
+        let x=gdi_text_line_x(bounds,flags,line.width);
+        let y=start.saturating_add((index as i32).saturating_mul(line_height));
+        // Includes opaque cell backgrounds and accelerator underlines.
+        include((x,y,x.saturating_add(line.width),y.saturating_add(font_height)));
+        if let Some(font)=font{
+            let baseline=y.saturating_add(font.metrics.ascent);
+            let mut pen=x;
+            for &byte in &line.bytes {
+                if let Some(g)=font.glyph(byte){
+                    let gx=pen.saturating_add(g.left);
+                    let gy=baseline.saturating_sub(g.top);
+                    include((gx,gy,gx.saturating_add(g.width as i32),gy.saturating_add(g.rows as i32)));
+                }
+                pen=pen.saturating_add(font.advance(byte));
+            }
+        }
+    }
+    region
+}
+
 fn gdi_draw_text(
     io: &mut dyn GuestIo,
     crt: &CrtState,
@@ -5955,11 +5999,6 @@ fn gdi_draw_text(
     rect_pointer: u32,
     flags: u32,
 ) -> Result<u32, DispatchError> {
-    const DT_CENTER: u32 = 0x0000_0001;
-    const DT_RIGHT: u32 = 0x0000_0002;
-    const DT_VCENTER: u32 = 0x0000_0004;
-    const DT_BOTTOM: u32 = 0x0000_0008;
-    const DT_SINGLELINE: u32 = 0x0000_0020;
     const DT_NOCLIP: u32 = 0x0000_0100;
     const DT_CALCRECT: u32 = 0x0000_0400;
 
@@ -5976,7 +6015,6 @@ fn gdi_draw_text(
             dc.font, system_font.as_ref().map_or("bitmap", |f| f.resolved.as_str()),
             &raw[..raw.len().min(64)], system_font.as_ref().map(|f| f.missing(raw)));
     }
-    let single_line = flags & DT_SINGLELINE != 0;
     let lines = gdi_layout_text(raw, flags, bounds.2.saturating_sub(bounds.0),
         |byte| system_font.as_ref().map_or_else(|| gdi_character_width(byte, nominal_width), |f| f.advance(byte)));
     let max_width = lines.iter().map(|line| line.width).max().unwrap_or(0);
@@ -6031,10 +6069,14 @@ fn gdi_draw_text(
             }
             let palette = crt.ddraw.palettes.get(&surface.palette).cloned();
             let (width,height)=(surface.width as i32,surface.height as i32);
-            let rect=(bounds.0.max(0),bounds.1.max(0),bounds.2.min(width),bounds.3.min(height));
-            if flags&DT_NOCLIP!=0 || rect==(0,0,width,height) {
-                // Preserve the existing bulk path when arbitrary pixels can
-                // be touched (overhanging glyphs included) or the clip is full.
+            let requested=if flags&DT_NOCLIP!=0{
+                let Some(r)=gdi_unclipped_text_bounds(&lines,bounds,flags,font_height,line_height,system_font.as_deref())
+                    else{return Ok(total_height as u32);};
+                r
+            }else{bounds};
+            let rect=(requested.0.max(0),requested.1.max(0),requested.2.min(width),requested.3.min(height));
+            if rect==(0,0,width,height) {
+                // Keep the bulk path for full-surface paint.
                 let pixels=ddraw_surface_to_bgra(io,&surface,palette.as_ref())?;
                 (width,height,pixels,None,Some(GdiWindowTextTarget::Full(surface,palette)))
             } else {
@@ -6067,15 +6109,7 @@ fn gdi_draw_text(
         return Ok(total_height as u32);
     }
 
-    let mut start_y = bounds.1;
-    if single_line {
-        let available_height = bounds.3.saturating_sub(bounds.1);
-        if flags & DT_VCENTER != 0 {
-            start_y = start_y.saturating_add((available_height - font_height).max(0) / 2);
-        } else if flags & DT_BOTTOM != 0 {
-            start_y = start_y.saturating_add((available_height - font_height).max(0));
-        }
-    }
+    let start_y=gdi_text_start_y(bounds,flags,font_height);
 
     let text_color = gdi_color_bgra(dc.text_color);
     let background_color = gdi_color_bgra(dc.bk_color);
@@ -6085,17 +6119,8 @@ fn gdi_draw_text(
     let target_width = target_width as usize;
 
     for (line_index, layout_line) in lines.iter().enumerate() {
-        let line_width = layout_line.width;
         let line = &layout_line.bytes;
-        let line_x = if flags & DT_CENTER != 0 {
-            bounds
-                .0
-                .saturating_add(bounds.2.saturating_sub(bounds.0).saturating_sub(line_width) / 2)
-        } else if flags & DT_RIGHT != 0 {
-            bounds.2.saturating_sub(line_width)
-        } else {
-            bounds.0
-        };
+        let line_x=gdi_text_line_x(bounds,flags,layout_line.width);
         let y = start_y.saturating_add((line_index as i32).saturating_mul(line_height));
         if y >= clip_bottom { break; }
         if let Some(f) = system_font.as_ref() {
@@ -22408,6 +22433,31 @@ mod injected_command_tests {
         // A completely clipped rectangle performs no guest framebuffer I/O.
         assert_eq!(gdi_draw_text(&mut io,&crt,hdc,b"AB",(40,2,50,20),0,0x20).unwrap(),16);
         assert_eq!(io.read_bytes(address,initial.len()).unwrap(),actual);
+        // NOCLIP permits glyphs outside the tiny request RECT but not the
+        // surface. Signed vertical centering must match a memory DC.
+        io.write_bytes(address,&initial).unwrap();
+        io.write_bytes(bitmap_address,&[9,8,7,255].repeat((width*height) as usize)).unwrap();
+        let tiny=(9,5,14,9);
+        let flags=0x126;
+        assert_eq!(gdi_text_start_y(tiny,flags,16),-1);
+        for handle in [hdc,mem_dc] {
+            assert_eq!(gdi_draw_text(&mut io,&crt,handle,b"AB",tiny,0,flags).unwrap(),16);
+        }
+        let actual=io.read_bytes(address,initial.len()).unwrap();
+        let expected=io.read_bytes(bitmap_address,(width*height*4) as usize).unwrap();
+        assert!(expected.chunks_exact(4).take((width*5) as usize).any(|p|p==[255,255,255,255]));
+        for y in 0..height as usize {
+            for x in 0..width as usize {
+                let at=y*pitch as usize+x*4;
+                let src=(y*width as usize+x)*4;
+                assert_eq!(&actual[at..at+3],&expected[src..src+3]);
+                if expected[src..src+3]==[9,8,7] {
+                    assert_eq!(&actual[at..at+4],&initial[at..at+4]);
+                }
+            }
+            assert_eq!(&actual[y*pitch as usize+width as usize*4..(y+1)*pitch as usize],
+                &initial[y*pitch as usize+width as usize*4..(y+1)*pitch as usize]);
+        }
     }
 
     #[test]
