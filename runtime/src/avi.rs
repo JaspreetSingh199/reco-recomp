@@ -1,9 +1,9 @@
 //! Bounded RIFF/AVI container primitives.
 //!
 //! This module validates the RIFF/AVI envelope, iterates bounded chunks
-//! (including LIST children), and parses `avih` plus `strl`/`strh`/`strf`
-//! stream metadata. It intentionally does not index sample tables, decode
-//! frames or expose providers.
+//! (including LIST children), parses `avih` plus `strl`/`strh`/`strf` stream
+//! metadata, and indexes `movi`/`rec ` sample locations. It intentionally does
+//! not parse `idx1` keyframes, decode samples or expose providers.
 
 const RIFF_HEADER_LEN: usize = 12;
 const CHUNK_HEADER_LEN: usize = 8;
@@ -32,7 +32,19 @@ pub enum AviError {
     InvalidVideoFormat,
     InvalidAudioFormat,
     StreamCountMismatch,
+    MissingMoviList,
+    DuplicateMoviList,
+    NestingTooDeep,
+    SampleIndexLimit,
+    InvalidSampleChunkId,
+    InvalidStreamIndex,
+    InvalidSampleChunkType,
 }
+
+/// Maximum number of sample entries collected from a `movi` list.
+pub const MAX_SAMPLE_INDEX_ENTRIES: usize = 1_000_000;
+/// Maximum nesting depth of `LIST rec ` containers inside `LIST movi`.
+pub const MAX_MOVI_NESTING_DEPTH: usize = 8;
 
 pub const AVIF_HASINDEX: u32 = 0x0000_0010;
 pub const AVIF_MUSTUSEINDEX: u32 = 0x0000_0020;
@@ -141,9 +153,27 @@ pub struct AviStream<'a> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SampleKind {
+    Video,
+    Audio,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AviSample {
+    pub stream_index: u32,
+    pub kind: SampleKind,
+    pub chunk_id: [u8; 4],
+    /// Absolute offset of the sample payload from the start of the input.
+    pub offset: usize,
+    pub size: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RiffChunk<'a> {
     pub id: [u8; 4],
     pub data: &'a [u8],
+    /// Absolute offset of `data` from the start of the original input.
+    pub data_offset: usize,
 }
 
 impl<'a> RiffChunk<'a> {
@@ -156,9 +186,14 @@ impl<'a> RiffChunk<'a> {
             return Err(AviError::InvalidList);
         }
         let list_type = [self.data[0], self.data[1], self.data[2], self.data[3]];
+        let data_offset = self
+            .data_offset
+            .checked_add(4)
+            .ok_or(AviError::SizeOverflow)?;
         Ok(Some(ListChunk {
             list_type,
             data: &self.data[4..],
+            data_offset,
         }))
     }
 }
@@ -167,12 +202,13 @@ impl<'a> RiffChunk<'a> {
 pub struct ListChunk<'a> {
     pub list_type: [u8; 4],
     pub data: &'a [u8],
+    pub data_offset: usize,
 }
 
 impl<'a> ListChunk<'a> {
     /// Iterate child chunks bounded by this LIST payload.
     pub fn chunks(&self) -> ChunkIter<'a> {
-        ChunkIter::new(self.data)
+        ChunkIter::with_offset(self.data, self.data_offset)
     }
 }
 
@@ -191,13 +227,19 @@ impl<'a> RiffFile<'a> {
 pub struct ChunkIter<'a> {
     bytes: &'a [u8],
     position: usize,
+    base_offset: usize,
 }
 
 impl<'a> ChunkIter<'a> {
     pub fn new(bytes: &'a [u8]) -> Self {
+        Self::with_offset(bytes, 0)
+    }
+
+    fn with_offset(bytes: &'a [u8], base_offset: usize) -> Self {
         Self {
             bytes,
             position: 0,
+            base_offset,
         }
     }
 
@@ -217,8 +259,16 @@ impl<'a> ChunkIter<'a> {
         let (payload_end, padded_end) =
             chunk_bounds(header_end, self.bytes.len(), size)?;
         let data = &self.bytes[header_end..payload_end];
+        let data_offset = self
+            .base_offset
+            .checked_add(header_end)
+            .ok_or(AviError::SizeOverflow)?;
         self.position = padded_end;
-        Ok(Some(RiffChunk { id, data }))
+        Ok(Some(RiffChunk {
+            id,
+            data,
+            data_offset,
+        }))
     }
 }
 
@@ -239,7 +289,7 @@ pub fn parse_avi(data: &[u8]) -> Result<RiffFile<'_>, AviError> {
         return Err(AviError::InvalidAviSignature);
     }
     Ok(RiffFile {
-        chunks: ChunkIter::new(&data[RIFF_HEADER_LEN..end]),
+        chunks: ChunkIter::with_offset(&data[RIFF_HEADER_LEN..end], RIFF_HEADER_LEN),
     })
 }
 
@@ -320,6 +370,105 @@ pub fn parse_streams(data: &[u8]) -> Result<Vec<AviStream<'_>>, AviError> {
         return Err(AviError::StreamCountMismatch);
     }
     Ok(streams)
+}
+
+/// Collect video/audio sample locations from `LIST movi` in file order.
+pub fn parse_samples(data: &[u8]) -> Result<Vec<AviSample>, AviError> {
+    let streams = parse_streams(data)?;
+    let file = parse_avi(data)?;
+    let mut samples = Vec::new();
+    let mut found_movi = false;
+    let mut chunks = file.chunks();
+    while let Some(chunk) = chunks.next_chunk()? {
+        let Some(list) = chunk.as_list()? else {
+            continue;
+        };
+        if &list.list_type != b"movi" {
+            continue;
+        }
+        if found_movi {
+            return Err(AviError::DuplicateMoviList);
+        }
+        found_movi = true;
+        collect_samples(&list, &streams, data.len(), &mut samples, 0)?;
+    }
+    if !found_movi {
+        return Err(AviError::MissingMoviList);
+    }
+    Ok(samples)
+}
+
+fn collect_samples(
+    list: &ListChunk<'_>,
+    streams: &[AviStream<'_>],
+    data_len: usize,
+    samples: &mut Vec<AviSample>,
+    depth: usize,
+) -> Result<(), AviError> {
+    if depth > MAX_MOVI_NESTING_DEPTH {
+        return Err(AviError::NestingTooDeep);
+    }
+    let mut chunks = list.chunks();
+    while let Some(chunk) = chunks.next_chunk()? {
+        if let Some(child_list) = chunk.as_list()? {
+            if &child_list.list_type == b"rec " {
+                collect_samples(&child_list, streams, data_len, samples, depth + 1)?;
+            }
+            continue;
+        }
+        if &chunk.id == b"JUNK" {
+            continue;
+        }
+        if !chunk.id[0].is_ascii_digit() || !chunk.id[1].is_ascii_digit() {
+            return Err(AviError::InvalidSampleChunkId);
+        }
+        let stream_index =
+            u32::from(chunk.id[0] - b'0') * 10 + u32::from(chunk.id[1] - b'0');
+        let Some(stream) = streams.get(stream_index as usize) else {
+            return Err(AviError::InvalidStreamIndex);
+        };
+        let suffix = [chunk.id[2], chunk.id[3]];
+        let kind = if &stream.header.stream_type == b"vids" {
+            if suffix == *b"dc" || suffix == *b"db" {
+                SampleKind::Video
+            } else {
+                return Err(AviError::InvalidSampleChunkType);
+            }
+        } else if &stream.header.stream_type == b"auds" {
+            if suffix == *b"wb" {
+                SampleKind::Audio
+            } else {
+                return Err(AviError::InvalidSampleChunkType);
+            }
+        } else {
+            continue;
+        };
+        let size = u32::try_from(chunk.data.len()).map_err(|_| AviError::SizeOverflow)?;
+        let end = chunk
+            .data_offset
+            .checked_add(chunk.data.len())
+            .ok_or(AviError::ArithmeticOverflow)?;
+        if end > data_len {
+            return Err(AviError::TruncatedChunk);
+        }
+        ensure_sample_capacity(samples.len())?;
+        samples.push(AviSample {
+            stream_index,
+            kind,
+            chunk_id: chunk.id,
+            offset: chunk.data_offset,
+            size,
+        });
+    }
+    Ok(())
+}
+
+fn ensure_sample_capacity(current: usize) -> Result<(), AviError> {
+    if current >= MAX_SAMPLE_INDEX_ENTRIES {
+        Err(AviError::SampleIndexLimit)
+    } else {
+        Ok(())
+    }
 }
 
 fn decode_stream_header(data: &[u8]) -> Result<AviStreamHeader, AviError> {
@@ -634,6 +783,7 @@ mod tests {
         let short_list = RiffChunk {
             id: *b"LIST",
             data: b"ab",
+            data_offset: 0,
         };
         assert_eq!(short_list.as_list(), Err(AviError::InvalidList));
         assert_eq!(
@@ -1085,5 +1235,169 @@ mod tests {
             let file = single_stream_file(b"auds", b"PCM ", 1, 22_050, 0, 100, 4, &bad_audio);
             assert_eq!(parse_streams(&file), Err(AviError::InvalidAudioFormat));
         }
+    }
+
+    fn standard_video_audio_strls() -> Vec<Vec<u8>> {
+        let vh = stream_header_bytes(b"vids", b"cvid", 1_001, 30_000, 0, 10, 0);
+        let vf = video_format_bytes(320, 240, b"cvid", &[]);
+        let video = strl_chunk(&[(b"strh", &vh), (b"strf", &vf)]);
+        let ah = stream_header_bytes(b"auds", b"PCM ", 1, 22_050, 0, 100, 4);
+        let af = audio_format_ex_bytes(1, 2, 22_050, 88_200, 4, 0, &[]);
+        let audio = strl_chunk(&[(b"strh", &ah), (b"strf", &af)]);
+        vec![video, audio]
+    }
+
+    fn hdrl_list_chunk(strls: &[Vec<u8>]) -> Vec<u8> {
+        let avih = main_header_bytes(33_333, 0, 10, strls.len() as u32, 320, 240);
+        let mut body = Vec::new();
+        push_chunk(&mut body, b"avih", &avih);
+        for strl in strls {
+            body.extend_from_slice(strl);
+        }
+        let mut list = Vec::new();
+        list.extend_from_slice(b"hdrl");
+        list.extend_from_slice(&body);
+        let mut chunk = Vec::new();
+        push_chunk(&mut chunk, b"LIST", &list);
+        chunk
+    }
+
+    fn movi_list_chunk(children: &[Vec<u8>]) -> Vec<u8> {
+        let mut body = Vec::new();
+        for child in children {
+            body.extend_from_slice(child);
+        }
+        let mut list = Vec::new();
+        list.extend_from_slice(b"movi");
+        list.extend_from_slice(&body);
+        let mut chunk = Vec::new();
+        push_chunk(&mut chunk, b"LIST", &list);
+        chunk
+    }
+
+    fn rec_list_chunk(children: &[Vec<u8>]) -> Vec<u8> {
+        let mut body = Vec::new();
+        for child in children {
+            body.extend_from_slice(child);
+        }
+        let mut list = Vec::new();
+        list.extend_from_slice(b"rec ");
+        list.extend_from_slice(&body);
+        let mut chunk = Vec::new();
+        push_chunk(&mut chunk, b"LIST", &list);
+        chunk
+    }
+
+    fn sample_chunk(id: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut chunk = Vec::new();
+        push_chunk(&mut chunk, id, data);
+        chunk
+    }
+
+    fn avi_from_chunks(parts: &[Vec<u8>]) -> Vec<u8> {
+        let mut body = Vec::new();
+        for part in parts {
+            body.extend_from_slice(part);
+        }
+        riff_avi(&body)
+    }
+
+    #[test]
+    fn avi_samples_index_interleaved_video_audio_and_nested_records() {
+        let strls = standard_video_audio_strls();
+        let movi = movi_list_chunk(&[
+            sample_chunk(b"00dc", b"V0"),
+            sample_chunk(b"01wb", b"aud0"),
+            sample_chunk(b"00db", b"vid1"),
+            rec_list_chunk(&[
+                sample_chunk(b"01wb", b"a"),
+                rec_list_chunk(&[sample_chunk(b"00dc", b"nested")]),
+            ]),
+            sample_chunk(b"JUNK", b"ignored"),
+            sample_chunk(b"01wb", b"\x01\x02\x03"),
+        ]);
+        let file = avi_from_chunks(&[hdrl_list_chunk(&strls), movi]);
+
+        let samples = parse_samples(&file).unwrap();
+        let expected: [([u8; 4], u32, SampleKind, &[u8]); 6] = [
+            (*b"00dc", 0, SampleKind::Video, &b"V0"[..]),
+            (*b"01wb", 1, SampleKind::Audio, &b"aud0"[..]),
+            (*b"00db", 0, SampleKind::Video, &b"vid1"[..]),
+            (*b"01wb", 1, SampleKind::Audio, &b"a"[..]),
+            (*b"00dc", 0, SampleKind::Video, &b"nested"[..]),
+            (*b"01wb", 1, SampleKind::Audio, &b"\x01\x02\x03"[..]),
+        ];
+        assert_eq!(samples.len(), expected.len());
+        for (sample, (id, stream, kind, payload)) in samples.iter().zip(expected) {
+            assert_eq!(sample.chunk_id, id);
+            assert_eq!(sample.stream_index, stream);
+            assert_eq!(sample.kind, kind);
+            assert_eq!(sample.size as usize, payload.len());
+            assert_eq!(&file[sample.offset..sample.offset + sample.size as usize], payload);
+        }
+        assert!(samples.windows(2).all(|pair| pair[0].offset < pair[1].offset));
+    }
+
+    #[test]
+    fn avi_samples_bound_record_nesting_depth() {
+        let strls = standard_video_audio_strls();
+        let mut allowed = sample_chunk(b"00dc", b"deep");
+        for _ in 0..MAX_MOVI_NESTING_DEPTH {
+            allowed = rec_list_chunk(&[allowed]);
+        }
+        let file = avi_from_chunks(&[hdrl_list_chunk(&strls), movi_list_chunk(&[allowed])]);
+        let samples = parse_samples(&file).unwrap();
+        assert_eq!(samples.len(), 1);
+        assert_eq!(samples[0].offset, file.len() - 4);
+
+        let mut too_deep = sample_chunk(b"00dc", b"deep");
+        for _ in 0..=MAX_MOVI_NESTING_DEPTH {
+            too_deep = rec_list_chunk(&[too_deep]);
+        }
+        let file = avi_from_chunks(&[hdrl_list_chunk(&strls), movi_list_chunk(&[too_deep])]);
+        assert_eq!(parse_samples(&file), Err(AviError::NestingTooDeep));
+    }
+
+    #[test]
+    fn avi_samples_reject_malformed_movi_and_chunk_ids() {
+        let strls = standard_video_audio_strls();
+        let hdrl = hdrl_list_chunk(&strls);
+        assert_eq!(
+            parse_samples(&avi_from_chunks(&[hdrl.clone()])),
+            Err(AviError::MissingMoviList)
+        );
+
+        let empty_movi = movi_list_chunk(&[]);
+        assert_eq!(
+            parse_samples(&avi_from_chunks(&[hdrl.clone(), empty_movi.clone(), empty_movi])),
+            Err(AviError::DuplicateMoviList)
+        );
+
+        for (chunk, expected) in [
+            (sample_chunk(b"02dc", b"x"), AviError::InvalidStreamIndex),
+            (sample_chunk(b"99wb", b"x"), AviError::InvalidStreamIndex),
+            (sample_chunk(b"ZZdc", b"x"), AviError::InvalidSampleChunkId),
+            (sample_chunk(b"00wb", b"x"), AviError::InvalidSampleChunkType),
+            (sample_chunk(b"01dc", b"x"), AviError::InvalidSampleChunkType),
+        ] {
+            let file = avi_from_chunks(&[hdrl.clone(), movi_list_chunk(&[chunk])]);
+            assert_eq!(parse_samples(&file), Err(expected));
+        }
+
+        let mut malformed_movi = Vec::new();
+        malformed_movi.extend_from_slice(b"movi");
+        malformed_movi.extend_from_slice(b"00dc\x0a\x00\x00\x00abc");
+        let mut body = hdrl;
+        push_chunk(&mut body, b"LIST", &malformed_movi);
+        assert_eq!(
+            parse_samples(&riff_avi(&body)),
+            Err(AviError::TruncatedChunk)
+        );
+
+        assert_eq!(
+            ensure_sample_capacity(MAX_SAMPLE_INDEX_ENTRIES),
+            Err(AviError::SampleIndexLimit)
+        );
+        assert_eq!(ensure_sample_capacity(MAX_SAMPLE_INDEX_ENTRIES - 1), Ok(()));
     }
 }
