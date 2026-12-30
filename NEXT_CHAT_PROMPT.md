@@ -4663,3 +4663,32 @@ P0 implementation status (validation deferred):
 | Depth and occlusion | Partial | Unsupported-driver fallback and practical fidelity/performance |
 
 8 Done, 8 Partial, 0 Pending (50% implementation-complete). Deferred Fish: `env RECOIL_D3D2_DEPTH_PACK=1 cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu --features interactive,d3d2-gpu-test depth16_readback_ -- --nocapture --test-threads=1`; repeat with `RECOIL_D3D2_DEPTH_UPLOAD=0` and compare original point seed; run batch 60 text tests. Benchmark with/without optional depth export/seed on owner hardware. No builds, CI, P1/P2, retail assets or ownership changes.
+
+
+### P0 batch 62 — shared horizontal custom-screen origin
+- [x] Verified owner executable stores both custom-screen origins at 0x004b96c6 (object+0xa944=0, +0xa948=144 in selector 7). Graphic binder 0x004b9bf2, animated button binder 0x004b9cbf, generic text binder 0x004b9dfa, explicit briefing binder 0x004ba165 and nested-control setup 0x004b5a25 use the same two fields. The button binder adds the origin before its virtual position call, not after draw submission.
+- [x] Extend the existing extended-resolution-only origin hook with a guarded 16-byte instruction signature and small no-register/no-flags store thunk. Keep the prior y=(height-480)/2 and add x=(width-1024)/2 relative to selector 7's original 1024-wide canvas. This is a layout policy preserving relative reference-mode positions, not independently scaling artwork or inventing a new control rectangle. Keep original selectors untouched. All listed object position consumers receive the same translation.
+- [x] Extended existing native regression to check both origin stores, untouched original modes and bytes outside the patch, signature mismatch atomicity, and execute the actual patched site against a synthetic object with neighboring sentinels.
+- Custom menus, mission briefing and hitboxes remain Partial: shared origin alignment is integrated; animated state ownership/size, DPI-dependent image and text geometry, full-screen background coverage, independently positioned controls and actual pointer hit testing still need evidence/retail comparison. No claim of complete custom-screen scaling. The new horizontal centering policy needs gameplay validation at extended aspect ratios.
+
+P0 status (validation deferred):
+| Task | Status | Remaining |
+| --- | --- | --- |
+| HUD semantic anchoring | Partial | Additional semantic objects |
+| Widescreen backgrounds | Done | Retail validation |
+| Weapon panel | Done | Retail validation |
+| Health/shield | Done | Retail validation |
+| Ammunition | Done | Retail validation |
+| Timer | Done | Retail validation |
+| Reticle | Done | Retail validation |
+| Rear-view camera | Partial | Retail lifecycle |
+| CPU HUD | Partial | Additional CPU-painted objects |
+| Bitmap text | Done | Retail validation |
+| Custom menus | Partial | Shared origin XY integrated; DPI/image state/layout coverage |
+| Mission briefing | Partial | Shared origin XY and paired text integrated; full background/control layout |
+| Hitboxes | Partial | Shared origin before button positioning; other scaled bounds and pointer comparison |
+| Signal Lost | Partial | Visual effect/lifecycle not established |
+| Transparency | Done | Retail/provider validation |
+| Depth and occlusion | Partial | Unsupported-driver fallback and practical fidelity/performance |
+
+8 Done, 8 Partial, 0 Pending (50%). Fish regression: `cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu custom_screen_origin_matches_extended_render_height -- --nocapture`; run batch 56/58 briefing, batch 60 CPU text, batch 59/61 depth tests when hardware is available. Visual checklist: compare original 800x600 / 1024x768 against 1280x720 / 1920x1080, verify full backgrounds and click each displayed custom menu/briefing control, including nested controls. Defer build, tests and gameplay; no CI, main, P1/P2, bundled game files or ownership bypass.
