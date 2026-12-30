@@ -36,7 +36,11 @@ struct gpu_target {
     EGLSurface surface;
     GLuint program;
     GLint u_size, u_color_key, u_texture_blend, u_alpha_test, u_alpha_func, u_alpha_ref, u_fog, u_fog_color, u_textured, u_tex, u_material_alpha;
-    int width, height, can_read_depth16;
+    int width, height, depth_read_mode; /* 0: none, 1: NV direct, 2: OES depth texture */
+    GLuint depth_fbo, depth_texture, depth_color, depth_pack_program;
+    GLint depth_pack_size, depth_pack_sampler;
+    uint8_t *depth_pack_pixels;
+    size_t depth_pack_capacity;
     struct cached_texture textures[TEXTURE_CACHE_SLOTS];
     uint64_t clock, hits, uploads, transient_uploads, evictions, scenes;
     size_t texture_bytes;
@@ -76,6 +80,7 @@ static void destroy_target(struct gpu_target *t) {
     }
     if (t->surface != EGL_NO_SURFACE) eglDestroySurface(t->display,t->surface);
     /* The EGL display is shared. Target teardown owns only its context and pbuffer. */
+    free(t->depth_pack_pixels);
     free(t);
 }
 void recoil_d3d2_target_destroy(struct gpu_target *t) { destroy_target(t); }
@@ -90,7 +95,121 @@ static int has_extension(const char *extensions, const char *name) {
     }
     return 0;
 }
-int recoil_d3d2_target_can_read_depth16(const struct gpu_target *t) { return t->can_read_depth16; }
+int recoil_d3d2_target_can_read_depth16(const struct gpu_target *t) { return t->depth_read_mode!=0; }
+
+/* OES_depth_texture allows an ordinary sampler to read normalized depth.
+ * Render depth into two RGB8 channels in the pbuffer AFTER the normal
+ * scene color readback. The source depth texture is no longer attached
+ * to the current framebuffer, so there is no texture feedback loop.
+ * Only requested depth export uses this path. */
+static int pack_depth_region(struct gpu_target *t,int x,int gl_y,int w,int h,uint16_t *out) {
+    size_t count=(size_t)w*(size_t)h;
+    if (count>SIZE_MAX/4) return 0;
+    size_t bytes=count*4;
+    if(bytes>t->depth_pack_capacity){
+        uint8_t *p=realloc(t->depth_pack_pixels,bytes);
+        if(!p)return 0;
+        t->depth_pack_pixels=p;t->depth_pack_capacity=bytes;
+    }
+    static const GLfloat quad[]={-1,-1,1,-1,-1,1,1,1};
+    glBindFramebuffer(GL_FRAMEBUFFER,0);
+    glViewport(0,0,t->width,t->height);
+    glEnable(GL_SCISSOR_TEST);glScissor(x,gl_y,w,h);
+    glDisable(GL_DEPTH_TEST);glDepthMask(GL_FALSE);
+    glDisable(GL_BLEND);glDisable(GL_DITHER);glDisable(GL_CULL_FACE);
+    glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+    glUseProgram(t->depth_pack_program);
+    glUniform2f(t->depth_pack_size,(GLfloat)t->width,(GLfloat)t->height);
+    glUniform1i(t->depth_pack_sampler,0);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D,t->depth_texture);
+    glEnableVertexAttribArray(0);
+    glDisableVertexAttribArray(1);glDisableVertexAttribArray(2);glDisableVertexAttribArray(3);
+    glVertexAttribPointer(0,2,GL_FLOAT,GL_FALSE,0,quad);
+    glDrawArrays(GL_TRIANGLE_STRIP,0,4);
+    glReadPixels(x,gl_y,w,h,GL_RGBA,GL_UNSIGNED_BYTE,t->depth_pack_pixels);
+    glBindTexture(GL_TEXTURE_2D,0);
+    glDisable(GL_SCISSOR_TEST);glDepthMask(GL_TRUE);
+    if(glGetError()!=GL_NO_ERROR)return 0;
+    for(size_t i=0;i<count;i++)
+        out[i]=(uint16_t)((uint16_t)t->depth_pack_pixels[i*4]|((uint16_t)t->depth_pack_pixels[i*4+1]<<8));
+    return 1;
+}
+static void drop_depth_pack(struct gpu_target *t){
+    glBindFramebuffer(GL_FRAMEBUFFER,0);
+    glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,0);
+    if(t->depth_fbo)glDeleteFramebuffers(1,&t->depth_fbo);
+    if(t->depth_texture)glDeleteTextures(1,&t->depth_texture);
+    if(t->depth_color)glDeleteTextures(1,&t->depth_color);
+    if(t->depth_pack_program)glDeleteProgram(t->depth_pack_program);
+    t->depth_fbo=t->depth_texture=t->depth_color=t->depth_pack_program=0;
+    free(t->depth_pack_pixels);t->depth_pack_pixels=NULL;t->depth_pack_capacity=0;
+    /* Drain errors from this optional path, not the main scene. */
+    for(int i=0;i<8 && glGetError()!=GL_NO_ERROR;i++){}
+}
+static void depth_texture_params(void){
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+}
+static int prepare_depth_pack(struct gpu_target *t){
+    if(t->depth_fbo)return 1;
+    /* Lazy allocation: no extra full-size FBO for frames without an
+     * attached guest Z16 surface or without arbitrary depth writes. */
+    static const char *vs="attribute vec2 p; void main(){gl_Position=vec4(p,0.0,1.0);}";
+    static const char *fs="precision highp float; uniform highp sampler2D depth_tex; uniform highp vec2 size;"
+        "void main(){highp float z=floor(clamp(texture2D(depth_tex,gl_FragCoord.xy/size).r,0.0,1.0)*65535.0+0.5);"
+        "highp float hi=floor(z/256.0); gl_FragColor=vec4((z-hi*256.0)/255.0,hi/255.0,0.0,1.0);}";
+    GLuint v=shader(GL_VERTEX_SHADER,vs),f=shader(GL_FRAGMENT_SHADER,fs);
+    if(!v || !f){
+        if(v)glDeleteShader(v);
+        if(f)glDeleteShader(f);
+        drop_depth_pack(t);
+        return 0;
+    }
+    t->depth_pack_program=glCreateProgram();
+    glAttachShader(t->depth_pack_program,v);glAttachShader(t->depth_pack_program,f);
+    glBindAttribLocation(t->depth_pack_program,0,"p");glLinkProgram(t->depth_pack_program);
+    glDeleteShader(v);glDeleteShader(f);
+    GLint linked=0;glGetProgramiv(t->depth_pack_program,GL_LINK_STATUS,&linked);
+    if(!linked)goto failed;
+    t->depth_pack_size=glGetUniformLocation(t->depth_pack_program,"size");
+    t->depth_pack_sampler=glGetUniformLocation(t->depth_pack_program,"depth_tex");
+    glActiveTexture(GL_TEXTURE0);
+    glGenTextures(1,&t->depth_color);glBindTexture(GL_TEXTURE_2D,t->depth_color);
+    depth_texture_params();
+    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,t->width,t->height,0,GL_RGBA,GL_UNSIGNED_BYTE,NULL);
+    glGenTextures(1,&t->depth_texture);glBindTexture(GL_TEXTURE_2D,t->depth_texture);
+    depth_texture_params();
+    glTexImage2D(GL_TEXTURE_2D,0,GL_DEPTH_COMPONENT,t->width,t->height,0,GL_DEPTH_COMPONENT,GL_UNSIGNED_SHORT,NULL);
+    glBindTexture(GL_TEXTURE_2D,0);
+    glGenFramebuffers(1,&t->depth_fbo);glBindFramebuffer(GL_FRAMEBUFFER,t->depth_fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,t->depth_color,0);
+    glFramebufferTexture2D(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_TEXTURE_2D,t->depth_texture,0);
+    if(glCheckFramebufferStatus(GL_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE)goto failed;
+    GLint bits=0,r=0,g=0,b=0,a=0,samples=0;
+    glGetIntegerv(GL_DEPTH_BITS,&bits);glGetIntegerv(GL_RED_BITS,&r);
+    glGetIntegerv(GL_GREEN_BITS,&g);glGetIntegerv(GL_BLUE_BITS,&b);glGetIntegerv(GL_ALPHA_BITS,&a);
+    glGetIntegerv(GL_SAMPLE_BUFFERS,&samples);
+    if(bits!=16 || r<8 || g<8 || b<8 || a<8 || samples!=0 || glGetError()!=GL_NO_ERROR)goto failed;
+    /* Check driver precision, texture sample semantics and byte packing
+     * once before enabling the FBO for guest color/depth. Exercise low,
+     * high, carry-boundary and endpoint values. */
+    static const uint16_t probes[]={0,1,255,256,32769,65534,65535};
+    for(size_t i=0;i<sizeof(probes)/sizeof(probes[0]);i++){
+        uint16_t got=0;
+        glBindFramebuffer(GL_FRAMEBUFFER,t->depth_fbo);
+        glEnable(GL_SCISSOR_TEST);glScissor(0,0,1,1);
+        glDepthMask(GL_TRUE);glClearDepthf((GLfloat)probes[i]/65535.0f);
+        glClear(GL_DEPTH_BUFFER_BIT);
+        if(!pack_depth_region(t,0,0,1,1,&got) || got!=probes[i])goto failed;
+    }
+    return 1;
+failed:
+    drop_depth_pack(t);
+    return 0;
+}
 struct gpu_target *recoil_d3d2_target_create(int width, int height, char *error, size_t error_size) {
     struct gpu_target *t = calloc(1,sizeof(*t));
     if (!t) { snprintf(error,error_size,"target allocation failed"); return NULL; }
@@ -158,8 +277,17 @@ struct gpu_target *recoil_d3d2_target_create(int width, int height, char *error,
     GLint depth_bits=0, sample_buffers=0;
     glGetIntegerv(GL_DEPTH_BITS,&depth_bits);
     glGetIntegerv(GL_SAMPLE_BUFFERS,&sample_buffers);
-    t->can_read_depth16 = depth_bits==16 && sample_buffers==0 &&
-        has_extension((const char *)glGetString(GL_EXTENSIONS),"GL_NV_read_depth");
+    const char *extensions=(const char *)glGetString(GL_EXTENSIONS);
+    int direct=depth_bits==16 && sample_buffers==0 && has_extension(extensions,"GL_NV_read_depth");
+    GLint range[2]={0,0},precision=0,r=0,g=0,b=0,a=0;
+    glGetShaderPrecisionFormat(GL_FRAGMENT_SHADER,GL_HIGH_FLOAT,range,&precision);
+    glGetIntegerv(GL_RED_BITS,&r);glGetIntegerv(GL_GREEN_BITS,&g);
+    glGetIntegerv(GL_BLUE_BITS,&b);glGetIntegerv(GL_ALPHA_BITS,&a);
+    int packed=sample_buffers==0 && r>=8 && g>=8 && b>=8 && a>=8 &&
+        precision>=23 && range[1]>=16 && has_extension(extensions,"GL_OES_depth_texture");
+    const char *force_pack=getenv("RECOIL_D3D2_DEPTH_PACK");
+    if(force_pack && !strcmp(force_pack,"0"))packed=0;
+    t->depth_read_mode=force_pack && !strcmp(force_pack,"1") ? (packed ? 2 : 0) : (direct ? 1 : (packed ? 2 : 0));
     t->u_size=glGetUniformLocation(program,"size");
     t->u_color_key=glGetUniformLocation(program,"color_key");
     t->u_texture_blend=glGetUniformLocation(program,"texture_blend");
@@ -268,7 +396,7 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
         snprintf(error,error_size,"invalid depth seed");
         return 0;
     }
-    if ((!depth_out && depth_out_count) || (depth_out && (!t->can_read_depth16 ||
+    if ((!depth_out && depth_out_count) || (depth_out && (!t->depth_read_mode ||
         depth_out_count!=(size_t)clip_width*(size_t)clip_height))) {
         snprintf(error,error_size,"invalid depth readback request");
         return 0;
@@ -285,6 +413,15 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
         restore_binding(previous);
         return 0;
     }
+    int depth_failed=0;
+    int packed_depth=depth_out && t->depth_read_mode==2;
+    if(packed_depth && !prepare_depth_pack(t)){
+        fprintf(stderr,"D3D2_DEPTH_PACK unavailable: exact Z16 FBO/packing probe failed\n");
+        t->depth_read_mode=0;
+        packed_depth=0;depth_failed=1;
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER,packed_depth?t->depth_fbo:0);
+    glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,0);
     GLuint program=t->program;
     glUseProgram(program); glUniform2f(t->u_size,(float)width,(float)height);
     glViewport(0,0,width,height); glDepthMask(GL_TRUE); glDisable(GL_CULL_FACE); glDisable(GL_BLEND);
@@ -511,8 +648,13 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
     uint64_t readback_start = timings ? monotonic_ns() : 0;
     glReadPixels(0,0,width,height,GL_RGBA,GL_UNSIGNED_BYTE,rgba);
     GLenum gl_error=glGetError();
-    int depth_failed=0;
-    if (depth_out && gl_error==GL_NO_ERROR) {
+    if (packed_depth && gl_error==GL_NO_ERROR) {
+        if(!pack_depth_region(t,clip_x,height-clip_y-clip_height,clip_width,clip_height,depth_out)){
+            fprintf(stderr,"D3D2_DEPTH_PACK disabled: depth export failed\n");
+            drop_depth_pack(t);
+            t->depth_read_mode=0;depth_failed=1;
+        }
+    } else if (depth_out && !depth_failed && gl_error==GL_NO_ERROR) {
         /* NV_read_depth permits ushort depth reads. Odd-width clips are
          * tightly packed; restore default alignment for later color reads. */
         glPixelStorei(GL_PACK_ALIGNMENT,1);
@@ -520,10 +662,11 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
                      GL_DEPTH_COMPONENT,GL_UNSIGNED_SHORT,depth_out);
         glPixelStorei(GL_PACK_ALIGNMENT,4);
         if (glGetError()!=GL_NO_ERROR) {
-            t->can_read_depth16=0;
+            t->depth_read_mode=0;
             depth_failed=1;
         }
     }
+    glBindFramebuffer(GL_FRAMEBUFFER,0);
     if (timings) {
         timings[1] = readback_start - draw_start - timings[0];
         timings[2] = monotonic_ns() - readback_start;

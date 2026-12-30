@@ -4113,6 +4113,33 @@ mod gpu_test {
     fn render_states(target: &mut Target, draws: &[(&TriangleDraw, Option<&Texture<'_>>, RenderState)]) -> Result<(Vec<u8>, String), String> {
         render_states_clipped(target,draws,None,None)
     }
+    #[test]
+    fn depth16_readback_preserves_seed_samples_and_color_after_target_switch(){
+        let mut target=Target::new(5,3).unwrap();
+        if !target.can_read_depth16(){
+            eprintln!("exact Z16 readback unavailable");
+            return;
+        }
+        target.clip=super::TransferRect{x:1,y:1,width:3,height:2};
+        target.clear_color=0xff123456;
+        target.depth_seed=vec![0xffff,0xffff,0xffff,0xffff,0xffff,
+            0xffff,1,255,256,0xffff,
+            0xffff,32769,65534,0,0xffff];
+        target.depth_readback.resize(6,0);
+        let (rgba,_)=render_states_clipped(&mut target,&[],None,None).unwrap();
+        if !target.can_read_depth16(){
+            eprintln!("driver failed optional exact Z16 target probe");
+            return;
+        }
+        assert_eq!(target.depth_readback,[32769,65534,0,1,255,256]);
+        assert!(rgba.chunks_exact(4).all(|p|p==[0x12,0x34,0x56,0xff]));
+        // Switch back to an ordinary no-export scene. No depth packing
+        // program, scissor, color mask or attached texture may leak.
+        target.depth_seed.clear();target.depth_readback.clear();
+        target.clear_color=0xffabcdef;
+        let (rgba,_)=render_states_clipped(&mut target,&[],None,None).unwrap();
+        assert!(rgba.chunks_exact(4).all(|p|p==[0xab,0xcd,0xef,0xff]));
+    }
     fn render_states_clipped(target:&mut Target,draws:&[(&TriangleDraw,Option<&Texture<'_>>,RenderState)],clips:Option<&[Option<super::TransferRect>]>,clears:Option<&[Option<(u32,u32)>]>)->Result<(Vec<u8>,String),String>{
         if clips.is_some_and(|c|c.len()!=draws.len()) || clears.is_some_and(|c|c.len()!=draws.len()){return Err("draw clip count mismatch".into());}
         let (width, height) = (target.width, target.height);

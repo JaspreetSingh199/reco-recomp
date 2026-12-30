@@ -4596,3 +4596,31 @@ P0 implementation status (validation deferred):
 | Depth and occlusion | Partial | Portable arbitrary rasterized Z |
 
 8 Done, 8 Partial, 0 Pending (50% implementation-complete). Fish: `cargo test --manifest-path runtime/Cargo.toml briefing_wordwrap_and_font_scale_together_at_verified_binder`; `cargo test --manifest-path runtime/Cargo.toml format_message_allocated_buffer_honors_retail_minimum_and_terminator`; verify briefing at completion/skip with owner-installed localized message resources. Compilation, regression execution and gameplay remain deferred. No CI, Codex, main, P1/P2 or bundled retail assets.
+
+### P0 batch 59 — exact Z16 export through optional GLES2 depth textures
+- [x] Extend batch 55's exact depth readback with a driver-independent (non-NV-specific) path using the standard GL_OES_depth_texture extension. Prefer existing direct NV_read_depth; otherwise lazily create a color RGBA8 + depth texture FBO for scenes that already request arbitrary guest Z16 export. Check FBO completeness, actual depth and color channel bits, nonmultisampled buffers, fragment highp precision, and seven exact clear/sample/byte-pack probes before using the alternate target. See Khronos OES_depth_texture specification (https://registry.khronos.org/OpenGL/extensions/OES/OES_depth_texture.txt).
+- [x] Read scene color before packing depth into two 8-bit channels on the existing pbuffer; source texture is detached from the active framebuffer. Pack only the scene clip with nearest sampling, dithering/blending/depth disabled, restore normal bindings/state for next scene, keep reusable CPU scratch, decode exact bottom-up Z16 into batch 55's existing guest writeback. No extra FBO/readback for scenes without matching attached guest depth and depth-writing geometry. Optional setup/readback failures disable the path and retain known-clear fallback, never publish uninitialized samples.
+- [x] Added GPU regression source for exact nonuniform seed values including 0/1/255/256/32769/65534, odd-width subrectangle orientation, independent color readback and switching back to ordinary rendering. Run with `RECOIL_D3D2_DEPTH_PACK=1` to select the texture path (capability skip if unsupported); `=0` disables packed fallback for comparison. Existing cross-scene occlusion test exercises the same exporter.
+- Remaining: unsupported GLES2 implementations without exact readable/sampleable depth16 still only export known clear regions; no portable guarantee on every driver. Benchmark on owner hardware, check FPS and rear-view lifecycle. Existing interpretation/software path untouched. This is an integrated extension-based portable subset, not universal support.
+
+P0 status (validation deferred):
+| Task | Status | Remaining |
+| --- | --- | --- |
+| HUD semantic anchoring | Partial | Additional semantic objects |
+| Widescreen backgrounds | Done | Retail validation |
+| Weapon panel | Done | Retail validation |
+| Health/shield | Done | Retail validation |
+| Ammunition | Done | Retail validation |
+| Timer | Done | Retail validation |
+| Reticle | Done | Retail validation |
+| Rear-view camera | Partial | Retail lifecycle |
+| CPU HUD | Partial | Additional CPU-painted objects |
+| Bitmap text | Done | Retail validation |
+| Custom menus | Partial | DPI/image states/horizontal layout |
+| Mission briefing | Partial | Full background/control geometry |
+| Hitboxes | Partial | Matching custom-control geometry |
+| Signal Lost | Partial | Visual effect/lifecycle not established |
+| Transparency | Done | Retail/provider validation |
+| Depth and occlusion | Partial | Exact export on NV/OES-capable targets; unsupported-driver fallback and practical fidelity/performance |
+
+8 Done, 8 Partial, 0 Pending (50%). Fish validation (deferred): `env RECOIL_D3D2_DEPTH_PACK=1 cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu --features interactive,d3d2-gpu-test depth16_readback_ -- --nocapture --test-threads=1`; repeat without flag and benchmark with `RECOIL_D3D2_DEPTH_PACK=0`. No compilation, regression execution, gameplay or CI run. No retail assets distributed; require legitimate owner-provided installation.
