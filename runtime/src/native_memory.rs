@@ -8595,6 +8595,7 @@ enum NativeBoundaryResult {
     #[cfg(feature="interactive")]
     FramePace(u32,std::time::Instant),
     Calls(Vec<crate::dispatch::GuestCall>,Option<u32>),
+    Vfw(crate::vfw::VfwDriverCall),
     Window(crate::dispatch::WindowCreation),
     Exit(u32),
     Exception{record:[u32;20],context:Vec<u8>,chain:Vec<(u32,u32)>},
@@ -9533,6 +9534,7 @@ impl NativeDispatch {
     pub(crate) fn invoke(&mut self,id:u32,stack:u32,ecx:u32)->Result<u32,String>{
         match self.invoke_boundary(id,stack,ecx)?{
             NativeBoundaryResult::Value(value)=>Ok(value),
+            NativeBoundaryResult::Vfw(_)=>Ok(crate::vfw::ICERR_UNSUPPORTED),
             _=>Err("native guest callback requires active bridge".into()),
         }
     }
@@ -9982,6 +9984,7 @@ impl NativeDispatch {
                 Ok(NativeBoundaryResult::Value(0))
             },
             Ok(ProviderReturn::GuestCallSequence{calls,final_eax}) if callback_provider=>Ok(NativeBoundaryResult::Calls(calls,final_eax)),
+            Ok(ProviderReturn::VfwDriverCall(call))=>Ok(NativeBoundaryResult::Vfw(call)),
             Ok(ProviderReturn::WindowCreation(window))=>Ok(NativeBoundaryResult::Window(window)),
             Ok(_)=>Err("native callback or thread action unsupported".into()),
             Err(crate::dispatch::DispatchError::GuestProcessExit{exit_code})=>Ok(NativeBoundaryResult::Exit(exit_code)),
@@ -10182,6 +10185,10 @@ mod bridge {
                 let f:extern "stdcall" fn(u32,u32,u32,u32)->u32=unsafe{std::mem::transmute(call.target)};
                 f(*a,*b,*c,*d)
             }
+            (GuestCallAbi::Stdcall,[a,b,c,d,e])=>{
+                let target:extern "stdcall" fn(u32,u32,u32,u32,u32)->u32=unsafe{std::mem::transmute(call.target)};
+                target(*a,*b,*c,*d,*e)
+            }
             (GuestCallAbi::Stdcall,[a,b,c,d,e,f])=>{
                 let target:extern "stdcall" fn(u32,u32,u32,u32,u32,u32)->u32=unsafe{std::mem::transmute(call.target)};
                 target(*a,*b,*c,*d,*e,*f)
@@ -10190,6 +10197,51 @@ mod bridge {
         };
         Ok(result)
     }
+    // No dispatcher borrow survives the guest call. Nested providers may
+    // reenter, but cannot close or transition this reserved HIC.
+    unsafe fn finish_vfw(p:*mut NativeDispatch,call:crate::vfw::VfwDriverCall)->Result<u32,String>{
+        if !unsafe{(&*p).memory.is_executable(call.driver_proc)}{
+            return Ok(crate::vfw::ICERR_UNSUPPORTED);
+        }
+        if unsafe{(&mut *p).crt.msvfw.start_driver_call(&call)}.is_err(){
+            return Ok(crate::vfw::ICERR_NOTREADY);
+        }
+        let guest=crate::dispatch::GuestCall{target:call.driver_proc,arguments:call.arguments().to_vec()};
+        let result=unsafe{call_guest(p,&guest)};
+        let value=result.as_ref().copied().unwrap_or(crate::vfw::ICERR_UNSUPPORTED);
+        unsafe{(&mut *p).crt.msvfw.finish_driver_call(&call,value)}
+            .map_err(|e|format!("VFW completion: {e:?}"))?;
+        result
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn vfw_five_arg_bridge_reserves_initialized_handle_and_preserves_signed_result(){
+        use crate::vfw::*;
+        let mut d=NativeDispatch::new(crate::dispatch::GuestCallRegistry::new());
+        // Return lParam1 - lParam2; RET 20 validates callee cleanup.
+        let target=d.memory.map_thunks(&[0x8b,0x44,0x24,0x10,0x2b,0x44,0x24,0x14,0xc2,20,0]).unwrap();
+        d.crt.msvfw.register_codec(FOURCC_VIDC,FOURCC_IV50,target,0x10000000,|a|a==target).unwrap();
+        let hic=d.crt.msvfw.locate(FOURCC_VIDC,FOURCC_IV50,ICMODE_DECOMPRESS,0x100,0x200).unwrap();
+        let p=&mut d as *mut NativeDispatch;
+        let begin=d.crt.msvfw.begin_decompress_call(hic,0x100,0x200).unwrap();
+        assert_eq!(unsafe{finish_vfw(p,begin)}.unwrap(),ICERR_NOTREADY);
+        assert_eq!(d.crt.msvfw.hic(hic).unwrap().state,VfwHandleState::Located);
+        d.crt.msvfw.test_set_open_driver_id(hic,17);
+        let begin=d.crt.msvfw.begin_decompress_call(hic,0x100,0x200).unwrap();
+        for _ in 0..16 {
+            assert_eq!(unsafe{finish_vfw(p,begin)}.unwrap(),(-256i32) as u32);
+            assert_eq!(d.crt.msvfw.hic(hic).unwrap().state,VfwHandleState::Located);
+        }
+        d.crt.msvfw.start_driver_call(&begin).unwrap();
+        assert!(!d.crt.msvfw.release_hic(hic));
+        assert!(d.crt.msvfw.start_driver_call(&begin).is_err());
+        d.crt.msvfw.finish_driver_call(&begin,ICERR_OK).unwrap();
+        let end=d.crt.msvfw.end_decompress_call(hic).unwrap();
+        assert_eq!(unsafe{finish_vfw(p,end)}.unwrap(),ICERR_OK);
+        assert_eq!(d.crt.msvfw.hic(hic).unwrap().state,VfwHandleState::Located);
+    }
+
     #[cfg(feature="interactive")]
     const FRONTEND_MANAGER:u32=0x004f3ca8;
     #[cfg(feature="interactive")]
@@ -10789,6 +10841,7 @@ mod bridge {
                     for call in &calls{value=unsafe{call_guest(p,call)}?;}
                     Ok(final_eax.unwrap_or(value))
                 }
+                NativeBoundaryResult::Vfw(call)=>unsafe{finish_vfw(p,call)},
                 NativeBoundaryResult::Window(window)=>unsafe{finish_window(p,window)},
                 NativeBoundaryResult::Exception{record,context,chain}=>unsafe{search_exception(p,record,context,chain)},
                 NativeBoundaryResult::Sleep(ms)=>{

@@ -13640,7 +13640,9 @@ impl GuestCallRegistry {
             }
             InternalProvider::MsvfwICClose => {
                 let handle = frame.arguments[0];
-                crt.msvfw.release_hic(handle);
+                if crt.msvfw.hic(handle).is_some() && !crt.msvfw.release_hic(handle) {
+                    return Ok(ProviderReturn::U32(crate::vfw::ICERR_NOTREADY));
+                }
                 Ok(ProviderReturn::U32(0))
             }
             InternalProvider::MsvfwICSendMessage => {
@@ -13649,6 +13651,7 @@ impl GuestCallRegistry {
                 let first = frame.arguments[2];
                 let second = frame.arguments[3];
                 match message {
+                    crate::vfw::ICM_DECOMPRESS_BEGIN if !validate_vfw_bitmap_header(io, first)? || !validate_vfw_bitmap_header(io, second)? => Ok(ProviderReturn::U32(crate::vfw::ICERR_BADPARAM)),
                     crate::vfw::ICM_DECOMPRESS_BEGIN => match crt
                         .msvfw
                         .begin_decompress_call(handle, first, second)
@@ -15552,7 +15555,7 @@ fn validate_vfw_bitmap_header(
     if pointer == 0 {
         return Ok(false);
     }
-    let header = io.read_bytes(pointer, 40).map_err(DispatchError::GuestIo)?;
+    let Ok(header) = io.read_bytes(pointer, 40) else { return Ok(false); };
     let size = u32::from_le_bytes(header[0..4].try_into().unwrap());
     let width = i32::from_le_bytes(header[4..8].try_into().unwrap());
     let height = i32::from_le_bytes(header[8..12].try_into().unwrap());

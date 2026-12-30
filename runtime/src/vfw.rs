@@ -68,6 +68,7 @@ pub struct VfwHandle {
     pub input_format: u32,
     pub output_format: u32,
     pub state: VfwHandleState,
+    in_flight: Option<VfwDriverCall>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -198,6 +199,7 @@ impl VfwState {
                 input_format,
                 output_format,
                 state: VfwHandleState::Located,
+                in_flight: None,
             },
         );
         Some(handle)
@@ -212,6 +214,7 @@ impl VfwState {
     }
 
     pub fn release_hic(&mut self, handle: u32) -> bool {
+        if self.handles.get(&handle).is_some_and(|entry| entry.in_flight.is_some()) { return false; }
         self.handles.remove(&handle).is_some()
     }
 
@@ -224,7 +227,7 @@ impl VfwState {
         output_format: u32,
     ) -> Result<VfwDriverCall, VfwError> {
         let entry = self.handles.get(&handle).ok_or(VfwError::InvalidHandle)?;
-        if entry.state != VfwHandleState::Located {
+        if entry.state != VfwHandleState::Located || entry.in_flight.is_some() {
             return Err(VfwError::InvalidState);
         }
         if input_format != entry.input_format || output_format != entry.output_format {
@@ -259,7 +262,7 @@ impl VfwState {
     /// call without changing lifecycle state.
     pub fn end_decompress_call(&self, handle: u32) -> Result<VfwDriverCall, VfwError> {
         let entry = self.handles.get(&handle).ok_or(VfwError::InvalidHandle)?;
-        if entry.state != VfwHandleState::DecompressInitialized {
+        if entry.state != VfwHandleState::DecompressInitialized || entry.in_flight.is_some() {
             return Err(VfwError::InvalidState);
         }
         let call = VfwDriverCall {
@@ -314,6 +317,34 @@ impl VfwState {
             }
         }
         Ok(())
+    }
+
+    /// Reserve a live, initialized instance before leaving the provider boundary.
+    /// Registration or synthetic HIC allocation alone never authorizes execution.
+    pub fn start_driver_call(&mut self, call: &VfwDriverCall) -> Result<(), VfwError> {
+        self.validate_driver_call(call)?;
+        let entry = self.handles.get_mut(&call.handle).ok_or(VfwError::InvalidHandle)?;
+        if entry.driver_id == 0 || entry.in_flight.is_some() {
+            return Err(VfwError::InvalidState);
+        }
+        entry.in_flight = Some(*call);
+        Ok(())
+    }
+
+    /// Always clear the reservation, including a failed call, without publishing
+    /// the requested transition unless the actual signed driver result is zero.
+    pub fn finish_driver_call(&mut self, call: &VfwDriverCall, result: u32) -> Result<(), VfwError> {
+        let entry = self.handles.get_mut(&call.handle).ok_or(VfwError::InvalidHandle)?;
+        if entry.in_flight != Some(*call) {
+            return Err(VfwError::InvalidState);
+        }
+        entry.in_flight = None;
+        self.complete_driver_call(call, result)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_set_open_driver_id(&mut self, handle: u32, id: u32) {
+        self.handles.get_mut(&handle).unwrap().driver_id = id;
     }
 
     /// Commit the lifecycle transition associated with a validated driver call
