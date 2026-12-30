@@ -3900,3 +3900,31 @@ P0 implementation status (validation deferred):
 | Depth and occlusion | Partial | Portable arbitrary rasterized Z |
 
 8 Done, 7 Partial, 1 Pending (50%). Fish validation: `cargo test --manifest-path runtime/Cargo.toml depth_clear_writeback_`; run prior Z16 and briefing regression commands. No compilation, regression execution, gameplay, CI, P1/P2 or retail asset changes.
+
+### P0 batch 58 — map Signal Lost to the briefing text and correct message buffer allocation
+- [x] Comparative evidence: supplied reference's message-name table maps MSG_SIGNAL_LOST to integer 0x110. In the owner retail executable, the briefing loop at 0x00404280 calls the normal message lookup at 0x004a5bf0 with that ID (0x00404366), sets the embedded text at +0xb394 and makes it visible. This is the TRANSMISSION_HALTED control constructed by 0x004ba740 and bound at 0x00403b1c (return 0x00403b21); it is not an assumed special D3D shader. The original lookup passes 256 as nSize with FORMAT_MESSAGE_FROM_HMODULE|FORMAT_MESSAGE_ALLOCATE_BUFFER.
+- [x] Extend the verified paired wrap/font DPI path to that specific plain-text control. Correct the existing module FormatMessageA allocate-buffer route to honor nSize as the minimum allocated character count as well as the actual message plus terminator, validate the output address, and release the allocation if its publication fails. Use only the installed game's resources; no hardcoded replacement message or bundled resources.
+- [x] Regression source extends the actual font provider test to the Signal Lost binder and checks synthetic allocated message terminator, allocation size and invalid output nonallocation.
+- Signal Lost advances Pending -> Partial: identified retail text/lifecycle and integrated relevant provider/UI fixes. Actual reason for the reported visual defect still needs a live transmission-completion comparison, including message-resource loading, text visibility, background/image state and color/depth composition. Do not equate the identified text control with a proven fix for the entire effect.
+
+P0 implementation status (validation deferred):
+| Task | Status | Remaining |
+| --- | --- | --- |
+| HUD semantic anchoring | Partial | Additional semantic objects |
+| Widescreen backgrounds | Done | Retail validation |
+| Weapon panel | Done | Retail validation |
+| Health/shield | Done | Retail validation |
+| Ammunition | Done | Retail validation |
+| Timer | Done | Retail validation |
+| Reticle | Done | Retail validation |
+| Rear-view camera | Partial | Retail lifecycle and portable shared Z |
+| CPU HUD | Partial | Additional CPU-painted objects |
+| Bitmap text | Done | Retail validation |
+| Custom menus | Partial | DPI/image states/horizontal layout |
+| Mission briefing | Partial | Wrapped text integrated; full background/control geometry |
+| Hitboxes | Partial | Matching custom-control geometry |
+| Signal Lost | Partial | Text lookup/binder mapped and DPI/buffer fix integrated; visual effect not established |
+| Transparency | Done | Retail/provider validation |
+| Depth and occlusion | Partial | Portable arbitrary rasterized Z |
+
+8 Done, 8 Partial, 0 Pending (50% implementation-complete). Fish: `cargo test --manifest-path runtime/Cargo.toml briefing_wordwrap_and_font_scale_together_at_verified_binder`; `cargo test --manifest-path runtime/Cargo.toml format_message_allocated_buffer_honors_retail_minimum_and_terminator`; verify briefing at completion/skip with owner-installed localized message resources. Compilation, regression execution and gameplay remain deferred. No CI, Codex, main, P1/P2 or bundled retail assets.

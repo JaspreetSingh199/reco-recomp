@@ -1468,6 +1468,28 @@ fn format_message_inserts(
     Ok(out)
 }
 
+// FORMAT_MESSAGE_ALLOCATE_BUFFER's nSize is the minimum allocation in
+// characters, not the number of bytes in the formatted message. Retail's
+// message lookup (including briefing message 0x110) requests 256 even for
+// short messages, then copies and LocalFree's the returned guest buffer.
+fn publish_format_message_buffer(io:&mut dyn GuestIo,buffer_out:u32,min_size:usize,bytes:&[u8])
+    ->Result<(),DispatchError>{
+    let length=bytes.len().checked_add(1).ok_or_else(||DispatchError::GuestIo("message size overflow".into()))?;
+    let capacity=u32::try_from(length.max(min_size)).map_err(|_|DispatchError::GuestIo("message allocation size overflow".into()))?;
+    if buffer_out==0{return Err(DispatchError::GuestIo("null FormatMessage output pointer".into()));}
+    // Preflight the output address; release a new allocation if either
+    // guest write fails. Never expose a pointer to an unterminated string.
+    io.read_u32(buffer_out).map_err(DispatchError::GuestIo)?;
+    let allocated=io.allocate(capacity).map_err(DispatchError::GuestIo)?;
+    let mut terminated=bytes.to_vec();
+    terminated.push(0);
+    if let Err(e)=io.write_bytes(allocated,&terminated).and_then(|_|io.write_u32(buffer_out,allocated)){
+        let _=io.free(allocated);
+        return Err(DispatchError::GuestIo(e));
+    }
+    Ok(())
+}
+
 fn format_message_number(value: u32, spec: &[u8]) -> Result<Vec<u8>, DispatchError> {
     let Some((&kind, prefix)) = spec.split_last() else { return Ok(Vec::new()); };
     let left = prefix.contains(&b'-');
@@ -5172,9 +5194,10 @@ fn retail_briefing_wrap_scale(io:&mut dyn GuestIo,crt:&CrtState,frame:&GuestCall
     // 4ba0e0 reserves 32 bytes and saves four registers. Its seven font
     // arguments plus saved ESI and fourteen GDI arguments put the binder
     // return at +140, the object argument at +148 and the local wrap RECT
-    // at +108. Match only MISSION_NAME, OBJECTIVE_SUMMARY, OBJECTIVE_DESC.
+    // at +108. Match only MISSION_NAME, OBJECTIVE_SUMMARY, OBJECTIVE_DESC
+    // and TRANSMISSION_HALTED (the verified Signal Lost text object).
     if read(io,stack,60)!=Some(0x004b_a20e) ||
-        !matches!(read(io,stack,140),Some(0x0040_3abd|0x0040_3ad1|0x0040_3ae5)) {
+        !matches!(read(io,stack,140),Some(0x0040_3abd|0x0040_3ad1|0x0040_3ae5|0x0040_3b21)) {
         return requested;
     }
     let Some(object)=read(io,stack,148).filter(|&p|p!=0) else{return 100;};
@@ -11927,15 +11950,11 @@ impl GuestCallRegistry {
                                 })?;
                                 let bytes = bytes.as_slice();
                                 if flags & 0x100 != 0 {
-                                    let allocated = io
-                                        .allocate((bytes.len() + 1) as u32)
-                                        .map_err(DispatchError::GuestIo)?;
-                                    io.write_bytes(allocated, bytes)
-                                        .map_err(DispatchError::GuestIo)?;
-                                    io.write_bytes(allocated + bytes.len() as u32, &[0])
-                                        .map_err(DispatchError::GuestIo)?;
-                                    io.write_u32(buffer_out, allocated)
-                                        .map_err(DispatchError::GuestIo)?;
+                                    if buffer_out==0{
+                                        crt.last_error=87;
+                                        return Ok(ProviderReturn::U32(0));
+                                    }
+                                    publish_format_message_buffer(io,buffer_out,buffer_size,bytes)?;
                                 } else {
                                     if buffer_out == 0 || buffer_size == 0 {
                                         return Ok(ProviderReturn::U32(0));
@@ -22587,11 +22606,33 @@ mod injected_command_tests {
         crt.retail_ui_scale=100;
         assert_eq!(create(&mut crt,&mut io),(-12,6));
         assert_eq!(io.read_u32(object+0x284).unwrap(),401);
-        // Unknown binders remain governed by the existing font policy.
+        // Signal Lost uses the separate TRANSMISSION_HALTED text object
+        // but reaches the same verified binder and wrap/font sequence.
         crt.retail_ui_scale=150;
+        io.write_u32(0x100+140,0x0040_3b21).unwrap();
+        assert_eq!(create(&mut crt,&mut io),(-18,9));
+        assert_eq!(io.read_u32(object+0x284).unwrap(),602);
+        reset(&mut io,401,201);
+        // Unknown binders remain governed by the existing font policy.
         io.write_u32(0x100+140,0x0040_3b0d).unwrap();
         assert_eq!(create(&mut crt,&mut io),(-18,9));
         assert_eq!(io.read_u32(object+0x284).unwrap(),401);
+    }
+
+    #[test]
+    fn format_message_allocated_buffer_honors_retail_minimum_and_terminator(){
+        let mut io=DdrawTestIo::new(0x1000);
+        let message=b"Synthetic briefing status";
+        publish_format_message_buffer(&mut io,0x100,256,message).unwrap();
+        let p=io.read_u32(0x100).unwrap();
+        assert!(io.allocation_size(p).unwrap()>=256);
+        let actual=io.read_bytes(p,message.len()+1).unwrap();
+        assert_eq!(&actual[..message.len()],message);
+        assert_eq!(actual[message.len()],0);
+        io.free(p).unwrap();
+        let before=io.allocations.len();
+        assert!(publish_format_message_buffer(&mut io,0,256,message).is_err());
+        assert_eq!(io.allocations.len(),before);
     }
 
     #[test]
