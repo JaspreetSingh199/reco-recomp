@@ -4889,6 +4889,41 @@ recoil_timer_layout_end:
             }
             Ok(())
         }
+        // Both difficulty filename selectors checked a different archive
+        // collection than their immediate loader. Use the loader's own
+        // mounted-archive search and translate its -1 miss sentinel to BOOL.
+        fn difficulty_archive_lookup_code()->[u8;17]{
+            [0xb8,0xc0,0xd1,0x48,0,0xff,0xd0,0x83,0xf8,0xff,0x0f,0x95,0xc0,0x0f,0xb6,0xc0,0xc3]
+        }
+        pub(crate) fn install_difficulty_archive_lookup(&mut self)->Result<(),String>{
+            let sites:[(u32,[u8;5]);2]=[
+                (0x0041de1a,[0xe8,0x21,0xef,0x06,0]),
+                (0x0041fe7a,[0xe8,0xc1,0xce,0x06,0]),
+            ];
+            for (site,expected) in sites.iter().map(|(site,bytes)|(*site,bytes.as_slice())).chain([
+                (0x0041df59,&[0xe8,0x62,0xee,0x06,0][..]),
+                (0x0042054c,&[0xe8,0x6f,0xc8,0x06,0][..]),
+                (0x0048ce0d,&[0xe8,0xae,0x03,0,0][..]),
+                (0x0048d1c0,&[0x56,0x57,0x8b,0xf9,0x8b,0x0d,0x84,0xb1,0x56,0][..]),
+            ]){
+                let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("difficulty archive image missing")?;
+                let off=(site-base) as usize;
+                if off.checked_add(expected.len()).is_none_or(|end|end>*len)||off%4096+expected.len()>4096||
+                    pages[off/4096]!=5||unsafe{std::slice::from_raw_parts(site as *const u8,expected.len())}!=expected{
+                    return Err("difficulty archive lookup signature mismatch".into());
+                }
+            }
+            let thunk=self.map_thunks(&Self::difficulty_archive_lookup_code())?;
+            for (site,_) in sites{
+                let mut patch=[0xe8,0,0,0,0];
+                patch[1..].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
+                let page=(site&!4095) as *mut c_void;
+                if unsafe{mprotect(page,4096,3)}!=0{return Err("difficulty archive code protection failed".into());}
+                unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,patch.len());}
+                if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
+            }
+            Ok(())
+        }
         // Startup-only code fixup, before any guest thread executes.
         pub(crate) fn install_sprite_offset_fix(&mut self)->Result<(),String>{
             let site=0x004b9911u32;
@@ -6508,6 +6543,30 @@ recoil_timer_layout_end:
     }
     impl Drop for LiveMemory {
         fn drop(&mut self){for (&a,&(len,_)) in &self.regions{unsafe{munmap(a as *mut c_void,len);}} for (&a,(len,_)) in &self.images{unsafe{munmap(a as *mut c_void,*len);}}}
+    }
+
+    #[test]
+    fn difficulty_archive_lookup_uses_loader_search_and_miss_sentinel(){
+        let mut memory=LiveMemory::default();
+        for value in [0u32,7,u32::MAX]{
+            // Map only synthetic loader code at the known address. Execute
+            // the emitted thunk, not the retail executable.
+            let base=0x0048d000u32;
+            let mut page=vec![0u8;4096];
+            page[0x1c0]=0xb8;page[0x1c1..0x1c5].copy_from_slice(&value.to_le_bytes());page[0x1c5]=0xc3;
+            // Each mock image has its own lifetime and no shared file cursor.
+            let mut mock=LiveMemory::default();
+            mock.map_image(base,&page,&[5]).unwrap();
+            let thunk=mock.map_thunks(&LiveMemory::difficulty_archive_lookup_code()).unwrap();
+            let callback:extern "C" fn()->u32=unsafe{std::mem::transmute(thunk as usize)};
+            assert_eq!(callback(),u32::from(value!=u32::MAX));
+        }
+        let base=0x0041d000u32;
+        let mut page=vec![0u8;4096];
+        page[0xe1a..0xe1f].copy_from_slice(&[0xe8,0x21,0xef,0x06,0]);
+        memory.map_image(base,&page,&[5]).unwrap();
+        assert!(memory.install_difficulty_archive_lookup().is_err());
+        assert_eq!(memory.read_bytes(0x0041de1a,5).unwrap(),[0xe8,0x21,0xef,0x06,0]);
     }
 
     #[test]

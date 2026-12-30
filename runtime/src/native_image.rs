@@ -483,6 +483,11 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
             }
         }
     }
+    #[cfg(feature="interactive")]
+    if sprite_verified{
+        d.memory.install_difficulty_archive_lookup()?;
+        eprintln!("NATIVE_DIFFICULTY_ARCHIVE_LOOKUP enabled");
+    }
     let explicit_codec=explicit_msvfw_codec_from_env()?;
     if let Some((ref module,stream_type,handler))=explicit_codec{
         if !sources.contains_key(module){
