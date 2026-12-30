@@ -4611,3 +4611,36 @@ The supplied Indeo import inventory includes IsBadReadPtr, IsBadWritePtr and IsB
 
 ### P2 batch 163 — restore muted retail asset/save warnings
 Original 0x404e80 is an immediate RET, with 430 direct callers, including GameZ/save write failures (e.g. 0x454493). Verified original interactive image only: signature-check the stub and redirect to a wrapper preserving general registers, flags and cdecl stack, pass original argument frame to a checked guest formatter. Output category, source, line and message to runtime log, fall back to literal format for unsupported varargs and never abort on malformed warning. No modal pause or alteration of game return behavior. Regression checks formatting, fallback and overflow. Validate `cargo test --manifest-path runtime/Cargo.toml retail_warning_formats_checked_guest_varargs_and_falls_back`. P2 10/12 Done (83.3%); remaining retail-specific behavior and exceptional codec unwind Partial.
+
+
+### P2 batch 164 — complete static codec admission regression and current phase table
+Source inventory: 180 distinct named imports across the supplied PE32 Indeo/Cinepak DLLs; add a regression using the actual native registry initialization and admission predicate for every import identity. The pointer probes were the concrete missing approval found in the static review. Retain interactive feature gating for movie clock installation. No binary/code/resources bundled.
+
+Current implementation status (supersedes older tables; verification is separate):
+| P2 package | Implementation | Remaining |
+|---|---|---|
+| DirectSound PCM core | Done | Local validation |
+| AVI container/index | Done | Local validation |
+| AVI metadata/raw reads | Done | Local validation |
+| Explicit VFW registration | Done | Local validation |
+| Native DriverProc bridge | Done | Local validation |
+| VFW open/query/close | Done | Local validation |
+| VFW begin/end/frame | Done | Local validation |
+| MCI/CD audio | Done | Local validation with owned tracks |
+| Codec dependency resolution | Partial | Handler-initiated global unwind/nonlocal context transfer through live native SEH bridge; custom GDI dialog drawing outside supported templates |
+| Movie presentation/PCM | Done | Local validation with owned codecs |
+| Movie synchronization/skip | Done | Local validation |
+| Remaining retail fixes | Partial | RGB565 uniform paletted alpha path lacks verified routine mapping; remaining exact pre-mute source gain and unverified changelog-specific routines |
+P0 100%; P1 0% (unchanged/out of scope); P2 10/12 = 83.3% implemented, 2 Partial. Do not count deferred tests as incomplete implementation. No compilation or gameplay executed.
+Fish validation:
+```fish
+cd ~/Desktop/HW/reco-recomp
+git pull --ff-only origin work/native-x86
+cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu native_supplied_codec_static_imports_are_admitted -- --test-threads=1
+cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu native_codec_pointer_probes_check_guest_permissions_without_mutation -- --test-threads=1
+cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu movie_ -- --test-threads=1
+cargo test --manifest-path runtime/Cargo.toml retail_file_io_errors_return_guest_failure_without_dispatch_abort
+cargo test --manifest-path runtime/Cargo.toml retail_warning_formats_checked_guest_varargs_and_falls_back
+env RECOIL_CD_AUDIO_DIR=/path/to/owned/tracks fish runtime/tools/play_recoil.fish --frontend --hardware --codec /path/to/Ir50_32.dll IV50 --codec /path/to/iccvid.dll cvid
+```
+

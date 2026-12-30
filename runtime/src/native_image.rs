@@ -749,6 +749,46 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
 
 #[cfg(all(test,target_os="linux",target_arch="x86",feature="discovery-dispatch"))]
 #[test]
+fn native_supplied_codec_static_imports_are_admitted(){
+    use crate::dispatch::*;
+    use crate::compat::ImportSymbol;
+    let mut registry=GuestCallRegistry::new();
+    register_bootstrap_kernel32(&mut registry).unwrap();
+    register_bootstrap_user32(&mut registry).unwrap();
+    register_bootstrap_gdi32(&mut registry).unwrap();
+    register_bootstrap_winmm(&mut registry).unwrap();
+    register_bootstrap_dsound(&mut registry).unwrap();
+    register_bootstrap_ole32(&mut registry).unwrap();
+    register_bootstrap_ddraw(&mut registry).unwrap();
+    register_bootstrap_advapi32(&mut registry).unwrap();
+    register_bootstrap_avifil32(&mut registry).unwrap();
+    register_bootstrap_msvfw32(&mut registry).unwrap();
+    register_bootstrap_msvcp50(&mut registry).unwrap();
+    register_bootstrap_codec_crt(&mut registry).unwrap();
+    crate::native_memory::register_native_game_providers(&mut registry).unwrap();
+    let dispatch=crate::native_memory::NativeDispatch::new(registry);
+    // PE import names only, not codec code or resources. Union of supplied
+    // 32-bit Indeo and Cinepak direct named imports.
+    let inventory:&[(&str,&[&str])]=&[
+        ("winmm.dll",&["DefDriverProc","timeGetTime"]),
+        ("kernel32.dll",&["GetSystemDirectoryA","GlobalUnlock","GlobalHandle","MapViewOfFile","CreateFileMappingA","OpenFileMappingA","GlobalReAlloc","UnmapViewOfFile","CloseHandle","CreateSemaphoreA","WaitForSingleObject","ReleaseSemaphore","OutputDebugStringA","Sleep","GetLastError","GetSystemInfo","FreeLibrary","GetProcAddress","LoadLibraryA","GetModuleHandleA","WritePrivateProfileStringA","GetVersion","GlobalAlloc","GlobalFree","GetModuleFileNameA","InitializeCriticalSection","DeleteCriticalSection","InterlockedIncrement","InterlockedDecrement","VirtualAlloc","VirtualFree","WideCharToMultiByte","GetACP","GetCurrentThreadId","GetVersionExA","DisableThreadLibraryCalls","lstrlenA","GetShortPathNameA","LocalHandle","RtlUnwind","GetCommandLineA","TlsSetValue","TlsAlloc","IsBadReadPtr","GlobalLock","TlsGetValue","RaiseException","ExitProcess","HeapFree","TerminateProcess","GetCurrentProcess","SetHandleCount","GetStdHandle","GetFileType","GetStartupInfoA","GetCPInfo","GetOEMCP","FreeEnvironmentStringsA","FreeEnvironmentStringsW","GetEnvironmentStrings","GetEnvironmentStringsW","HeapDestroy","HeapCreate","WriteFile","SetUnhandledExceptionFilter","IsBadWritePtr","IsBadCodePtr","LocalAlloc","LCMapStringA","LCMapStringW","GetStringTypeA","GetStringTypeW","GetLocaleInfoA","GetLocaleInfoW","FlushFileBuffers","SetStdHandle","SetFilePointer","LocalLock","MultiByteToWideChar","QueryPerformanceCounter","QueryPerformanceFrequency","FindResourceA","LoadResource","LockResource","FreeResource","EnterCriticalSection","LeaveCriticalSection","LocalUnlock","LocalFree","TlsFree","SetLastError","HeapAlloc","GetModuleHandleW","GetTickCount","HeapReAlloc"]),
+        ("user32.dll",&["GetDesktopWindow","BeginPaint","PostMessageA","wsprintfA","SendMessageA","EnableWindow","GetDlgItem","SetWindowTextA","WinHelpA","ShowWindow","SetFocus","MessageBoxA","SetWindowPos","OffsetRect","MapWindowPoints","GetClientRect","CheckRadioButton","IsRectEmpty","CreateDialogParamA","MoveWindow","InvalidateRect","DestroyWindow","DefWindowProcA","LoadStringW","LoadBitmapA","GetWindowRect","EndPaint","SetDlgItemTextA","EndDialog","GetDC","ReleaseDC","SetDlgItemInt","CheckDlgButton","GetFocus","GetDlgCtrlID","IsDlgButtonChecked","GetDlgItemInt","GetWindowLongA","SetWindowLongA","wvsprintfA","DialogBoxParamA","LoadStringA"]),
+        ("gdi32.dll",&["DeleteDC","SelectObject","CreateCompatibleDC","GetObjectA","GetSystemPaletteEntries","BitBlt"]),
+        ("advapi32.dll",&["RegCreateKeyExA","RegSetValueA","RegCloseKey","RegOpenKeyExA","RegSetValueExA","RegDeleteKeyA","RegQueryValueExA","RegQueryValueA","RegOpenKeyA","RegCreateKeyA","RegDeleteValueA","RegEnumKeyExA"]),
+        ("ole32.dll",&["CoCreateInstance","CoTaskMemAlloc","CoUninitialize","CoFreeUnusedLibraries","CoInitialize","CoTaskMemFree","StringFromGUID2"]),
+        ("ntdll.dll",&["_vsnprintf"]),
+        ("ucrtbase.dll",&["__acrt_iob_func","__stdio_common_vsprintf","_strdup","free","fwrite","getenv","isprint","malloc","memcmp","memcpy","memmove","strchr","strcmp","strcspn","strlen"]),
+    ];
+    for (dll,names) in inventory{
+        for name in *names{
+            let identity=ImportIdentity::new(dll,ImportSymbol::Name((*name).into()));
+            assert!(dispatch.approved(&identity),"unadmitted codec import {dll}!{name}");
+        }
+    }
+}
+
+#[cfg(all(test,target_os="linux",target_arch="x86",feature="discovery-dispatch"))]
+#[test]
 fn native_image_explicit_codecs_plan_only_relocates_conflicts(){
     let codecs=parse_explicit_msvfw_codecs("Ir50_32.dll:vidc:IV50,iccvid.dll:vidc:cvid").unwrap();
     assert_eq!(codecs[0].0,"ir50_32.dll");assert_eq!(codecs.len(),2);

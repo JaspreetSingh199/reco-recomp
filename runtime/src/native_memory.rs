@@ -10994,6 +10994,7 @@ impl NativeDispatch {
         let provider=self.memory.map_thunks(&code)?;
         self.memory.install_retail_warning_thunk(provider)
     }
+    #[cfg(feature="interactive")]
     pub(crate) fn install_movie_audio_clock(&mut self)->Result<(),String>{
         let identity=crate::dispatch::ImportIdentity::new("recoil.internal",
             crate::compat::ImportSymbol::Name("MovieAudioClock".into()));
