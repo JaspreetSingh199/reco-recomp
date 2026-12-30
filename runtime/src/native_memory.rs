@@ -8977,6 +8977,16 @@ impl NativeDispatch {
             | crate::dispatch::InternalProvider::KernelHeapFree
             | crate::dispatch::InternalProvider::KernelGetVersion
             | crate::dispatch::InternalProvider::KernelGetSystemInfo
+            | crate::dispatch::InternalProvider::KernelGetLocaleInfoA
+            | crate::dispatch::InternalProvider::KernelGetLocaleInfoW
+            | crate::dispatch::InternalProvider::KernelTerminateProcess
+            | crate::dispatch::InternalProvider::UserWvsprintfA
+            | crate::dispatch::InternalProvider::UserMoveWindow
+            | crate::dispatch::InternalProvider::UserSetDlgItemInt
+            | crate::dispatch::InternalProvider::UserGetDlgItemInt
+            | crate::dispatch::InternalProvider::UserCheckDlgButton
+            | crate::dispatch::InternalProvider::UserIsDlgButtonChecked
+            | crate::dispatch::InternalProvider::UserCheckRadioButton
             | crate::dispatch::InternalProvider::WinmmDefDriverProc
             | crate::dispatch::InternalProvider::KernelLocalHandle
             | crate::dispatch::InternalProvider::KernelFreeResource

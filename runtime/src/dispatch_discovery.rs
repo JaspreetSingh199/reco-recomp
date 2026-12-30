@@ -425,6 +425,16 @@ pub enum InternalProvider {
     UserIsRectEmpty,
     UserMapWindowPoints,
     UserLoadStringW,
+    KernelGetLocaleInfoA,
+    KernelGetLocaleInfoW,
+    KernelTerminateProcess,
+    UserWvsprintfA,
+    UserMoveWindow,
+    UserSetDlgItemInt,
+    UserGetDlgItemInt,
+    UserCheckDlgButton,
+    UserIsDlgButtonChecked,
+    UserCheckRadioButton,
     OleCoInitialize,
     OleCoUninitialize,
     OleCoCreateInstanceUnregistered,
@@ -732,6 +742,7 @@ pub struct CrtState {
     pub window_long: BTreeMap<(u32, i32), u32>,
     pub window_menu: BTreeMap<u32, u32>,
     pub window_text: BTreeMap<u32, String>,
+    window_button_checks: BTreeMap<u32,u32>,
     pub window_rect: BTreeMap<u32, (i32, i32, i32, i32)>,
     pub screensaver_active: bool,
     pub window_parent: BTreeMap<u32, u32>,
@@ -888,6 +899,7 @@ impl Default for CrtState {
             window_long: BTreeMap::new(),
             window_menu: BTreeMap::new(),
             window_text: BTreeMap::new(),
+            window_button_checks:BTreeMap::new(),
             window_rect: BTreeMap::new(),
             screensaver_active: true,
             window_parent: BTreeMap::new(),
@@ -2511,6 +2523,43 @@ fn read_format_arg(io: &dyn GuestIo, base: u32, index: usize,
         entries.push((index,value,None));
     }
     Ok(value)
+}
+
+// Locale fields requested by the original codec CRT (including calendar and
+// currency initialization). The guest already exposes ACP 1252/OEM 437.
+fn parse_dialog_integer(s:&str,signed:bool)->Option<u32>{
+    let s=s.trim_start_matches(|c:char|c.is_ascii_whitespace());
+    let negative=signed&&s.starts_with('-');
+    let digits=if negative{&s[1..]}else{s};
+    let len=digits.bytes().take_while(u8::is_ascii_digit).count();
+    if len==0{return None;}
+    let value=digits[..len].parse::<u64>().ok()?;
+    if signed{
+        if negative{if value>0x8000_0000{return None;}Some((-(value as i64)) as u32)}
+        else{if value>i32::MAX as u64{return None;}Some(value as u32)}
+    }else{u32::try_from(value).ok()}
+}
+fn codec_locale_info(kind:u32)->Option<&'static str>{
+    const DAYS:[&str;7]=["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"];
+    const ABBR_DAYS:[&str;7]=["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
+    const MONTHS:[&str;12]=["January","February","March","April","May","June","July","August","September","October","November","December"];
+    const ABBR_MONTHS:[&str;12]=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+    Some(match kind{
+        1=>"0409",2=>"English (United States)",3=>"ENU",4=>"English",
+        5=>"1",6=>"United States",7=>"USA",8=>"United States",9=>"0409",
+        0xa=>"1",0xb=>"437",0xc=>"0",0xd=>";",0xe=>".",0xf=>",",0x10=>"3;0",
+        0x11=>"2",0x12=>"1",0x13=>"0123456789",0x14=>"$",0x15=>"USD",
+        0x16=>".",0x17=>",",0x18=>"3;0",0x19|0x1a=>"2",0x1b=>"0",0x1c=>"0",
+        0x1d=>"/",0x1e=>":",0x1f=>"M/d/yyyy",0x20=>"dddd, MMMM d, yyyy",
+        0x21=>"0",0x22=>"0",0x23=>"0",0x24=>"1",0x25|0x26|0x27=>"0",
+        0x28=>"AM",0x29=>"PM",0x2a..=0x30=>DAYS[(kind-0x2a) as usize],
+        0x31..=0x37=>ABBR_DAYS[(kind-0x31) as usize],
+        0x38..=0x43=>MONTHS[(kind-0x38) as usize],
+        0x44..=0x4f=>ABBR_MONTHS[(kind-0x44) as usize],
+        0x50=>"",0x51=>"-",0x52=>"3",0x53=>"0",0x54|0x56=>"1",0x55|0x57=>"0",
+        0x1003=>"h:mm:ss tt",0x1004=>"1252",0x1005=>"0",
+        _=>return None
+    })
 }
 
 fn trace_guest_format(io: &dyn GuestIo, frame: &GuestCallFrame, provider: InternalProvider,
@@ -7845,6 +7894,32 @@ impl GuestCallRegistry {
                 crt.environment_blocks.remove(&pointer);
                 Ok(ProviderReturn::U32(1))
             }
+            InternalProvider::KernelGetLocaleInfoA | InternalProvider::KernelGetLocaleInfoW=>{
+                let locale=frame.arguments[0];let kind=frame.arguments[1];let out=frame.arguments[2];let capacity=frame.arguments[3] as i32;
+                let wide=registration.implementation==InternalProvider::KernelGetLocaleInfoW;
+                // Match the fixed US-English/CP1252 guest locale, not host locale.
+                if !matches!(locale,0|0x400|0x800|0x409)||capacity<0||kind&0x1fff0000!=0{
+                    crt.last_error=87;return Ok(ProviderReturn::U32(0));
+                }
+                let Some(value)=codec_locale_info(kind&0xffff)else{crt.last_error=1004;return Ok(ProviderReturn::U32(0));};
+                let unit=if wide{2}else{1};
+                let bytes:Vec<u8>=if kind&0x2000_0000!=0{
+                    let Ok(number)=value.parse::<u32>()else{crt.last_error=1004;return Ok(ProviderReturn::U32(0));};
+                    number.to_le_bytes().to_vec()
+                }else if wide{value.encode_utf16().chain(std::iter::once(0)).flat_map(u16::to_le_bytes).collect()}
+                else{value.bytes().chain(std::iter::once(0)).collect()};
+                let required=(bytes.len()/unit) as u32;
+                if capacity==0{return Ok(ProviderReturn::U32(required));}
+                if out==0{crt.last_error=87;return Ok(ProviderReturn::U32(0));}
+                if (capacity as u32)<required{crt.last_error=122;return Ok(ProviderReturn::U32(0));}
+                io.write_bytes(out,&bytes).map_err(DispatchError::GuestIo)?;
+                Ok(ProviderReturn::U32(required))
+            }
+            InternalProvider::KernelTerminateProcess=>{
+                if frame.arguments[0]==u32::MAX{
+                    Err(DispatchError::GuestProcessExit{exit_code:frame.arguments[1]})
+                }else{crt.last_error=6;Ok(ProviderReturn::U32(0))}
+            }
             InternalProvider::KernelGetACP => Ok(ProviderReturn::U32(1252)),
             InternalProvider::KernelWideCharToMultiByte => {
                 let code_page = frame.arguments[0];
@@ -10930,6 +11005,15 @@ impl GuestCallRegistry {
                     }
                 }
             }
+            InternalProvider::UserWvsprintfA=>{
+                let buffer=frame.arguments[0];let format=frame.arguments[1];let va=frame.arguments[2];
+                if buffer==0||format==0{return Ok(ProviderReturn::U32(0));}
+                let formatted=trace_guest_format(io,frame,registration.implementation,buffer,format,va,0)?;
+                if !formatted.is_ascii()||formatted.len()>=1024{return Err(DispatchError::GuestIo("wvsprintfA output exceeds supported ASCII buffer".into()));}
+                let len=formatted.len() as u32;let mut bytes=formatted.into_bytes();bytes.push(0);
+                io.write_bytes(buffer,&bytes).map_err(DispatchError::GuestIo)?;
+                Ok(ProviderReturn::U32(len))
+            }
             InternalProvider::CrtSprintf | InternalProvider::UserWsprintfA => {
                 let buffer = frame.arguments[0];
                 let format_pointer = frame.arguments[1];
@@ -11671,6 +11755,15 @@ impl GuestCallRegistry {
                     ))),
                 }
             }
+            InternalProvider::UserMoveWindow=>{
+                let hwnd=frame.arguments[0];
+                if !crt.window_rect.contains_key(&hwnd){return Ok(ProviderReturn::U32(0));}
+                let (x,y,w,h)=(frame.arguments[1] as i32,frame.arguments[2] as i32,frame.arguments[3] as i32,frame.arguments[4] as i32);
+                if w<0||h<0{return Ok(ProviderReturn::U32(0));}
+                crt.window_rect.insert(hwnd,(x,y,x.wrapping_add(w),y.wrapping_add(h)));
+                if frame.arguments[5]!=0{push_guest_message(crt,hwnd,0x000f,0,0);}
+                Ok(ProviderReturn::U32(1))
+            }
             InternalProvider::UserSetWindowPos => {
                 let hwnd = frame.arguments[0];
                 let Some(&(left, top, right, bottom)) = crt.window_rect.get(&hwnd) else {
@@ -11814,6 +11907,7 @@ impl GuestCallRegistry {
                     .retain(|(candidate, _), _| *candidate != hwnd);
                 crt.window_menu.remove(&hwnd);
                 crt.window_text.remove(&hwnd);
+                crt.window_button_checks.remove(&hwnd);
                 crt.window_rect.remove(&hwnd);
                 crt.window_parent.remove(&hwnd);
                 crt.window_id.remove(&hwnd);
@@ -11995,6 +12089,40 @@ impl GuestCallRegistry {
                 io.write_bytes(destination, &bytes)
                     .map_err(DispatchError::GuestIo)?;
                 Ok(ProviderReturn::U32(1))
+            }
+            InternalProvider::UserSetDlgItemInt | InternalProvider::UserGetDlgItemInt |
+            InternalProvider::UserCheckDlgButton | InternalProvider::UserIsDlgButtonChecked | InternalProvider::UserCheckRadioButton=>{
+                let parent=frame.arguments[0];let id=frame.arguments[1];
+                let op=&registration.implementation;
+                let control=|id|crt.window_proc.keys().copied().find(|h|crt.window_parent.get(h)==Some(&parent)&&crt.window_id.get(h)==Some(&id));
+                if *op==InternalProvider::UserCheckRadioButton{
+                    let last=frame.arguments[2];let selected=frame.arguments[3];
+                    if id>last||selected<id||selected>last||control(selected).is_none(){return Ok(ProviderReturn::U32(0));}
+                    let buttons:Vec<_>=crt.window_parent.iter().filter_map(|(&h,&p)|{
+                        let cid=*crt.window_id.get(&h)?;
+                        (p==parent&&cid>=id&&cid<=last&&crt.window_class.get(&h).is_some_and(|s|s.eq_ignore_ascii_case("button"))).then_some((h,cid))
+                    }).collect();
+                    if !buttons.iter().any(|(_,cid)|*cid==selected){return Ok(ProviderReturn::U32(0));}
+                    for (h,cid) in buttons{crt.window_button_checks.insert(h,u32::from(cid==selected));}
+                    return Ok(ProviderReturn::U32(1));
+                }
+                let h=control(id);
+                if *op==InternalProvider::UserGetDlgItemInt{
+                    let translated=frame.arguments[2];let signed=frame.arguments[3]!=0;
+                    let parsed=h.and_then(|h|crt.window_text.get(&h)).and_then(|s|parse_dialog_integer(s,signed));
+                    if translated!=0{io.write_u32(translated,u32::from(parsed.is_some())).map_err(DispatchError::GuestIo)?;}
+                    return Ok(ProviderReturn::U32(parsed.unwrap_or(0)));
+                }
+                let Some(h)=h else{return Ok(ProviderReturn::U32(0));};
+                if *op==InternalProvider::UserSetDlgItemInt{
+                    let v=frame.arguments[2];
+                    crt.window_text.insert(h,if frame.arguments[3]!=0{(v as i32).to_string()}else{v.to_string()});
+                    return Ok(ProviderReturn::U32(1));
+                }
+                if !crt.window_class.get(&h).is_some_and(|s|s.eq_ignore_ascii_case("button")){return Ok(ProviderReturn::U32(0));}
+                if *op==InternalProvider::UserIsDlgButtonChecked{return Ok(ProviderReturn::U32(crt.window_button_checks.get(&h).copied().unwrap_or(0)));}
+                let state=frame.arguments[2];if state>2{return Ok(ProviderReturn::U32(0));}
+                crt.window_button_checks.insert(h,state);Ok(ProviderReturn::U32(1))
             }
             InternalProvider::UserSetDlgItemTextA => {
                 let hwnd = frame.arguments[0];
@@ -14405,6 +14533,10 @@ impl GuestCallRegistry {
                 let Some(&proc_address) = crt.window_proc.get(&hwnd) else {
                     return Ok(ProviderReturn::U32(0));
                 };
+                if crt.window_class.get(&hwnd).is_some_and(|s|s.eq_ignore_ascii_case("button")){
+                    if message==0xf0{return Ok(ProviderReturn::U32(crt.window_button_checks.get(&hwnd).copied().unwrap_or(0)));}
+                    if message==0xf1&&wparam<=2{crt.window_button_checks.insert(hwnd,wparam);return Ok(ProviderReturn::U32(0));}
+                }
                 if (0x7ffe_0000..0x7fff_0000).contains(&proc_address) {
                     return Err(DispatchError::GuestIo(format!(
                         "SendMessageA window procedure {proc_address:#010x} is synthetic"
@@ -14886,6 +15018,13 @@ pub fn register_bootstrap_crt(registry: &mut GuestCallRegistry) -> Result<(), St
 }
 
 pub fn register_bootstrap_user32(registry: &mut GuestCallRegistry) -> Result<(), String> {
+    registry.register_internal(ImportIdentity::new("user32.dll",ImportSymbol::Name("wvsprintfA".into())),ProviderRegistration{address:GuestFunctionAddress(0x7ffe_0e38),convention:CallingConvention::Stdcall{argument_count:3},implementation:InternalProvider::UserWvsprintfA})?;
+    registry.register_internal(ImportIdentity::new("user32.dll",ImportSymbol::Name("MoveWindow".into())),ProviderRegistration{address:GuestFunctionAddress(0x7ffe_0e3c),convention:CallingConvention::Stdcall{argument_count:6},implementation:InternalProvider::UserMoveWindow})?;
+    registry.register_internal(ImportIdentity::new("user32.dll",ImportSymbol::Name("SetDlgItemInt".into())),ProviderRegistration{address:GuestFunctionAddress(0x7ffe_0e40),convention:CallingConvention::Stdcall{argument_count:4},implementation:InternalProvider::UserSetDlgItemInt})?;
+    registry.register_internal(ImportIdentity::new("user32.dll",ImportSymbol::Name("GetDlgItemInt".into())),ProviderRegistration{address:GuestFunctionAddress(0x7ffe_0e44),convention:CallingConvention::Stdcall{argument_count:4},implementation:InternalProvider::UserGetDlgItemInt})?;
+    registry.register_internal(ImportIdentity::new("user32.dll",ImportSymbol::Name("CheckDlgButton".into())),ProviderRegistration{address:GuestFunctionAddress(0x7ffe_0e48),convention:CallingConvention::Stdcall{argument_count:3},implementation:InternalProvider::UserCheckDlgButton})?;
+    registry.register_internal(ImportIdentity::new("user32.dll",ImportSymbol::Name("IsDlgButtonChecked".into())),ProviderRegistration{address:GuestFunctionAddress(0x7ffe_0e4c),convention:CallingConvention::Stdcall{argument_count:2},implementation:InternalProvider::UserIsDlgButtonChecked})?;
+    registry.register_internal(ImportIdentity::new("user32.dll",ImportSymbol::Name("CheckRadioButton".into())),ProviderRegistration{address:GuestFunctionAddress(0x7ffe_0e50),convention:CallingConvention::Stdcall{argument_count:4},implementation:InternalProvider::UserCheckRadioButton})?;
     registry.register_internal(ImportIdentity::new("user32.dll",ImportSymbol::Name("IsRectEmpty".into())),ProviderRegistration{address:GuestFunctionAddress(0x7ffe_0e20),convention:CallingConvention::Stdcall{argument_count:1},implementation:InternalProvider::UserIsRectEmpty})?;
     registry.register_internal(ImportIdentity::new("user32.dll",ImportSymbol::Name("MapWindowPoints".into())),ProviderRegistration{address:GuestFunctionAddress(0x7ffe_0e24),convention:CallingConvention::Stdcall{argument_count:4},implementation:InternalProvider::UserMapWindowPoints})?;
     registry.register_internal(ImportIdentity::new("user32.dll",ImportSymbol::Name("LoadStringW".into())),ProviderRegistration{address:GuestFunctionAddress(0x7ffe_0e28),convention:CallingConvention::Stdcall{argument_count:4},implementation:InternalProvider::UserLoadStringW})?;
@@ -16192,6 +16331,9 @@ fn system_time_fields_to_unix(fields: &[u16; 8]) -> i64 {
 }
 
 pub fn register_bootstrap_kernel32(registry: &mut GuestCallRegistry) -> Result<(), String> {
+    registry.register_internal(ImportIdentity::new("kernel32.dll",ImportSymbol::Name("GetLocaleInfoA".into())),ProviderRegistration{address:GuestFunctionAddress(0x7ffe_0e2c),convention:CallingConvention::Stdcall{argument_count:4},implementation:InternalProvider::KernelGetLocaleInfoA})?;
+    registry.register_internal(ImportIdentity::new("kernel32.dll",ImportSymbol::Name("GetLocaleInfoW".into())),ProviderRegistration{address:GuestFunctionAddress(0x7ffe_0e30),convention:CallingConvention::Stdcall{argument_count:4},implementation:InternalProvider::KernelGetLocaleInfoW})?;
+    registry.register_internal(ImportIdentity::new("kernel32.dll",ImportSymbol::Name("TerminateProcess".into())),ProviderRegistration{address:GuestFunctionAddress(0x7ffe_0e34),convention:CallingConvention::Stdcall{argument_count:2},implementation:InternalProvider::KernelTerminateProcess})?;
     registry.register_internal(ImportIdentity::new("kernel32.dll",ImportSymbol::Name("LocalHandle".into())),ProviderRegistration{address:GuestFunctionAddress(0x7ffe_0e04),convention:CallingConvention::Stdcall{argument_count:1},implementation:InternalProvider::KernelLocalHandle})?;
     registry.register_internal(ImportIdentity::new("kernel32.dll",ImportSymbol::Name("FreeResource".into())),ProviderRegistration{address:GuestFunctionAddress(0x7ffe_0e08),convention:CallingConvention::Stdcall{argument_count:1},implementation:InternalProvider::KernelFreeResource})?;
     registry.register_internal(ImportIdentity::new("kernel32.dll",ImportSymbol::Name("FlushFileBuffers".into())),ProviderRegistration{address:GuestFunctionAddress(0x7ffe_0e0c),convention:CallingConvention::Stdcall{argument_count:1},implementation:InternalProvider::KernelFlushFileBuffers})?;
@@ -19292,6 +19434,51 @@ mod tests {
             sentinel.as_slice()
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn codec_locale_and_dialog_controls_use_guest_state(){
+        let mut registry=GuestCallRegistry::new();
+        register_bootstrap_kernel32(&mut registry).unwrap();
+        register_bootstrap_user32(&mut registry).unwrap();
+        let mut crt=CrtState::default();
+        crt.window_proc.insert(10,0x00401000);
+        for (h,id) in [(20,100),(21,101),(22,102)]{
+            crt.window_proc.insert(h,0x7ffe_0000);crt.window_parent.insert(h,10);
+            crt.window_id.insert(h,id);crt.window_class.insert(h,if h==22{"edit".into()}else{"button".into()});
+            crt.window_rect.insert(h,(0,0,10,10));
+        }
+        let mut io=DdrawTestIo::new(0x2000);
+        let mut call=|dll:&str,name:&str,args:Vec<u32>,io:&mut DdrawTestIo|{
+            let id=ImportIdentity::new(dll,ImportSymbol::Name(name.into()));
+            let target=registry.target_address(&id).unwrap();
+            registry.invoke_with_io(&id,target,&GuestCallFrame{return_address:0,ecx:0,argument_base:0,arguments:args},&mut crt,io).unwrap()
+        };
+        assert_eq!(call("kernel32","GetLocaleInfoW",vec![0,1,0,0],&mut io),ProviderReturn::U32(5));
+        io.write_bytes(0x100,&[0xaa;16]).unwrap();
+        assert_eq!(call("kernel32","GetLocaleInfoW",vec![0x409,0x2a,0x100,6],&mut io),ProviderReturn::U32(0));
+        assert_eq!(io.read_u32(0x100).unwrap(),0xaaaaaaaa);
+        assert_eq!(call("kernel32","GetLocaleInfoW",vec![0x409,0x2a,0x100,7],&mut io),ProviderReturn::U32(7));
+        assert_eq!(io.read_bytes(0x100,14).unwrap(),b"M\0o\0n\0d\0a\0y\0\0\0");
+        assert_eq!(call("kernel32","GetLocaleInfoA",vec![0x409,0x1004,0x200,5],&mut io),ProviderReturn::U32(5));
+        assert_eq!(io.read_bytes(0x200,5).unwrap(),b"1252\0");
+        assert_eq!(call("kernel32","GetLocaleInfoW",vec![0x409,0x20001004,0x200,2],&mut io),ProviderReturn::U32(2));
+        assert_eq!(io.read_u32(0x200).unwrap(),1252);
+        assert_eq!(call("user32","CheckRadioButton",vec![10,100,101,101],&mut io),ProviderReturn::U32(1));
+        assert_eq!(call("user32","IsDlgButtonChecked",vec![10,101],&mut io),ProviderReturn::U32(1));
+        assert_eq!(call("user32","CheckDlgButton",vec![10,100,2],&mut io),ProviderReturn::U32(1));
+        assert_eq!(call("user32","SendMessageA",vec![20,0xf0,0,0],&mut io),ProviderReturn::U32(2));
+        assert_eq!(call("user32","SetDlgItemInt",vec![10,102,(-42i32) as u32,1],&mut io),ProviderReturn::U32(1));
+        assert_eq!(call("user32","GetDlgItemInt",vec![10,102,0x300,1],&mut io),ProviderReturn::U32((-42i32) as u32));
+        assert_eq!(io.read_u32(0x300).unwrap(),1);
+        assert_eq!(call("user32","GetDlgItemInt",vec![10,102,0x300,0],&mut io),ProviderReturn::U32(0));
+        assert_eq!(io.read_u32(0x300).unwrap(),0);
+        assert_eq!(parse_dialog_integer("2147483648",true),None);
+        assert_eq!(parse_dialog_integer("4294967295",false),Some(u32::MAX));
+        io.write_bytes(0x400,b"%d:%s\0").unwrap();io.write_bytes(0x440,b"ok\0").unwrap();
+        io.write_u32(0x480,7).unwrap();io.write_u32(0x484,0x440).unwrap();
+        assert_eq!(call("user32","wvsprintfA",vec![0x500,0x400,0x480],&mut io),ProviderReturn::U32(4));
+        assert_eq!(io.read_bytes(0x500,5).unwrap(),b"7:ok\0");
     }
 
     #[test]
