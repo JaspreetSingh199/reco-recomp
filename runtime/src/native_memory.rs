@@ -1052,10 +1052,8 @@ recoil_menu_button_height:
     mov edx,[esi+eax+4]
     cmp edi,edx
     je .Lbutton_next_vector
-    // The alternate binder calculates its explicit rect from label
-    // layout; do not rescale that measured rectangle a second time.
-    cmp dword ptr [ebp-32],0
-    jne .Lbutton_tail
+    // Both supported binders have a non-null current bitmap: the
+    // alternate binder's cached MOUSERECT is therefore bitmap-based.
     test edi,edi
     jz .Lbutton_tail
     cmp edx,[esi+eax+8]
@@ -1123,8 +1121,28 @@ recoil_menu_button_height:
     mov edx,[edi+0x25c]
     test edx,edx
     js .Lbutton_tail
-    add eax,edx
+    // The draw routine interprets +144 as left/center/right alignment.
+    // Check the raster's left edge, not merely the stored anchor.
+    mov ecx,[edi+0x144]
+    test ecx,ecx
+    jz .Lbutton_label_left
+    cmp ecx,1
+    jne .Lbutton_label_right
+    shr edx,1
+    sub eax,edx
     jc .Lbutton_tail
+    jmp .Lbutton_label_left
+.Lbutton_label_right:
+    cmp ecx,2
+    jne .Lbutton_tail
+    sub eax,edx
+    jc .Lbutton_tail
+.Lbutton_label_left:
+    cmp eax,[ebp-52]
+    jb .Lbutton_tail
+    add eax,[edi+0x25c]
+    jc .Lbutton_tail
+    mov ecx,100
     cmp eax,[ebp-24]
     ja .Lbutton_tail
     mov eax,[edi+0x18]
@@ -3958,6 +3976,39 @@ recoil_timer_layout_end:
         assert_eq!(&object[0x20/4..0x30/4],&[10,20,14,22]);
         assert_eq!(&object[0xcc/4..0xdc/4],&[10,20,14,22]);
         REFRESH.with(|v|assert_eq!(v.get(),4));
+
+        // A right-aligned label ends at the anchor, not anchor+width.
+        // The bitmap-backed alternate binder uses the same placement,
+        // and its independently configured pointer rectangle scales once.
+        headers=original;object=labelled;
+        vt[0x7c/4]=0x004b8850;vt[0x2c/4]=0x004b8af0;
+        object[0x158/4]=1;
+        object[0x16c/4]=object[0xf4/4];
+        object[0x170/4]=object[0x3c/4];
+        object[0x174/4]=object[0xf4/4];
+        object[0x178/4]=object[0xe4/4];
+        object[0x15c/4]=10;object[0x160/4]=20;object[0x164/4]=12;object[0x168/4]=21;
+        label[0x144/4]=2;label[0x14/4]=11;label[0x25c/4]=3;
+        let before=object;
+        FREED.with(|b|b.borrow_mut().clear());
+        BUFFERS.with(|b|*b.borrow_mut()=new.iter_mut().rev().map(|p|p.as_mut_ptr() as u32).collect());
+        run(object.as_mut_ptr() as u32);
+        assert_eq!(object,before);assert_eq!(headers,original);
+        FREED.with(|b|assert!(b.borrow().is_empty()));
+        label[0x14/4]=12;label[0x25c/4]=2;
+        run(object.as_mut_ptr() as u32);
+        assert_eq!(&label[0x14/4..0x1c/4],&[14,20]);
+        assert_eq!(&object[0x15c/4..0x16c/4],&[10,20,14,22]);
+        REFRESH.with(|v|assert_eq!(v.get(),5));
+
+        headers=original;object=labelled;
+        vt[0x7c/4]=0x004b59f0;vt[0x2c/4]=0x004b5350;
+        label[0x144/4]=1;label[0x14/4]=11;label[0x25c/4]=3;
+        BUFFERS.with(|b|*b.borrow_mut()=new.iter_mut().rev().map(|p|p.as_mut_ptr() as u32).collect());
+        run(object.as_mut_ptr() as u32);
+        assert_eq!(&label[0x14/4..0x1c/4],&[12,20]);
+        assert_eq!(&object[0xcc/4..0xdc/4],&[10,20,14,22]);
+        REFRESH.with(|v|assert_eq!(v.get(),6));
     }
 
     #[test]
