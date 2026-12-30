@@ -895,6 +895,24 @@ recoil_menu_button_start:
     jne .Lbutton_tail
     jmp .Lbutton_common
 .Lbutton_explicit:
+    cmp dword ptr [eax+0x7c],0x004b85c0
+    jne .Lbutton_cached
+    // Briefing transport progress: two independently owned images,
+    // +0x16c aliases the normal state; +0x84 recomputes fill clipping.
+    cmp dword ptr [esi],0x004cc910
+    jne .Lbutton_tail
+    cmp dword ptr [eax+0x84],0x004b86b0
+    jne .Lbutton_tail
+    cmp dword ptr [eax+0x2c],0x004b5350
+    jne .Lbutton_tail
+    mov edx,[esi+0x3c]
+    cmp edx,[esi+0x16c]
+    jne .Lbutton_tail
+    cmp dword ptr [esi+0x150],0
+    je .Lbutton_tail
+    mov dword ptr [ebp-32],2
+    jmp .Lbutton_common
+.Lbutton_cached:
     // The alternate binder caches its own MOUSERECT and retains aliases
     // for the enabled/disabled and rollover states. These are not new
     // owners; scale their shared headers through the same transaction.
@@ -1193,8 +1211,8 @@ recoil_menu_button_height:
     cmp dword ptr [ebp-284],0x150
     jb .Lbutton_label_vector
     mov ebx,[ebp-280]
-    cmp dword ptr [ebp-32],0
-    je .Lbutton_collect_states
+    cmp dword ptr [ebp-32],1
+    jne .Lbutton_collect_states
     // Scale explicit hit endpoints relative to the unchanged image origin.
     // The retail MOUSERECT may be a subset of its bitmap. Preserve padding;
     // reject custom rectangles extending outside the supported visual area.
@@ -1270,6 +1288,21 @@ recoil_menu_button_height:
     inc ebx
     cmp ebx,4
     jb .Lbutton_state
+    cmp dword ptr [ebp-32],2
+    jne .Lbutton_allocate
+    // Preserve the same normalized progress on a matched fill pair.
+    cmp dword ptr [edi],1
+    jne .Lbutton_tail
+    mov eax,[esi+0x150]
+    movzx edx,word ptr [eax+4]
+    cmp edx,[ebp-16]
+    jne .Lbutton_tail
+    movzx edx,word ptr [eax+6]
+    cmp edx,[ebp-20]
+    jne .Lbutton_tail
+    mov [edi+0xc0],eax
+    mov dword ptr [edi],2
+.Lbutton_allocate:
     mov ecx,edi
     .byte 0xb8
     .global recoil_menu_button_group
@@ -1278,8 +1311,8 @@ recoil_menu_button_group:
     call eax
     test eax,eax
     jz .Lbutton_tail
-    cmp dword ptr [ebp-32],0
-    je .Lbutton_restore
+    cmp dword ptr [ebp-32],1
+    jne .Lbutton_restore
     mov eax,[ebp-48]
     mov [esi+0x15c],eax
     mov eax,[ebp-44]
@@ -1305,6 +1338,13 @@ recoil_menu_button_group:
     mov ecx,esi
     mov eax,[esi]
     call dword ptr [eax+0x20]
+    cmp dword ptr [ebp-32],2
+    jne .Lbutton_commit_labels
+    mov ecx,esi
+    mov eax,[esi]
+    push dword ptr [esi+0x14c]
+    call dword ptr [eax+0x84]
+.Lbutton_commit_labels:
     // Commit child positions only after all owned images are committed.
     // The original setter handles its own dirty/refresh flag.
     lea edi,[ebp-688]
@@ -4439,6 +4479,66 @@ recoil_timer_layout_end:
         assert_eq!(&label[0x14/4..0x1c/4],&[12,20]);
         assert_eq!(&object[0xcc/4..0xdc/4],&[10,20,14,22]);
         REFRESH.with(|v|assert_eq!(v.get(),6));
+    }
+
+    #[test]
+    fn briefing_progress_pair_resizes_and_recomputes_fraction(){
+        use std::cell::RefCell;
+        thread_local!{static BUFS:RefCell<Vec<u32>>=const{RefCell::new(Vec::new())};}
+        extern "C" fn alloc(_:u32)->u32{BUFS.with(|b|b.borrow_mut().pop().unwrap_or(0))}
+        extern "C" fn free(_:u32){}
+        extern "fastcall" fn refresh(p:u32){
+            let o=unsafe{std::slice::from_raw_parts_mut(p as *mut u32,0x188/4)};
+            let h=unsafe{std::slice::from_raw_parts(o[0x3c/4] as *const u16,4)};
+            o[0xcc/4]=o[0x14/4];o[0xd0/4]=o[0x18/4];
+            o[0xd4/4]=o[0x14/4]+u32::from(h[2]);
+            o[0xd8/4]=o[0x18/4]+u32::from(h[3]);
+        }
+        extern "thiscall" fn fraction(p:u32,f:u32){
+            let o=unsafe{std::slice::from_raw_parts_mut(p as *mut u32,0x188/4)};
+            let h=unsafe{std::slice::from_raw_parts(o[0x150/4] as *const u16,4)};
+            o[0x15c/4]=(f32::from_bits(f)*f32::from(h[2])) as u32;
+            o[0x160/4]=u32::from(h[3]);
+        }
+        let mut m=LiveMemory::default();
+        let mut page=vec![0u8;4096];page[0xe80..0xe83].copy_from_slice(&[0x31,0xc0,0xc3]);
+        m.map_image(0x00404000,&page,&[5]).unwrap();
+        let mut page=vec![0u8;4096];page[0x6b0]=0xb8;
+        page[0x6b1..0x6b5].copy_from_slice(&(fraction as *const () as u32).to_le_bytes());
+        page[0x6b5..0x6b7].copy_from_slice(&[0xff,0xe0]);
+        m.map_image(0x004b8000,&page,&[5]).unwrap();
+        let mut page=vec![0u8;4096];
+        for (off,val) in [(0xc,0x004b3dd0),(0x20,refresh as *const () as u32),
+            (0x2c,0x004b5350),(0x7c,0x004b85c0),(0x80,0x00404e80),(0x84,0x004b86b0)]{
+            page[0x910+off..0x914+off].copy_from_slice(&val.to_le_bytes());
+        }
+        m.map_image(0x004cc000,&page,&[1]).unwrap();
+        let malloc=alloc as *const () as u32;let release=free as *const () as u32;
+        let group=m.map_thunks(&LiveMemory::ui_group_code(200,4,0,[0,0],
+            Some([&malloc as *const u32 as u32,&release as *const u32 as u32])).unwrap()).unwrap();
+        let layout=m.map_thunks(&LiveMemory::menu_layout_code(200,1920,1080).unwrap()).unwrap();
+        let code=LiveMemory::menu_button_code(200,1920,1080,group,layout).unwrap();
+        let run:extern "fastcall" fn(u32)->u32=unsafe{std::mem::transmute(m.map_thunks(&code).unwrap())};
+        let old=[[1u8,2],[3,4]];
+        let mut hdr=[[0u32;14];2];
+        for (i,h) in hdr.iter_mut().enumerate(){
+            h[0]=2;h[1]=0x00010002;h[2]=0x2000;h[4]=old[i].as_ptr() as u32;h[13]=2;
+        }
+        let mut obj=[0u32;0x188/4];
+        obj[0]=0x004cc910;obj[0x34/4]=1;obj[0x14/4]=133;obj[0x18/4]=716;
+        obj[0x3c/4]=hdr[0].as_mut_ptr() as u32;obj[0xdc/4]=obj[0x3c/4];obj[0x16c/4]=obj[0x3c/4];
+        obj[0x150/4]=hdr[1].as_mut_ptr() as u32;obj[0x14c/4]=0.5f32.to_bits();
+        let before=obj;let original=hdr;
+        let mut new=[[0u8;8];2];
+        BUFS.with(|b|*b.borrow_mut()=vec![new[0].as_mut_ptr() as u32]);
+        run(obj.as_mut_ptr() as u32);
+        assert_eq!(obj,before);assert_eq!(hdr,original);
+        BUFS.with(|b|*b.borrow_mut()=new.iter_mut().rev().map(|p|p.as_mut_ptr() as u32).collect());
+        run(obj.as_mut_ptr() as u32);
+        assert_eq!(&obj[0xcc/4..0xdc/4],&[266,892,270,894]);
+        assert_eq!(obj[0x15c/4],2);assert_eq!(obj[0x160/4],2);
+        assert_eq!(obj[0x16c/4],obj[0x3c/4]);assert_eq!(obj[0x14c/4],0.5f32.to_bits());
+        assert_eq!(new,[[1,1,2,2,1,1,2,2],[3,3,4,4,3,3,4,4]]);
     }
 
     #[test]
