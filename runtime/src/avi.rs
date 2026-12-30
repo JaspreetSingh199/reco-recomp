@@ -2,8 +2,11 @@
 //!
 //! This module validates the RIFF/AVI envelope, iterates bounded chunks
 //! (including LIST children), parses `avih` plus `strl`/`strh`/`strf` stream
-//! metadata, and indexes `movi`/`rec ` sample locations. It intentionally does
-//! not parse `idx1` keyframes, decode samples or expose providers.
+//! metadata, indexes `movi`/`rec ` sample locations and resolves optional
+//! legacy `idx1` entries. It intentionally does not support OpenDML indexes,
+//! decode samples or expose providers.
+
+use std::collections::BTreeMap;
 
 const RIFF_HEADER_LEN: usize = 12;
 const CHUNK_HEADER_LEN: usize = 8;
@@ -39,12 +42,21 @@ pub enum AviError {
     InvalidSampleChunkId,
     InvalidStreamIndex,
     InvalidSampleChunkType,
+    DuplicateIdx1,
+    MalformedIdx1,
+    InvalidIndexOffset,
+    AmbiguousIndexOffset,
+    DuplicateIndexEntry,
+    MismatchedIndexEntry,
+    IndexEntryCountMismatch,
 }
 
 /// Maximum number of sample entries collected from a `movi` list.
 pub const MAX_SAMPLE_INDEX_ENTRIES: usize = 1_000_000;
 /// Maximum nesting depth of `LIST rec ` containers inside `LIST movi`.
 pub const MAX_MOVI_NESTING_DEPTH: usize = 8;
+/// Legacy `idx1` flag marking a keyframe.
+pub const AVIIF_KEYFRAME: u32 = 0x0000_0010;
 
 pub const AVIF_HASINDEX: u32 = 0x0000_0010;
 pub const AVIF_MUSTUSEINDEX: u32 = 0x0000_0020;
@@ -166,6 +178,16 @@ pub struct AviSample {
     /// Absolute offset of the sample payload from the start of the input.
     pub offset: usize,
     pub size: u32,
+    /// Matching legacy `idx1` flags, if an index is present.
+    pub index_flags: Option<u32>,
+}
+
+impl AviSample {
+    /// True when a video sample's matching `idx1` entry has `AVIIF_KEYFRAME`.
+    pub fn is_keyframe(&self) -> bool {
+        self.kind == SampleKind::Video
+            && matches!(self.index_flags, Some(flags) if flags & AVIIF_KEYFRAME != 0)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -373,13 +395,28 @@ pub fn parse_streams(data: &[u8]) -> Result<Vec<AviStream<'_>>, AviError> {
 }
 
 /// Collect video/audio sample locations from `LIST movi` in file order.
+///
+/// Optional root-level `idx1` chunks must describe exactly these samples.
+/// Index offsets are resolved relative to the `movi` list payload (at its
+/// `movi` FourCC), relative to the first child chunk, or as absolute file
+/// offsets. Ambiguous matches across these conventions are rejected.
 pub fn parse_samples(data: &[u8]) -> Result<Vec<AviSample>, AviError> {
     let streams = parse_streams(data)?;
     let file = parse_avi(data)?;
     let mut samples = Vec::new();
     let mut found_movi = false;
+    let mut movi_start = 0usize;
+    let mut movi_children_start = 0usize;
+    let mut idx1 = None;
     let mut chunks = file.chunks();
     while let Some(chunk) = chunks.next_chunk()? {
+        if &chunk.id == b"idx1" {
+            if idx1.is_some() {
+                return Err(AviError::DuplicateIdx1);
+            }
+            idx1 = Some(chunk.data);
+            continue;
+        }
         let Some(list) = chunk.as_list()? else {
             continue;
         };
@@ -390,10 +427,15 @@ pub fn parse_samples(data: &[u8]) -> Result<Vec<AviSample>, AviError> {
             return Err(AviError::DuplicateMoviList);
         }
         found_movi = true;
+        movi_start = chunk.data_offset;
+        movi_children_start = list.data_offset;
         collect_samples(&list, &streams, data.len(), &mut samples, 0)?;
     }
     if !found_movi {
         return Err(AviError::MissingMoviList);
+    }
+    if let Some(idx1) = idx1 {
+        apply_idx1(&mut samples, idx1, movi_start, movi_children_start)?;
     }
     Ok(samples)
 }
@@ -458,6 +500,7 @@ fn collect_samples(
             chunk_id: chunk.id,
             offset: chunk.data_offset,
             size,
+            index_flags: None,
         });
     }
     Ok(())
@@ -469,6 +512,80 @@ fn ensure_sample_capacity(current: usize) -> Result<(), AviError> {
     } else {
         Ok(())
     }
+}
+
+fn apply_idx1(
+    samples: &mut [AviSample],
+    data: &[u8],
+    movi_start: usize,
+    movi_children_start: usize,
+) -> Result<(), AviError> {
+    if data.len() % 16 != 0 {
+        return Err(AviError::MalformedIdx1);
+    }
+    if data.len() / 16 > MAX_SAMPLE_INDEX_ENTRIES {
+        return Err(AviError::SampleIndexLimit);
+    }
+    let mut by_header = BTreeMap::new();
+    for (sample_index, sample) in samples.iter().enumerate() {
+        let header_offset = sample
+            .offset
+            .checked_sub(CHUNK_HEADER_LEN)
+            .ok_or(AviError::ArithmeticOverflow)?;
+        by_header.insert(header_offset, sample_index);
+    }
+    for entry in data.chunks_exact(16) {
+        let id = [entry[0], entry[1], entry[2], entry[3]];
+        let flags = word_at(entry, 4);
+        let index_offset = word_at(entry, 8);
+        let index_size = word_at(entry, 12);
+        index_offset
+            .checked_add(index_size)
+            .ok_or(AviError::ArithmeticOverflow)?;
+        let offset =
+            usize::try_from(index_offset).map_err(|_| AviError::ArithmeticOverflow)?;
+        let mut overflow = false;
+        let mut matched = None;
+        for candidate in [
+            movi_start.checked_add(offset),
+            movi_children_start.checked_add(offset),
+            Some(offset),
+        ] {
+            let Some(candidate) = candidate else {
+                overflow = true;
+                continue;
+            };
+            let Some(&sample_index) = by_header.get(&candidate) else {
+                continue;
+            };
+            if let Some(previous) = matched {
+                if previous != sample_index {
+                    return Err(AviError::AmbiguousIndexOffset);
+                }
+            } else {
+                matched = Some(sample_index);
+            }
+        }
+        let Some(sample_index) = matched else {
+            return Err(if overflow {
+                AviError::ArithmeticOverflow
+            } else {
+                AviError::InvalidIndexOffset
+            });
+        };
+        let sample = &mut samples[sample_index];
+        if sample.index_flags.is_some() {
+            return Err(AviError::DuplicateIndexEntry);
+        }
+        if id != sample.chunk_id || index_size != sample.size {
+            return Err(AviError::MismatchedIndexEntry);
+        }
+        sample.index_flags = Some(flags);
+    }
+    if samples.iter().any(|sample| sample.index_flags.is_none()) {
+        return Err(AviError::IndexEntryCountMismatch);
+    }
+    Ok(())
 }
 
 fn decode_stream_header(data: &[u8]) -> Result<AviStreamHeader, AviError> {
@@ -1336,6 +1453,8 @@ mod tests {
             assert_eq!(&file[sample.offset..sample.offset + sample.size as usize], payload);
         }
         assert!(samples.windows(2).all(|pair| pair[0].offset < pair[1].offset));
+        assert!(samples.iter().all(|sample| sample.index_flags.is_none()));
+        assert!(!samples[0].is_keyframe());
     }
 
     #[test]
@@ -1399,5 +1518,227 @@ mod tests {
             Err(AviError::SampleIndexLimit)
         );
         assert_eq!(ensure_sample_capacity(MAX_SAMPLE_INDEX_ENTRIES - 1), Ok(()));
+    }
+
+    fn idx1_chunk(entries: &[([u8; 4], u32, u32, u32)]) -> Vec<u8> {
+        let mut data = Vec::new();
+        for (id, flags, offset, size) in entries {
+            data.extend_from_slice(id);
+            data.extend_from_slice(&flags.to_le_bytes());
+            data.extend_from_slice(&offset.to_le_bytes());
+            data.extend_from_slice(&size.to_le_bytes());
+        }
+        let mut chunk = Vec::new();
+        push_chunk(&mut chunk, b"idx1", &data);
+        chunk
+    }
+
+    fn movi_with_offsets(samples: &[([u8; 4], &[u8])]) -> (Vec<u8>, Vec<u32>) {
+        let mut payload = Vec::new();
+        payload.extend_from_slice(b"movi");
+        let mut offsets = Vec::new();
+        for (id, data) in samples {
+            offsets.push(payload.len() as u32);
+            push_chunk(&mut payload, id, data);
+        }
+        let mut chunk = Vec::new();
+        push_chunk(&mut chunk, b"LIST", &payload);
+        (chunk, offsets)
+    }
+
+    #[test]
+    fn avi_idx1_resolves_offsets_and_marks_video_keyframes() {
+        let strls = standard_video_audio_strls();
+        let hdrl = hdrl_list_chunk(&strls);
+        let specs: [([u8; 4], &[u8]); 4] = [
+            (*b"00dc", &b"V0"[..]),
+            (*b"01wb", &b"A0"[..]),
+            (*b"00db", &b"V1"[..]),
+            (*b"01wb", &b"A1"[..]),
+        ];
+        let (movi, offsets) = movi_with_offsets(&specs);
+        // Set the keyframe bit on an audio entry too to verify that only
+        // video samples report it as a decoded keyframe.
+        let flags = [AVIIF_KEYFRAME, AVIIF_KEYFRAME, 0, 0];
+        let mut entries: Vec<_> = specs
+            .iter()
+            .enumerate()
+            .map(|(i, (id, data))| (*id, flags[i], offsets[i], data.len() as u32))
+            .collect();
+        entries.reverse();
+        let file = avi_from_chunks(&[hdrl.clone(), movi.clone(), idx1_chunk(&entries)]);
+        let samples = parse_samples(&file).unwrap();
+        assert_eq!(samples.len(), 4);
+        assert_eq!(samples[0].chunk_id, *b"00dc");
+        assert_eq!(samples[0].index_flags, Some(AVIIF_KEYFRAME));
+        assert!(samples[0].is_keyframe());
+        assert_eq!(samples[1].index_flags, Some(AVIIF_KEYFRAME));
+        assert!(!samples[1].is_keyframe());
+        assert_eq!(samples[2].index_flags, Some(0));
+        assert!(!samples[2].is_keyframe());
+        assert_eq!(samples[3].index_flags, Some(0));
+        assert!(!samples[3].is_keyframe());
+    }
+
+    #[test]
+    fn avi_samples_without_idx1_keep_sequential_index() {
+        let strls = standard_video_audio_strls();
+        let file = avi_from_chunks(&[
+            hdrl_list_chunk(&strls),
+            movi_list_chunk(&[
+                sample_chunk(b"00dc", b"V0"),
+                sample_chunk(b"01wb", b"A0"),
+            ]),
+        ]);
+        let samples = parse_samples(&file).unwrap();
+        assert_eq!(samples.len(), 2);
+        assert_eq!(samples[0].stream_index, 0);
+        assert_eq!(samples[1].stream_index, 1);
+        assert!(samples.iter().all(|sample| sample.index_flags.is_none()));
+        assert!(samples.iter().all(|sample| !sample.is_keyframe()));
+    }
+
+    #[test]
+    fn avi_idx1_accepts_first_child_and_absolute_offset_conventions() {
+        let strls = standard_video_audio_strls();
+        let hdrl = hdrl_list_chunk(&strls);
+        let specs: [([u8; 4], &[u8]); 2] = [
+            (*b"00dc", &b"V0"[..]),
+            (*b"01wb", &b"A0"[..]),
+        ];
+        let (movi, offsets) = movi_with_offsets(&specs);
+
+        let first_child_entries: Vec<_> = specs
+            .iter()
+            .enumerate()
+            .map(|(i, (id, data))| {
+                (
+                    *id,
+                    if i == 0 { AVIIF_KEYFRAME } else { 0 },
+                    offsets[i] - 4,
+                    data.len() as u32,
+                )
+            })
+            .collect();
+        let file = avi_from_chunks(&[
+            hdrl.clone(),
+            movi.clone(),
+            idx1_chunk(&first_child_entries),
+        ]);
+        let samples = parse_samples(&file).unwrap();
+        assert_eq!(samples[0].index_flags, Some(AVIIF_KEYFRAME));
+        assert_eq!(samples[1].index_flags, Some(0));
+
+        let movi_absolute = RIFF_HEADER_LEN + hdrl.len() + CHUNK_HEADER_LEN;
+        let absolute_entries: Vec<_> = specs
+            .iter()
+            .enumerate()
+            .map(|(i, (id, data))| {
+                (
+                    *id,
+                    0,
+                    (movi_absolute as u32) + offsets[i],
+                    data.len() as u32,
+                )
+            })
+            .collect();
+        let file = avi_from_chunks(&[
+            hdrl,
+            movi,
+            idx1_chunk(&absolute_entries),
+        ]);
+        let samples = parse_samples(&file).unwrap();
+        assert_eq!(samples.len(), 2);
+        assert_eq!(samples[0].index_flags, Some(0));
+        assert_eq!(samples[1].index_flags, Some(0));
+    }
+
+    #[test]
+    fn avi_idx1_rejects_malformed_offsets_duplicates_and_ambiguity() {
+        let strls = standard_video_audio_strls();
+        let hdrl = hdrl_list_chunk(&strls);
+        let specs: [([u8; 4], &[u8]); 2] = [
+            (*b"00dc", &b"V0"[..]),
+            (*b"01wb", &b"A0"[..]),
+        ];
+        let (movi, offsets) = movi_with_offsets(&specs);
+        let valid_entries: Vec<_> = specs
+            .iter()
+            .enumerate()
+            .map(|(i, (id, data))| (*id, 0u32, offsets[i], data.len() as u32))
+            .collect();
+
+        let mut bad_idx = Vec::new();
+        push_chunk(&mut bad_idx, b"idx1", &[0u8; 15]);
+        assert_eq!(
+            parse_samples(&avi_from_chunks(&[hdrl.clone(), movi.clone(), bad_idx])),
+            Err(AviError::MalformedIdx1)
+        );
+
+        let valid_idx = idx1_chunk(&valid_entries);
+        assert_eq!(
+            parse_samples(&avi_from_chunks(&[
+                hdrl.clone(),
+                movi.clone(),
+                valid_idx.clone(),
+                valid_idx
+            ])),
+            Err(AviError::DuplicateIdx1)
+        );
+
+        let mut bad_offset = valid_entries.clone();
+        bad_offset[0].2 += 1;
+        let mut bad_id = valid_entries.clone();
+        bad_id[0].0 = *b"01wb";
+        let mut bad_size = valid_entries.clone();
+        bad_size[0].3 += 1;
+
+        for (entries, expected) in [
+            (bad_offset, AviError::InvalidIndexOffset),
+            (bad_id, AviError::MismatchedIndexEntry),
+            (bad_size, AviError::MismatchedIndexEntry),
+            (vec![valid_entries[0]], AviError::IndexEntryCountMismatch),
+            (
+                vec![valid_entries[0], valid_entries[0], valid_entries[1]],
+                AviError::DuplicateIndexEntry,
+            ),
+            (
+                vec![(*b"00dc", 0u32, u32::MAX, 1u32)],
+                AviError::ArithmeticOverflow,
+            ),
+        ] {
+            assert_eq!(
+                parse_samples(&avi_from_chunks(&[
+                    hdrl.clone(),
+                    movi.clone(),
+                    idx1_chunk(&entries)
+                ])),
+                Err(expected)
+            );
+        }
+
+        let hdrl_half = hdrl_list_chunk(&strls);
+        let movi_start = RIFF_HEADER_LEN + hdrl_half.len() + CHUNK_HEADER_LEN;
+        let mut ambiguous_movi = Vec::new();
+        ambiguous_movi.extend_from_slice(b"movi");
+        push_chunk(&mut ambiguous_movi, b"00dc", b"V0");
+        let junk_payload = movi_start - 18;
+        push_chunk(&mut ambiguous_movi, b"JUNK", &vec![0u8; junk_payload]);
+        push_chunk(&mut ambiguous_movi, b"00dc", b"V1");
+        let mut ambiguous_chunk = Vec::new();
+        push_chunk(&mut ambiguous_chunk, b"LIST", &ambiguous_movi);
+        let first_child_absolute = (movi_start + 4) as u32;
+        let entries = [
+            (*b"00dc", 0u32, first_child_absolute, 2u32),
+            (*b"00dc", 0u32, 4u32, 2u32),
+        ];
+        assert_eq!(
+            parse_samples(&avi_from_chunks(&[
+                hdrl_half,
+                ambiguous_chunk,
+                idx1_chunk(&entries),
+            ])),
+            Err(AviError::AmbiguousIndexOffset)
+        );
     }
 }
