@@ -5000,7 +5000,7 @@ recoil_timer_layout_end:
             Ok(())
         }
 
-        const MOVIE_AUDIO_SITES:[(u32,&'static [u8]);9]=[
+        const MOVIE_AUDIO_SITES:[(u32,&'static [u8]);12]=[
             (0x004641b7,&[0xc7,7,0,0,0,0,0x8b,0x46,0x38]),
             (0x00464209,&[0x89,0x86,0xc4,1,0,0]),
             (0x00464253,&[0x8b,0x86,0xe0,1,0,0]),
@@ -5010,6 +5010,9 @@ recoil_timer_layout_end:
             (0x0046435f,&[0x5f,0x5e,0x5b,0x59,0xc3]),
             (0x0046437c,&[0x89,0x86,0xd0,1,0,0]),
             (0x004a387f,&[0x8d,0x4c,0x24,0x0c,0x8b,0xf0]),
+            (0x004641f1,&[0x8b,0x44,0x24,0x0c,0x8b,0x1d,0xac,0xc4,0x4c,0]),
+            (0x00464261,&[0x8b,0x86,0x60,1,0,0]),
+            (0x00464307,&[0x0f,0xaf,0x86,0x68,1,0,0]),
         ];
         fn movie_audio_cleanup_code()->Vec<u8>{
             let mut code=Vec::new();
@@ -5031,6 +5034,44 @@ recoil_timer_layout_end:
         fn movie_audio_guard_code(stage:usize)->Vec<u8>{
             let (site,original)=Self::MOVIE_AUDIO_SITES[stage];
             if stage==6{return Self::movie_audio_cleanup_code();}
+            if stage>=9{
+                let mut code=Vec::new();
+                let mut failure=Vec::new();
+                let branch=|code:&mut Vec<u8>,failure:&mut Vec<usize>,op:u8|{
+                    code.extend([op,0]);failure.push(code.len()-1);
+                };
+                match stage {
+                    9=>{
+                        // The PCM format read by DirectSound has at least
+                        // 16 bytes. Bound allocation before calling calloc.
+                        code.extend(&original[..4]);
+                        code.extend([0x83,0xf8,16]);branch(&mut code,&mut failure,0x72);
+                        code.extend([0x3d,0,0,1,0]);branch(&mut code,&mut failure,0x77);
+                        code.extend(&original[4..]);
+                    }
+                    10=>{
+                        // Two equal, sample-aligned halves must fit the
+                        // existing 16 MiB DirectSound secondary-buffer limit.
+                        code.extend(original);
+                        code.extend([0x85,0xc0]);branch(&mut code,&mut failure,0x74);
+                        code.extend([0x3d,0,0,0x80,0]);branch(&mut code,&mut failure,0x77);
+                        code.extend([0x33,0xd2,0xf7,0xb6,0x68,1,0,0,0x85,0xd2]);
+                        branch(&mut code,&mut failure,0x75);
+                        code.extend(original);
+                    }
+                    11=>{
+                        // Signed sample-count multiplication must not
+                        // wrap or exceed the actual buffer provider limit.
+                        code.extend(original);branch(&mut code,&mut failure,0x70);
+                        code.extend([0x85,0xc0]);branch(&mut code,&mut failure,0x7e);
+                        code.extend([0x3d,0,0,0,1]);branch(&mut code,&mut failure,0x77);
+                    }
+                    _=>unreachable!(),
+                }
+                code.push(0x68);code.extend((site+original.len() as u32).to_le_bytes());code.push(0xc3);
+                for at in failure{code[at]=(code.len()-at-1) as u8;}
+                code.extend(Self::movie_audio_cleanup_code());return code;
+            }
             if stage==8{
                 // The movie-only sound factory has not constructed its local
                 // resource yet. On calloc failure return via its SEH epilogue.
@@ -7323,10 +7364,18 @@ recoil_timer_layout_end:
     fn movie_audio_guards_leave_unpublished_audio_silent_on_init_failure(){
         let cleanup=LiveMemory::movie_audio_cleanup_code();
         assert!(cleanup.ends_with(&[0xc7,0x86,0x30,1,0,0,0,0,0,0,0x5f,0x5e,0x5b,0x59,0xc3]));
-        for stage in 1..8{assert!(LiveMemory::movie_audio_guard_code(stage).ends_with(&cleanup));}
+        for stage in (1..8).chain(9..12){assert!(LiveMemory::movie_audio_guard_code(stage).ends_with(&cleanup));}
+        let format=LiveMemory::movie_audio_guard_code(9);
+        assert!(format.windows(3).any(|w|w==[0x83,0xf8,16]));
+        let ring=LiveMemory::movie_audio_guard_code(10);
+        assert!(ring.windows(5).any(|w|w==[0x3d,0,0,0x80,0]));
+        assert!(ring.windows(8).any(|w|w==[0xf7,0xb6,0x68,1,0,0,0x85,0xd2]));
+        let full=LiveMemory::movie_audio_guard_code(11);
+        assert_eq!(full[7],0x70);
+        assert!(full.windows(5).any(|w|w==[0x3d,0,0,0,1]));
         assert!(LiveMemory::movie_audio_guard_code(2).starts_with(&[0x9c,0x83,0xbe,0x68,1,0,0,0,0x7e]));
         let base=0x00464000u32;let mut image=vec![0u8;4096];
-        for (site,bytes) in LiveMemory::MOVIE_AUDIO_SITES.into_iter().take(8).chain([
+        for (site,bytes) in LiveMemory::MOVIE_AUDIO_SITES.into_iter().filter(|(site,_)|*site!=0x004a387f).chain([
             (0x00464202,&[0x83,0xc4,8][..]),(0x0046427b,&[0x83,0xc4,8][..]),
             (0x004642c7,&[0xe8,0x84,0xf5,3,0][..]),(0x00464325,&[0x83,0xc4,8][..]),
             (0x0046435c,&[0x83,0xc4,0x10][..]),(0x00464377,&[0xe8,0xd4,0xf4,3,0][..]),
