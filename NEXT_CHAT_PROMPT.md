@@ -4979,3 +4979,8 @@ Missing functionality:
 - No audio stream demux from AVI, MCI/CD playback, dialogue/music decoder, focus-aware movie audio or retail channel/ducking fixes.
 
 Exact next task (batch 102): add a standalone bounded read-only RIFF/AVI container parser plus synthetic AVI fixture regressions (stream header, sample table, frame offsets/sizes, malformed/truncated rejection); do not change the verified compressed-AVI open fallback, add proprietary codecs, or bundle media. P2 audio/movie checklist remains open.
+
+### P2 batch 102 — Bounded RIFF/AVI parsing foundation
+Added standalone `runtime/src/avi.rs` (registered as `mod avi`) with no dependencies and no provider changes. Parses the `RIFF`/`AVI ` envelope, iterates bounded chunks (8-byte headers, declared payload plus odd-byte pad), and exposes `LIST` containers as typed child iterators. Rejects short headers, wrong signatures, undersized RIFF sizes, truncated headers/payloads/padding, invalid LIST payloads and arithmetic overflow. Synthetic regressions cover padded chunks, nested LIST children, signature rejection, truncation and overflow. No stream metadata, frame indexing, codecs, provider integration, compilation or test execution. Existing AVIFIL32 failure behavior unchanged.
+
+Next: batch 103 bounded AVI stream metadata (`avih`/`strh`/`strf`) parsing over this iterator, fixtures only, still no codec/provider change.
