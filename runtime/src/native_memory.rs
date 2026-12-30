@@ -2581,20 +2581,28 @@ recoil_timer_layout_end:
             Ok(code)
         }
         pub(crate) fn install_sensor_half_edges(&mut self)->Result<(),String>{
-            let site=0x004103ffu32;
-            let expected=[0xe8,0x0c,0x09,0,0];
-            let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("sensor image missing")?;
-            let off=(site-base) as usize;
-            if off+5>*len||off%4096>4091||pages[off/4096]!=5||
-                unsafe{std::slice::from_raw_parts(site as *const u8,5)}!=expected.as_slice(){
-                return Err("sensor edge call signature mismatch".into());
+            // Both calls to 410d10 use full-resolution x/y/width/height.
+            // The second one is the map-bounds rebuild, reached after
+            // initial SENSOR setup; leaving it unpatched undoes the fix.
+            let sites=[(0x004103ffu32,[0xe8,0x0c,0x09,0,0]),
+                       (0x004100a9u32,[0xe8,0x62,0x0c,0,0])];
+            for (site,expected) in sites {
+                let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("sensor image missing")?;
+                let off=(site-base) as usize;
+                if off+5>*len||off%4096>4091||pages[off/4096]!=5||
+                    unsafe{std::slice::from_raw_parts(site as *const u8,5)}!=expected.as_slice(){
+                    return Err(format!("sensor edge call signature mismatch at {site:#x}"));
+                }
             }
             let thunk=self.map_thunks(&Self::sensor_edges_code(None)?)?;
-            let mut patch=[0xe8,0,0,0,0];
-            patch[1..].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
-            let page=(site&!4095) as *mut c_void;
+            // The two checked call sites share the same executable page.
+            let page=0x00410000usize as *mut c_void;
             if unsafe{mprotect(page,4096,3)}!=0{return Err("sensor edge code protection failed".into());}
-            unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,5);}
+            for (site,_) in sites {
+                let mut patch=[0xe8,0,0,0,0];
+                patch[1..].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
+                unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,5);}
+            }
             if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
             Ok(())
         }
@@ -3752,6 +3760,34 @@ recoil_timer_layout_end:
             assert_eq!(CALLS.with(|v|v.get()),u32::from(expected));
             assert_eq!((header[2],header[3]),if expected{(200,100)}else{(100,50)});
         }
+    }
+
+    #[test]
+    fn sensor_edge_installation_covers_initial_and_rebuild_call_atomically(){
+        let mut page=vec![0u8;4096];
+        let first=[0xe8,0x0c,0x09,0,0];
+        let second=[0xe8,0x62,0x0c,0,0];
+        page[0x3ff..0x404].copy_from_slice(&first);
+        page[0xa9..0xae].copy_from_slice(&second);
+        // A bad second signature must not leave the initial call patched.
+        {
+            let mut m=LiveMemory::default();
+            let mut bad=page.clone();bad[0xa9]=0x90;
+            m.map_image(0x00410000,&bad,&[5]).unwrap();
+            assert!(m.install_sensor_half_edges().is_err());
+            assert_eq!(unsafe{std::slice::from_raw_parts(0x004103ff as *const u8,5)},&first);
+        }
+        let mut m=LiveMemory::default();
+        m.map_image(0x00410000,&page,&[5]).unwrap();
+        m.install_sensor_half_edges().unwrap();
+        let destination=|site:u32|{
+            let bytes=unsafe{std::slice::from_raw_parts(site as *const u8,5)};
+            assert_eq!(bytes[0],0xe8);
+            (site+5).wrapping_add(u32::from_le_bytes(bytes[1..5].try_into().unwrap()))
+        };
+        let dst=destination(0x004103ff);
+        assert_ne!(dst,0x00410d10);
+        assert_eq!(dst,destination(0x004100a9));
     }
 
     #[test]
