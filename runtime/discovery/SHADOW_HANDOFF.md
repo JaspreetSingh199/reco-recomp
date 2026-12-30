@@ -3956,3 +3956,13 @@ P0 status (validation deferred):
 | Depth and occlusion | Partial | Exact export on NV/OES-capable targets; unsupported-driver fallback and practical fidelity/performance |
 
 8 Done, 8 Partial, 0 Pending (50%). Fish validation (deferred): `env RECOIL_D3D2_DEPTH_PACK=1 cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu --features interactive,d3d2-gpu-test depth16_readback_ -- --nocapture --test-threads=1`; repeat without flag and benchmark with `RECOIL_D3D2_DEPTH_PACK=0`. No compilation, regression execution, gameplay or CI run. No retail assets distributed; require legitimate owner-provided installation.
+
+
+### P0 batch 60 — clipped CPU text staging
+- [x] Window-DC DrawTextA now stages only the visible intersection of its clipping rectangle with the primary surface. Word wrapping, alignment and line origins still derive from the original bounds; memory DCs, full-surface clipping and DT_NOCLIP keep their existing bulk paths.
+- [x] Share existing packed pixel decoding/encoding with GetDC/ReleaseDC. Read only clipped packed rows, retain exact unchanged pixels and padding, and write only rows with changed color. No conversion of the rest of the frame for ordinary clipped labels. Empty/off-screen rectangles return layout height without framebuffer access.
+- [x] Regression source compares clipped right-aligned text at the bottom/right of a padded 32-bit primary against the bitmap DC raster, verifies untouched pixels/padding and off-screen text. Existing RGB565, paletted, masks, wrap and accelerator tests retained. No tests compiled or executed.
+- CPU HUD remains Partial: this integrates a safe CPU text composition/performance improvement, not proof of all CPU-painted retail objects or custom-screen geometry. Existing layout policies, software renderer, native/interpreter separation and original resolutions retained.
+
+P0 implementation status (validation deferred): 8 Done (widescreen backgrounds, weapon panel, health/shield, ammunition, timer, reticle, bitmap text, transparency); 8 Partial (HUD semantic anchoring, rear-view camera, CPU HUD, custom menus, mission briefing, hitboxes, Signal Lost, depth/occlusion); 0 Pending, 50% implementation-complete. Remaining dependencies as in batch 59.
+Deferred Fish regression: `cargo test --manifest-path runtime/Cargo.toml draw_text_`; `cargo test --manifest-path runtime/Cargo.toml draw_text_window_region_matches_bitmap_and_preserves_packed_padding`; repeat batch 59 exact depth regressions and compare CPU HUD/briefing at original and extended modes. No compilation, CI, gameplay, P1/P2 or retail asset distribution.

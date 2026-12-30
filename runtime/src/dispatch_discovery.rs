@@ -3107,6 +3107,11 @@ pub(crate) fn ddraw_surface_to_bgra(
     let raw = io
         .read_bytes_view(surface.pixels, raw_len)
         .map_err(DispatchError::GuestIo)?;
+    ddraw_decode_bgra(surface, palette, pitch, bytes_per_pixel, &raw)
+}
+
+fn ddraw_decode_bgra(surface: &DdrawSurface, palette: Option<&DdrawPalette>,
+    pitch: usize, bytes_per_pixel: usize, raw: &[u8]) -> Result<Vec<u8>, DispatchError> {
     let output_len = (surface.width as usize)
         .checked_mul(surface.height as usize)
         .and_then(|pixels| pixels.checked_mul(4))
@@ -3200,9 +3205,16 @@ fn ddraw_bgra_to_surface(
         .ok_or_else(|| DispatchError::GuestIo("surface buffer size overflow".into()))?;
     // GDI staging exposes color, not raw palette indices/unused bits. Preserve
     // the original packed bytes for any unchanged pixel and all row padding.
-    let wide_masks=if matches!(surface.bpp,24|32) {Some(ddraw_wide_rgb_masks(surface.pixel_format,surface.bpp)?)}else{None};
     let original_bgra = ddraw_surface_to_bgra(io, surface, palette)?;
     let mut output = io.read_bytes(surface.pixels, output_len).map_err(DispatchError::GuestIo)?;
+    ddraw_encode_bgra(surface, palette, pitch, bytes_per_pixel, &original_bgra, bgra, &mut output)?;
+    io.write_bytes(surface.pixels, &output).map_err(DispatchError::GuestIo)
+}
+
+fn ddraw_encode_bgra(surface: &DdrawSurface, palette: Option<&DdrawPalette>,
+    pitch: usize, bytes_per_pixel: usize, original_bgra: &[u8], bgra: &[u8],
+    output: &mut [u8]) -> Result<(), DispatchError> {
+    let wide_masks=if matches!(surface.bpp,24|32) {Some(ddraw_wide_rgb_masks(surface.pixel_format,surface.bpp)?)}else{None};
     for y in 0..surface.height as usize {
         for x in 0..surface.width as usize {
             let src = (y * surface.width as usize + x) * 4;
@@ -3262,8 +3274,73 @@ fn ddraw_bgra_to_surface(
             }
         }
     }
-    io.write_bytes(surface.pixels, &output)
-        .map_err(DispatchError::GuestIo)
+    Ok(())
+}
+
+// Stage only a clipped window-DC text rectangle. The compact shadow surface
+// uses the same pixel decoder/encoder as GetDC/ReleaseDC, without touching
+// other pixels, duplicate palette indices or padding in the backing surface.
+enum GdiWindowTextTarget {
+    Region(GdiTextRegion),
+    Full(DdrawSurface,Option<DdrawPalette>),
+}
+struct GdiTextRegion {
+    surface: DdrawSurface,
+    palette: Option<DdrawPalette>,
+    rows: Vec<u32>,
+    packed: Vec<u8>,
+    original: Vec<u8>,
+    bytes_per_pixel: usize,
+}
+impl GdiTextRegion {
+    fn read(io: &dyn GuestIo, mut surface: DdrawSurface, palette: Option<DdrawPalette>,
+        rect: (i32,i32,i32,i32)) -> Result<Self, DispatchError> {
+        let (left,top,right,bottom)=rect;
+        let bpp=ddraw_bpp_bytes(surface.bpp)? as usize;
+        let pitch=if surface.pitch==0 {ddraw_pitch(surface.width,surface.bpp)? as usize}
+            else {surface.pitch as usize};
+        let row_size=(surface.width as usize).checked_mul(bpp)
+            .ok_or_else(||DispatchError::GuestIo("GDI text row overflow".into()))?;
+        if pitch<row_size || surface.pixels==0 || left<0 || top<0 || right<=left || bottom<=top
+            || right as u32>surface.width || bottom as u32>surface.height {
+            return Err(DispatchError::GuestIo("invalid GDI text region".into()));
+        }
+        let span=(right-left) as usize*bpp;
+        let length=span.checked_mul((bottom-top) as usize)
+            .ok_or_else(||DispatchError::GuestIo("GDI text region overflow".into()))?;
+        let mut packed=Vec::with_capacity(length);
+        let mut rows=Vec::with_capacity((bottom-top) as usize);
+        for y in top..bottom {
+            let offset=(y as usize).checked_mul(pitch).and_then(|n|n.checked_add(left as usize*bpp))
+                .and_then(|n|u32::try_from(n).ok())
+                .and_then(|n|surface.pixels.checked_add(n))
+                .ok_or_else(||DispatchError::GuestIo("GDI text region address overflow".into()))?;
+            let end=u32::try_from(span).ok().and_then(|n|offset.checked_add(n))
+                .ok_or_else(||DispatchError::GuestIo("GDI text region end overflow".into()))?;
+            debug_assert!(end>offset);
+            packed.extend_from_slice(&io.read_bytes_view(offset,span).map_err(DispatchError::GuestIo)?);
+            rows.push(offset);
+        }
+        surface.width=(right-left) as u32;
+        surface.height=(bottom-top) as u32;
+        surface.pitch=u32::try_from(span).map_err(|_|DispatchError::GuestIo("GDI text region pitch overflow".into()))?;
+        let original=ddraw_decode_bgra(&surface,palette.as_ref(),span,bpp,&packed)?;
+        Ok(Self {surface,palette,rows,packed,original,bytes_per_pixel:bpp})
+    }
+    fn write(mut self, io: &mut dyn GuestIo, pixels: &[u8]) -> Result<(), DispatchError> {
+        let pitch=self.surface.pitch as usize;
+        ddraw_encode_bgra(&self.surface,self.palette.as_ref(),pitch,self.bytes_per_pixel,
+            &self.original,pixels,&mut self.packed)?;
+        let bgra_pitch=self.surface.width as usize*4;
+        for (row,&address) in self.rows.iter().enumerate() {
+            let color=row*bgra_pitch..(row+1)*bgra_pitch;
+            if self.original[color.clone()]!=pixels[color] {
+                io.write_bytes(address,&self.packed[row*pitch..(row+1)*pitch])
+                    .map_err(DispatchError::GuestIo)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 pub(crate) fn ddraw_surface_base(crt: &CrtState, handle: u32) -> Option<u32> {
@@ -5924,7 +6001,7 @@ fn gdi_draw_text(
     // Memory DCs draw into their selected 32-bit bitmap. Window DCs use the
     // guest's primary DirectDraw surface as their backing store, converted to
     // BGRA for rasterization and packed back through the surface's real masks.
-    let (target_width, target_height, mut pixels, bitmap_pixels, primary_surface) =
+    let (target_width, target_height, mut pixels, bitmap_pixels, primary_region) =
         if let Some(GdiObject::Bitmap(bitmap)) = crt.gdi_objects.get(&dc.bitmap) {
             if bitmap.bpp != 32 || bitmap.width <= 0 || bitmap.height <= 0 {
                 return Err(DispatchError::GuestIo(
@@ -5953,14 +6030,22 @@ fn gdi_draw_text(
                 return Ok(total_height as u32);
             }
             let palette = crt.ddraw.palettes.get(&surface.palette).cloned();
-            let pixels = ddraw_surface_to_bgra(io, &surface, palette.as_ref())?;
-            (
-                surface.width as i32,
-                surface.height as i32,
-                pixels,
-                None,
-                Some((surface, palette)),
-            )
+            let (width,height)=(surface.width as i32,surface.height as i32);
+            let rect=(bounds.0.max(0),bounds.1.max(0),bounds.2.min(width),bounds.3.min(height));
+            if flags&DT_NOCLIP!=0 || rect==(0,0,width,height) {
+                // Preserve the existing bulk path when arbitrary pixels can
+                // be touched (overhanging glyphs included) or the clip is full.
+                let pixels=ddraw_surface_to_bgra(io,&surface,palette.as_ref())?;
+                (width,height,pixels,None,Some(GdiWindowTextTarget::Full(surface,palette)))
+            } else {
+                if rect.2<=rect.0 || rect.3<=rect.1 {return Ok(total_height as u32);}
+                let region=GdiTextRegion::read(io,surface,palette,rect)?;
+                // Translate the original (not clipped) layout origin. Alignment
+                // and word wrapping are independent of the staging area.
+                bounds=(bounds.0.saturating_sub(rect.0),bounds.1.saturating_sub(rect.1),
+                    bounds.2.saturating_sub(rect.0),bounds.3.saturating_sub(rect.1));
+                (rect.2-rect.0,rect.3-rect.1,region.original.clone(),None,Some(GdiWindowTextTarget::Region(region)))
+            }
         } else {
             return Ok(total_height as u32);
         };
@@ -6087,8 +6172,11 @@ fn gdi_draw_text(
     if let Some(pixel_address) = bitmap_pixels {
         io.write_bytes(pixel_address, &pixels)
             .map_err(DispatchError::GuestIo)?;
-    } else if let Some((surface, palette)) = primary_surface {
-        ddraw_bgra_to_surface(io, &surface, &pixels, palette.as_ref())?;
+    } else if let Some(target) = primary_region {
+        match target {
+            GdiWindowTextTarget::Region(region)=>region.write(io,&pixels)?,
+            GdiWindowTextTarget::Full(surface,palette)=>ddraw_bgra_to_surface(io,&surface,&pixels,palette.as_ref())?,
+        }
     }
     Ok(total_height as u32)
 }
@@ -22262,6 +22350,64 @@ mod injected_command_tests {
             let value = u16::from_le_bytes([pixel[0], pixel[1]]);
             value & pixel_format.red_mask as u16 == pixel_format.red_mask as u16
         }));
+    }
+
+    #[test]
+    fn draw_text_window_region_matches_bitmap_and_preserves_packed_padding() {
+        let mut crt=CrtState::default();
+        let mut io=DdrawTestIo::new(0x8000);
+        let (width,height,pitch)=(31u32,24u32,132u32);
+        let address=0x1000;
+        let bitmap_address=0x3000;
+        let hdc=0x7010;
+        let surface_handle=0x7000;
+        let bitmap=0x7020;
+        let mem_dc=0x7030;
+        crt.ddraw.primary=surface_handle;
+        crt.ddraw.surfaces.insert(surface_handle,DdrawSurface {
+            width,height,pitch,bpp:32,pixel_format:ddraw_default_pixel_format(32),
+            caps:0,caps2:0,pixels:address,locked:false,lost:false,attached:Vec::new(),
+            palette:0,src_color_key:None,dest_color_key:None,is_primary:true,dc_count:0,
+        });
+        crt.gdi_objects.insert(bitmap,GdiObject::Bitmap(GdiBitmap{
+            width:width as i32,height:height as i32,bpp:32,pixels:bitmap_address,
+        }));
+        let dc=GdiDc{bitmap:0,hwnd:1,is_window_dc:true,font:0,text_color:0x00ffffff,bk_color:0,bk_mode:1};
+        crt.gdi_objects.insert(hdc,GdiObject::Dc(dc.clone()));
+        crt.gdi_objects.insert(mem_dc,GdiObject::Dc(GdiDc{bitmap,is_window_dc:false,..dc}));
+        let mut initial=vec![0xa5;(pitch*height) as usize];
+        for y in 0..height as usize {
+            for x in 0..width as usize {
+                let at=y*pitch as usize+x*4;
+                initial[at..at+4].copy_from_slice(&[9,8,7,0x42]);
+            }
+        }
+        io.write_bytes(address,&initial).unwrap();
+        io.write_bytes(bitmap_address,&[9,8,7,255].repeat((width*height) as usize)).unwrap();
+        // Right-aligned text near the bottom/right edge, clipped to the
+        // surface and to a rectangle whose origin is not zero.
+        let bounds=(7,11,35,25);
+        for handle in [hdc,mem_dc] {
+            assert_eq!(gdi_draw_text(&mut io,&crt,handle,b"AB",bounds,0,0x22).unwrap(),16);
+        }
+        let actual=io.read_bytes(address,initial.len()).unwrap();
+        let expected=io.read_bytes(bitmap_address,(width*height*4) as usize).unwrap();
+        assert!(expected.chunks_exact(4).any(|p|p==[255,255,255,255]));
+        for y in 0..height as usize {
+            for x in 0..width as usize {
+                let at=y*pitch as usize+x*4;
+                let src=(y*width as usize+x)*4;
+                assert_eq!(&actual[at..at+3],&expected[src..src+3]);
+                if x<7 || y<11 || expected[src..src+3]==[9,8,7] {
+                    assert_eq!(&actual[at..at+4],&initial[at..at+4]);
+                }
+            }
+            assert_eq!(&actual[y*pitch as usize+width as usize*4..(y+1)*pitch as usize],
+                &initial[y*pitch as usize+width as usize*4..(y+1)*pitch as usize]);
+        }
+        // A completely clipped rectangle performs no guest framebuffer I/O.
+        assert_eq!(gdi_draw_text(&mut io,&crt,hdc,b"AB",(40,2,50,20),0,0x20).unwrap(),16);
+        assert_eq!(io.read_bytes(address,initial.len()).unwrap(),actual);
     }
 
     #[test]
