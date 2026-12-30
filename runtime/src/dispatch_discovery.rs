@@ -764,6 +764,7 @@ pub struct CrtState {
     pub(crate) window_edit_selection:BTreeMap<u32,(usize,usize)>,
     hidden_dialogs: BTreeSet<u32>,
     pub(crate) modal_dialog: Option<ModalDialog>,
+    modal_owners:Vec<ModalDialog>,
     pub window_rect: BTreeMap<u32, (i32, i32, i32, i32)>,
     pub screensaver_active: bool,
     pub window_parent: BTreeMap<u32, u32>,
@@ -936,6 +937,7 @@ impl Default for CrtState {
             window_edit_selection:BTreeMap::new(),
             hidden_dialogs:BTreeSet::new(),
             modal_dialog:None,
+            modal_owners:Vec::new(),
             window_rect: BTreeMap::new(),
             screensaver_active: true,
             window_parent: BTreeMap::new(),
@@ -1275,7 +1277,12 @@ pub(crate) struct ModalDialog{
 /// The real modal loop runs only with a native interactive host. Reject
 /// unsupported controls before publishing HWNDs or invoking guest code.
 pub(crate) fn begin_modal_dialog(crt:&mut CrtState,io:&dyn GuestIo,args:&[u32])->Result<GuestCall,u32>{
-    if crt.modal_dialog.is_some(){return Err(50);}
+    // Permit the codec's owned About modal while its configuration
+    // modal remains active. No arbitrary unrelated modal or unbounded
+    // recursive guest/host call stack.
+    if let Some(active)=crt.modal_dialog.as_ref(){
+        if args[2]!=active.hwnd||active.result.is_some()||crt.modal_owners.len()>=3{return Err(50);}
+    }
     let module=if args[0]==0{crt.main_module_base}else{args[0]};
     if module==0||args[3]==0||(args[2]!=0&&!crt.window_proc.contains_key(&args[2])){return Err(87);}
     let key=ResourceKey::from_guest(io,args[1]).map_err(|_|87u32)?;
@@ -1291,6 +1298,7 @@ pub(crate) fn begin_modal_dialog(crt:&mut CrtState,io:&dyn GuestIo,args:&[u32])-
     if parent!=0{crt.window_enabled.insert(parent,false);}
     crt.window_visible.insert(hwnd,true);
     crt.focused_window=call.arguments[2];crt.foreground_window=hwnd;
+    if let Some(owner)=crt.modal_dialog.take(){crt.modal_owners.push(owner);}
     crt.modal_dialog=Some(ModalDialog{hwnd,result:None,parent,parent_enabled:enabled,focus,foreground});
     Ok(call)
 }
@@ -1302,6 +1310,7 @@ pub(crate) fn finish_modal_dialog(crt:&mut CrtState){
     if modal.parent!=0&&crt.window_proc.contains_key(&modal.parent){crt.window_enabled.insert(modal.parent,modal.parent_enabled);}
     crt.focused_window=if crt.window_proc.contains_key(&modal.focus){modal.focus}else{0};
     crt.foreground_window=if crt.window_proc.contains_key(&modal.foreground){modal.foreground}else{0};
+    crt.modal_dialog=crt.modal_owners.pop();
 }
 // Modal control updates share the exact state queried by SendMessageA,
 // IsDlgButtonChecked and GetDlgItemInt. Programmatic changes do not emit
@@ -12351,6 +12360,11 @@ impl GuestCallRegistry {
                 if !crt.window_proc.contains_key(&hwnd) {
                     return Ok(ProviderReturn::U32(0));
                 }
+                // Do not destroy a suspended modal while a synchronous
+                // child procedure is executing against its owner state.
+                if crt.modal_owners.iter().any(|m|m.hwnd==hwnd||m.parent==hwnd){
+                    crt.last_error=5;return Ok(ProviderReturn::U32(0));
+                }
                 // Remove hidden dialog roots owned by this window, including
                 // their controls, before removing the original parent.
                 let mut dialogs:Vec<u32>=crt.window_parent.iter().filter_map(|(&child,&parent)|
@@ -20105,8 +20119,22 @@ mod tests {
         assert_eq!(crt.window_enabled.get(&10),Some(&false));
         assert_eq!(crt.foreground_window,modal);
         assert!(begin_modal_dialog(&mut crt,&io,&frame.arguments).is_err());
+        let owner_focus=crt.focused_window;
+        let child=begin_modal_dialog(&mut crt,&io,&[base,102,modal,0x401000,43]).unwrap().arguments[0];
+        assert_eq!(crt.modal_dialog.as_ref().unwrap().hwnd,child);
+        assert_eq!(crt.window_enabled.get(&modal),Some(&false));
+        assert_eq!(crt.window_enabled.get(&10),Some(&false));
         let end=ImportIdentity::new("user32",ImportSymbol::Name("EndDialog".into()));
         let target=registry.target_address(&end).unwrap();
+        let nested_end=GuestCallFrame{return_address:0,ecx:0,argument_base:0,arguments:vec![child,1]};
+        assert_eq!(registry.invoke_with_io(&end,target,&nested_end,&mut crt,&mut io).unwrap(),ProviderReturn::U32(1));
+        finish_modal_dialog(&mut crt);
+        assert_eq!(crt.modal_dialog.as_ref().unwrap().hwnd,modal);
+        assert_eq!(crt.window_enabled.get(&modal),Some(&true));
+        assert_eq!(crt.window_enabled.get(&10),Some(&false));
+        assert_eq!(crt.focused_window,owner_focus);
+        assert_eq!(crt.foreground_window,modal);
+        assert!(!crt.window_proc.contains_key(&child));
         let end_frame=GuestCallFrame{return_address:0,ecx:0,argument_base:0,arguments:vec![modal,0xfffffffe]};
         assert_eq!(registry.invoke_with_io(&end,target,&end_frame,&mut crt,&mut io).unwrap(),ProviderReturn::U32(1));
         assert_eq!(crt.modal_dialog.as_ref().unwrap().result,Some(0xfffffffe));
