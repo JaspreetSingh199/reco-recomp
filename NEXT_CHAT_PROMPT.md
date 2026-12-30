@@ -4963,3 +4963,19 @@ cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu --
 env RECOIL_UI_SCALE=200 RECOIL_UI_TRACE=1 RECOIL_D3D2_DIAGNOSTIC=preserve RECOIL_SPRITE_OFFSET_FIX=1 fish runtime/tools/play_recoil.fish --frontend --hardware --fps 60 --render-resolution 1920x1080 --resolution 1920x1080
 ```
 Repeat hardware/software at original modes and 100% DPI, and test menus, options, difficulty and control changes, editable name/caret, briefing, gameplay HUD, objective tab, Target Window, Signal Lost, transparency and depth. Benchmark uncapped after correctness checks. No P1/P2, main, CI, bundled assets or architecture change. Legitimately acquired installed game required.
+
+### P2 batch 101 — Multimedia implementation audit
+Branch `work/native-x86`, starting HEAD `472282a`. Audit only; no multimedia implementation, compilation or execution.
+
+Existing functionality:
+- DirectSound legacy PCM: primary/device/buffer COM thunks, duplicate/refcounts, 8-bit unsigned/16-bit signed mono/stereo buffers, wrapped Lock/Unlock partial commits, independent cursors, play/stop/loop/status/position, volume/pan/frequency, mixing, focus mute and host gain through SDL queue.
+- WINMM: `timeGetTime`; `auxGet*` report no device; `mciSendCommandA` always reports `MCIERR_INVALID_DEVICE_ID` with optional trace; `mciGetErrorStringA` returns bounded messages.
+- AVIFIL32: lifecycle no-ops; `AVIStreamOpenFromFileA` resolves case-insensitive root/`Video/` assets, clears output, returns `AVIERR_UNSUPPORTED` for existing clips or `AVIERR_FILEOPEN` for missing; release no-op; info/format/read fail unsupported; length returns `u32::MAX`.
+- MSVFW32: `ICLocate` returns 0; `ICSendMessage`/`ICDecompress` return `ICERR_UNSUPPORTED`; `ICClose` returns 0.
+- Native DPI image thunks only scale already-decoded packed frames; no decoder. Movie fallback deliberately drives retail null-controller route.
+
+Missing functionality:
+- No RIFF/AVI container parsing, stream objects, sample tables, frame extraction or decoded video output; no Cinepak/Indeo5 decoder or host codec integration; no movie playback/skip path. No actual MCI/CD-audio transport (`mciSendString`, `waveOut*`, `mmio*`, `DrawDib*`, `PlaySound` providers absent where not imported).
+- No audio stream demux from AVI, MCI/CD playback, dialogue/music decoder, focus-aware movie audio or retail channel/ducking fixes.
+
+Exact next task (batch 102): add a standalone bounded read-only RIFF/AVI container parser plus synthetic AVI fixture regressions (stream header, sample table, frame offsets/sizes, malformed/truncated rejection); do not change the verified compressed-AVI open fallback, add proprietary codecs, or bundle media. P2 audio/movie checklist remains open.
