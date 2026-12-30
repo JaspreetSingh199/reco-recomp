@@ -1,9 +1,9 @@
 //! Bounded RIFF/AVI container primitives.
 //!
 //! This module validates the RIFF/AVI envelope, iterates bounded chunks
-//! (including LIST children) and parses the main `avih` header. It
-//! intentionally does not interpret AVI stream headers, index sample tables,
-//! decode frames or expose providers.
+//! (including LIST children), and parses `avih` plus `strl`/`strh`/`strf`
+//! stream metadata. It intentionally does not index sample tables, decode
+//! frames or expose providers.
 
 const RIFF_HEADER_LEN: usize = 12;
 const CHUNK_HEADER_LEN: usize = 8;
@@ -22,6 +22,16 @@ pub enum AviError {
     MalformedMainHeader,
     InvalidMainHeader,
     ArithmeticOverflow,
+    MissingStreamHeader,
+    DuplicateStreamHeader,
+    MissingStreamFormat,
+    DuplicateStreamFormat,
+    MalformedStreamHeader,
+    InvalidStreamHeader,
+    MalformedStreamFormat,
+    InvalidVideoFormat,
+    InvalidAudioFormat,
+    StreamCountMismatch,
 }
 
 pub const AVIF_HASINDEX: u32 = 0x0000_0010;
@@ -61,6 +71,73 @@ impl AviMainHeader {
     pub fn duration_micros(&self) -> u64 {
         u64::from(self.frame_duration_us) * u64::from(self.total_frames)
     }
+}
+
+const AVI_STREAM_HEADER_LEN: usize = 64;
+const BITMAP_INFO_HEADER_MIN_LEN: usize = 40;
+const WAVE_FORMAT_MIN_LEN: usize = 16;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AviStreamHeader {
+    pub stream_type: [u8; 4],
+    pub codec: [u8; 4],
+    pub flags: u32,
+    pub scale: u32,
+    pub rate: u32,
+    pub start: u32,
+    pub length: u32,
+    pub sample_size: u32,
+}
+
+impl AviStreamHeader {
+    pub fn duration_micros(&self) -> Option<u64> {
+        u64::from(self.length)
+            .checked_mul(u64::from(self.scale))?
+            .checked_mul(1_000_000)?
+            .checked_div(u64::from(self.rate))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BitmapInfoHeader<'a> {
+    pub header_size: u32,
+    pub width: i32,
+    pub height: i32,
+    pub planes: u16,
+    pub bit_count: u16,
+    pub compression: [u8; 4],
+    pub image_size: u32,
+    /// Bytes after the declared BITMAPINFOHEADER, preserving codec extras.
+    pub extra: &'a [u8],
+    /// Complete `strf` payload.
+    pub raw: &'a [u8],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaveFormat<'a> {
+    pub format_tag: u16,
+    pub channels: u16,
+    pub samples_per_second: u32,
+    pub avg_bytes_per_second: u32,
+    pub block_align: u16,
+    pub extra_size: u16,
+    /// Codec-specific bytes after WAVEFORMAT/WAVEFORMATEX header.
+    pub extra: &'a [u8],
+    /// Complete `strf` payload.
+    pub raw: &'a [u8],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StreamFormat<'a> {
+    Video(BitmapInfoHeader<'a>),
+    Audio(WaveFormat<'a>),
+    Other(&'a [u8]),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AviStream<'a> {
+    pub header: AviStreamHeader,
+    pub format: StreamFormat<'a>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,6 +246,10 @@ pub fn parse_avi(data: &[u8]) -> Result<RiffFile<'_>, AviError> {
 /// Locate `LIST hdrl` in a top-level AVI and parse its unique `avih` chunk.
 pub fn parse_main_header(data: &[u8]) -> Result<AviMainHeader, AviError> {
     let file = parse_avi(data)?;
+    parse_main_header_from_file(&file)
+}
+
+fn parse_main_header_from_file(file: &RiffFile<'_>) -> Result<AviMainHeader, AviError> {
     let mut chunks = file.chunks();
     let mut main = None;
     while let Some(chunk) = chunks.next_chunk()? {
@@ -190,6 +271,184 @@ pub fn parse_main_header(data: &[u8]) -> Result<AviMainHeader, AviError> {
         }
     }
     main.ok_or(AviError::MissingMainHeader)
+}
+
+/// Parse every `LIST strl` under `LIST hdrl` and check the declared stream count.
+pub fn parse_streams(data: &[u8]) -> Result<Vec<AviStream<'_>>, AviError> {
+    let file = parse_avi(data)?;
+    let main = parse_main_header_from_file(&file)?;
+    let mut streams = Vec::new();
+    let mut chunks = file.chunks();
+    while let Some(chunk) = chunks.next_chunk()? {
+        let Some(list) = chunk.as_list()? else {
+            continue;
+        };
+        if &list.list_type != b"hdrl" {
+            continue;
+        }
+        let mut children = list.chunks();
+        while let Some(child) = children.next_chunk()? {
+            let Some(strl) = child.as_list()? else {
+                continue;
+            };
+            if &strl.list_type != b"strl" {
+                continue;
+            }
+            let mut header = None;
+            let mut format_data = None;
+            let mut parts = strl.chunks();
+            while let Some(part) = parts.next_chunk()? {
+                if &part.id == b"strh" {
+                    if header.is_some() {
+                        return Err(AviError::DuplicateStreamHeader);
+                    }
+                    header = Some(decode_stream_header(part.data)?);
+                } else if &part.id == b"strf" {
+                    if format_data.is_some() {
+                        return Err(AviError::DuplicateStreamFormat);
+                    }
+                    format_data = Some(part.data);
+                }
+            }
+            let header = header.ok_or(AviError::MissingStreamHeader)?;
+            let format_data = format_data.ok_or(AviError::MissingStreamFormat)?;
+            let format = decode_stream_format(header.stream_type, format_data)?;
+            streams.push(AviStream { header, format });
+        }
+    }
+    if streams.len() != main.stream_count as usize {
+        return Err(AviError::StreamCountMismatch);
+    }
+    Ok(streams)
+}
+
+fn decode_stream_header(data: &[u8]) -> Result<AviStreamHeader, AviError> {
+    if data.len() != AVI_STREAM_HEADER_LEN {
+        return Err(AviError::MalformedStreamHeader);
+    }
+    let header = AviStreamHeader {
+        stream_type: [data[0], data[1], data[2], data[3]],
+        codec: [data[4], data[5], data[6], data[7]],
+        flags: word_at(data, 8),
+        scale: word_at(data, 20),
+        rate: word_at(data, 24),
+        start: word_at(data, 28),
+        length: word_at(data, 32),
+        sample_size: word_at(data, 44),
+    };
+    if header.stream_type == [0; 4]
+        || header.scale == 0
+        || header.rate == 0
+        || header.length == 0
+    {
+        return Err(AviError::InvalidStreamHeader);
+    }
+    header
+        .start
+        .checked_add(header.length)
+        .ok_or(AviError::ArithmeticOverflow)?;
+    header
+        .duration_micros()
+        .ok_or(AviError::ArithmeticOverflow)?;
+    Ok(header)
+}
+
+fn decode_stream_format<'a>(
+    stream_type: [u8; 4],
+    data: &'a [u8],
+) -> Result<StreamFormat<'a>, AviError> {
+    if &stream_type == b"vids" {
+        Ok(StreamFormat::Video(decode_video_format(data)?))
+    } else if &stream_type == b"auds" {
+        Ok(StreamFormat::Audio(decode_audio_format(data)?))
+    } else {
+        Ok(StreamFormat::Other(data))
+    }
+}
+
+fn decode_video_format<'a>(data: &'a [u8]) -> Result<BitmapInfoHeader<'a>, AviError> {
+    if data.len() < BITMAP_INFO_HEADER_MIN_LEN {
+        return Err(AviError::MalformedStreamFormat);
+    }
+    let header_size = word_at(data, 0);
+    if header_size < BITMAP_INFO_HEADER_MIN_LEN as u32 || header_size as usize > data.len() {
+        return Err(AviError::MalformedStreamFormat);
+    }
+    let width = word_at(data, 4) as i32;
+    let height = word_at(data, 8) as i32;
+    let planes = u16_at(data, 12);
+    let bit_count = u16_at(data, 14);
+    let compression = [data[16], data[17], data[18], data[19]];
+    let image_size = word_at(data, 20);
+    if width <= 0 || height == 0 || planes != 1 {
+        return Err(AviError::InvalidVideoFormat);
+    }
+    Ok(BitmapInfoHeader {
+        header_size,
+        width,
+        height,
+        planes,
+        bit_count,
+        compression,
+        image_size,
+        extra: &data[header_size as usize..],
+        raw: data,
+    })
+}
+
+fn decode_audio_format(data: &[u8]) -> Result<WaveFormat, AviError> {
+    if data.len() < WAVE_FORMAT_MIN_LEN || data.len() == WAVE_FORMAT_MIN_LEN + 1 {
+        return Err(AviError::MalformedStreamFormat);
+    }
+    let format_tag = u16_at(data, 0);
+    let channels = u16_at(data, 2);
+    let samples_per_second = word_at(data, 4);
+    let avg_bytes_per_second = word_at(data, 8);
+    let block_align = u16_at(data, 12);
+    if format_tag == 0
+        || channels == 0
+        || samples_per_second == 0
+        || avg_bytes_per_second == 0
+        || block_align == 0
+    {
+        return Err(AviError::InvalidAudioFormat);
+    }
+    let (extra_size, extra) = if data.len() == WAVE_FORMAT_MIN_LEN {
+        (0, &data[WAVE_FORMAT_MIN_LEN..])
+    } else {
+        let extra_size = u16_at(data, 16);
+        let end = WAVE_FORMAT_MIN_LEN
+            .checked_add(2)
+            .and_then(|base| base.checked_add(extra_size as usize))
+            .ok_or(AviError::SizeOverflow)?;
+        if end > data.len() {
+            return Err(AviError::MalformedStreamFormat);
+        }
+        (extra_size, &data[WAVE_FORMAT_MIN_LEN + 2..])
+    };
+    Ok(WaveFormat {
+        format_tag,
+        channels,
+        samples_per_second,
+        avg_bytes_per_second,
+        block_align,
+        extra_size,
+        extra,
+        raw: data,
+    })
+}
+
+fn u16_at(data: &[u8], offset: usize) -> u16 {
+    u16::from_le_bytes([data[offset], data[offset + 1]])
+}
+
+fn word_at(data: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes([
+        data[offset],
+        data[offset + 1],
+        data[offset + 2],
+        data[offset + 3],
+    ])
 }
 
 fn decode_main_header(data: &[u8]) -> Result<AviMainHeader, AviError> {
@@ -528,5 +787,303 @@ mod tests {
             parse_main_header(&single_avih_file(&overflow)),
             Err(AviError::ArithmeticOverflow)
         );
+    }
+
+    fn stream_header_bytes(
+        stream_type: &[u8; 4],
+        codec: &[u8; 4],
+        scale: u32,
+        rate: u32,
+        start: u32,
+        length: u32,
+        sample_size: u32,
+    ) -> Vec<u8> {
+        let mut out = vec![0u8; AVI_STREAM_HEADER_LEN];
+        out[0..4].copy_from_slice(stream_type);
+        out[4..8].copy_from_slice(codec);
+        out[20..24].copy_from_slice(&scale.to_le_bytes());
+        out[24..28].copy_from_slice(&rate.to_le_bytes());
+        out[28..32].copy_from_slice(&start.to_le_bytes());
+        out[32..36].copy_from_slice(&length.to_le_bytes());
+        out[44..48].copy_from_slice(&sample_size.to_le_bytes());
+        out
+    }
+
+    fn strl_chunk(parts: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+        let mut body = Vec::new();
+        for (id, data) in parts {
+            push_chunk(&mut body, id, data);
+        }
+        let mut list = Vec::new();
+        list.extend_from_slice(b"strl");
+        list.extend_from_slice(&body);
+        let mut chunk = Vec::new();
+        push_chunk(&mut chunk, b"LIST", &list);
+        chunk
+    }
+
+    fn avi_with_strls(stream_count: u32, strls: &[Vec<u8>]) -> Vec<u8> {
+        let avih = main_header_bytes(33_333, 0, 10, stream_count, 320, 240);
+        let mut hdrl = Vec::new();
+        push_chunk(&mut hdrl, b"avih", &avih);
+        for strl in strls {
+            hdrl.extend_from_slice(strl);
+        }
+        let mut list = Vec::new();
+        list.extend_from_slice(b"hdrl");
+        list.extend_from_slice(&hdrl);
+        let mut root = Vec::new();
+        push_chunk(&mut root, b"LIST", &list);
+        riff_avi(&root)
+    }
+
+    fn video_format_bytes(width: i32, height: i32, compression: &[u8; 4], extra: &[u8]) -> Vec<u8> {
+        let mut out = vec![0u8; BITMAP_INFO_HEADER_MIN_LEN];
+        out[0..4].copy_from_slice(&(BITMAP_INFO_HEADER_MIN_LEN as u32).to_le_bytes());
+        out[4..8].copy_from_slice(&width.to_le_bytes());
+        out[8..12].copy_from_slice(&height.to_le_bytes());
+        out[12..14].copy_from_slice(&1u16.to_le_bytes());
+        out[14..16].copy_from_slice(&24u16.to_le_bytes());
+        out[16..20].copy_from_slice(compression);
+        out[20..24].copy_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(extra);
+        out
+    }
+
+    fn audio_format_ex_bytes(
+        format_tag: u16,
+        channels: u16,
+        rate: u32,
+        avg_bytes: u32,
+        block_align: u16,
+        extra_size: u16,
+        extra: &[u8],
+    ) -> Vec<u8> {
+        let mut out = vec![0u8; WAVE_FORMAT_MIN_LEN + 2];
+        out[0..2].copy_from_slice(&format_tag.to_le_bytes());
+        out[2..4].copy_from_slice(&channels.to_le_bytes());
+        out[4..8].copy_from_slice(&rate.to_le_bytes());
+        out[8..12].copy_from_slice(&avg_bytes.to_le_bytes());
+        out[12..14].copy_from_slice(&block_align.to_le_bytes());
+        out[16..18].copy_from_slice(&extra_size.to_le_bytes());
+        out.extend_from_slice(extra);
+        out
+    }
+
+    fn single_stream_file(
+        stream_type: &[u8; 4],
+        codec: &[u8; 4],
+        scale: u32,
+        rate: u32,
+        start: u32,
+        length: u32,
+        sample_size: u32,
+        strf: &[u8],
+    ) -> Vec<u8> {
+        let strh = stream_header_bytes(stream_type, codec, scale, rate, start, length, sample_size);
+        let strl = strl_chunk(&[(b"strh", &strh), (b"strf", strf)]);
+        avi_with_strls(1, &[strl])
+    }
+
+    #[test]
+    fn avi_streams_parse_video_audio_and_preserve_format_extras() {
+        let video_strh = stream_header_bytes(b"vids", b"cvid", 1_001, 30_000, 0, 150, 0);
+        let video_strf = video_format_bytes(320, 240, b"cvid", b"codec-extra");
+        let video_strl = strl_chunk(&[(b"strh", &video_strh), (b"strf", &video_strf)]);
+
+        let audio_strh = stream_header_bytes(b"auds", b"PCM ", 1, 22_050, 5, 44_100, 4);
+        let audio_strf = audio_format_ex_bytes(1, 2, 22_050, 88_200, 4, 2, &[0xaa, 0xbb]);
+        let audio_strl = strl_chunk(&[(b"strh", &audio_strh), (b"strf", &audio_strf)]);
+
+        let mut old_wave = vec![0u8; WAVE_FORMAT_MIN_LEN];
+        old_wave[0..2].copy_from_slice(&1u16.to_le_bytes());
+        old_wave[2..4].copy_from_slice(&1u16.to_le_bytes());
+        old_wave[4..8].copy_from_slice(&8_000u32.to_le_bytes());
+        old_wave[8..12].copy_from_slice(&8_000u32.to_le_bytes());
+        old_wave[12..14].copy_from_slice(&1u16.to_le_bytes());
+        let audio2_strh = stream_header_bytes(b"auds", b"\0\0\0\0", 1, 8_000, 0, 8_000, 1);
+        let audio2_strl = strl_chunk(&[(b"strh", &audio2_strh), (b"strf", &old_wave)]);
+
+        let file = avi_with_strls(3, &[video_strl, audio_strl, audio2_strl]);
+        let streams = parse_streams(&file).unwrap();
+        assert_eq!(streams.len(), 3);
+
+        let video = &streams[0];
+        assert_eq!(video.header.stream_type, *b"vids");
+        assert_eq!(video.header.codec, *b"cvid");
+        assert_eq!(video.header.scale, 1_001);
+        assert_eq!(video.header.rate, 30_000);
+        assert_eq!(video.header.start, 0);
+        assert_eq!(video.header.length, 150);
+        assert_eq!(video.header.sample_size, 0);
+        assert_eq!(video.header.duration_micros(), Some(5_005_000));
+        match &video.format {
+            StreamFormat::Video(format) => {
+                assert_eq!(format.header_size, 40);
+                assert_eq!(format.width, 320);
+                assert_eq!(format.height, 240);
+                assert_eq!(format.planes, 1);
+                assert_eq!(format.bit_count, 24);
+                assert_eq!(format.compression, *b"cvid");
+                assert_eq!(format.extra, b"codec-extra");
+                assert_eq!(format.raw.len(), 40 + b"codec-extra".len());
+            }
+            _ => panic!("expected video format"),
+        }
+
+        let audio = &streams[1];
+        assert_eq!(audio.header.codec, *b"PCM ");
+        assert_eq!(audio.header.scale, 1);
+        assert_eq!(audio.header.rate, 22_050);
+        assert_eq!(audio.header.start, 5);
+        assert_eq!(audio.header.length, 44_100);
+        assert_eq!(audio.header.sample_size, 4);
+        assert_eq!(audio.header.duration_micros(), Some(2_000_000));
+        match &audio.format {
+            StreamFormat::Audio(format) => {
+                assert_eq!(format.format_tag, 1);
+                assert_eq!(format.channels, 2);
+                assert_eq!(format.samples_per_second, 22_050);
+                assert_eq!(format.avg_bytes_per_second, 88_200);
+                assert_eq!(format.block_align, 4);
+                assert_eq!(format.extra_size, 2);
+                assert_eq!(format.extra, &[0xaa, 0xbb]);
+                assert_eq!(format.raw.len(), 20);
+            }
+            _ => panic!("expected audio format"),
+        }
+
+        match &streams[2].format {
+            StreamFormat::Audio(format) => {
+                assert_eq!(format.extra_size, 0);
+                assert!(format.extra.is_empty());
+                assert_eq!(format.samples_per_second, 8_000);
+            }
+            _ => panic!("expected second audio format"),
+        }
+    }
+
+    #[test]
+    fn avi_streams_reject_missing_duplicate_and_count_mismatch() {
+        let strh = stream_header_bytes(b"vids", b"DIB ", 1, 30_000, 0, 10, 0);
+        let strf = video_format_bytes(32, 32, b"DIB ", &[]);
+
+        let missing_strh = strl_chunk(&[(b"strf", &strf)]);
+        assert_eq!(
+            parse_streams(&avi_with_strls(1, &[missing_strh])),
+            Err(AviError::MissingStreamHeader)
+        );
+        let missing_strf = strl_chunk(&[(b"strh", &strh)]);
+        assert_eq!(
+            parse_streams(&avi_with_strls(1, &[missing_strf])),
+            Err(AviError::MissingStreamFormat)
+        );
+        let duplicate_strh = strl_chunk(&[(b"strh", &strh), (b"strh", &strh), (b"strf", &strf)]);
+        assert_eq!(
+            parse_streams(&avi_with_strls(1, &[duplicate_strh])),
+            Err(AviError::DuplicateStreamHeader)
+        );
+        let duplicate_strf = strl_chunk(&[(b"strh", &strh), (b"strf", &strf), (b"strf", &strf)]);
+        assert_eq!(
+            parse_streams(&avi_with_strls(1, &[duplicate_strf])),
+            Err(AviError::DuplicateStreamFormat)
+        );
+
+        let valid = strl_chunk(&[(b"strh", &strh), (b"strf", &strf)]);
+        assert_eq!(
+            parse_streams(&avi_with_strls(2, &[valid.clone()])),
+            Err(AviError::StreamCountMismatch)
+        );
+        assert_eq!(
+            parse_streams(&avi_with_strls(1, &[])),
+            Err(AviError::StreamCountMismatch)
+        );
+        assert_eq!(
+            parse_streams(&avi_with_strls(1, &[valid.clone(), valid])),
+            Err(AviError::StreamCountMismatch)
+        );
+    }
+
+    #[test]
+    fn avi_streams_reject_malformed_headers_and_formats() {
+        let strf = video_format_bytes(32, 32, b"DIB ", &[]);
+        let valid_strh = stream_header_bytes(b"vids", b"DIB ", 1, 30_000, 0, 10, 0);
+
+        for length in [63usize, 65] {
+            let mut bad = valid_strh.clone();
+            bad.resize(length, 0);
+            let strl = strl_chunk(&[(b"strh", &bad), (b"strf", &strf)]);
+            assert_eq!(
+                parse_streams(&avi_with_strls(1, &[strl])),
+                Err(AviError::MalformedStreamHeader)
+            );
+        }
+
+        for bad in [
+            stream_header_bytes(b"\0\0\0\0", b"DIB ", 1, 30_000, 0, 10, 0),
+            stream_header_bytes(b"vids", b"DIB ", 0, 30_000, 0, 10, 0),
+            stream_header_bytes(b"vids", b"DIB ", 1, 0, 0, 10, 0),
+            stream_header_bytes(b"vids", b"DIB ", 1, 30_000, 0, 0, 0),
+        ] {
+            let strl = strl_chunk(&[(b"strh", &bad), (b"strf", &strf)]);
+            assert_eq!(
+                parse_streams(&avi_with_strls(1, &[strl])),
+                Err(AviError::InvalidStreamHeader)
+            );
+        }
+
+        let start_overflow = stream_header_bytes(b"vids", b"DIB ", 1, 30_000, u32::MAX, 1, 0);
+        let strl = strl_chunk(&[(b"strh", &start_overflow), (b"strf", &strf)]);
+        assert_eq!(
+            parse_streams(&avi_with_strls(1, &[strl])),
+            Err(AviError::ArithmeticOverflow)
+        );
+        let duration_overflow =
+            stream_header_bytes(b"vids", b"DIB ", u32::MAX, 1, 0, u32::MAX, 0);
+        let strl = strl_chunk(&[(b"strh", &duration_overflow), (b"strf", &strf)]);
+        assert_eq!(
+            parse_streams(&avi_with_strls(1, &[strl])),
+            Err(AviError::ArithmeticOverflow)
+        );
+
+        for bad_strf in [vec![0u8; 39], {
+            let mut bad = video_format_bytes(32, 32, b"DIB ", &[]);
+            bad[0..4].copy_from_slice(&39u32.to_le_bytes());
+            bad
+        }, {
+            let mut bad = video_format_bytes(32, 32, b"DIB ", &[]);
+            bad[0..4].copy_from_slice(&41u32.to_le_bytes());
+            bad
+        }] {
+            let file = single_stream_file(b"vids", b"DIB ", 1, 30_000, 0, 10, 0, &bad_strf);
+            assert_eq!(parse_streams(&file), Err(AviError::MalformedStreamFormat));
+        }
+
+        for (width, height, planes) in [(0, 32, 1), (32, 0, 1), (32, 32, 0)] {
+            let mut bad = video_format_bytes(width, height, b"DIB ", &[]);
+            bad[12..14].copy_from_slice(&(planes as u16).to_le_bytes());
+            let file = single_stream_file(b"vids", b"DIB ", 1, 30_000, 0, 10, 0, &bad);
+            assert_eq!(parse_streams(&file), Err(AviError::InvalidVideoFormat));
+        }
+
+        for bad_audio in [
+            vec![0u8; 15],
+            vec![0u8; 17],
+            audio_format_ex_bytes(1, 2, 22_050, 88_200, 4, 3, &[0, 0]),
+        ] {
+            let file = single_stream_file(b"auds", b"PCM ", 1, 22_050, 0, 100, 4, &bad_audio);
+            assert_eq!(parse_streams(&file), Err(AviError::MalformedStreamFormat));
+        }
+
+        for bad_audio in [
+            audio_format_ex_bytes(0, 2, 22_050, 88_200, 4, 0, &[]),
+            audio_format_ex_bytes(1, 0, 22_050, 88_200, 4, 0, &[]),
+            audio_format_ex_bytes(1, 2, 0, 88_200, 4, 0, &[]),
+            audio_format_ex_bytes(1, 2, 22_050, 0, 4, 0, &[]),
+            audio_format_ex_bytes(1, 2, 22_050, 88_200, 0, 0, &[]),
+        ] {
+            let file = single_stream_file(b"auds", b"PCM ", 1, 22_050, 0, 100, 4, &bad_audio);
+            assert_eq!(parse_streams(&file), Err(AviError::InvalidAudioFormat));
+        }
     }
 }

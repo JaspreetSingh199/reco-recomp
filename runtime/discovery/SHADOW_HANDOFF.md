@@ -4310,3 +4310,6 @@ Added `runtime/src/avi.rs` and registered `mod avi`. Standalone, dependency-free
 
 ### P2 batch 103 — AVI main header parsing
 Extended `runtime/src/avi.rs` with `parse_main_header`: walks top-level chunks, finds `LIST hdrl`, and decodes its single 56-byte `avih`. Exposes `AviMainHeader` (frame duration, total frames, stream count, width, height, flags and flag helpers/duration). Rejects missing/duplicate headers, wrong lengths, zero duration/frames/streams/dimensions and `width * height` overflow. Added synthetic fixtures for valid fields/flags, missing/duplicate headers, malformed lengths, zero fields and overflow. No stream headers, indices, codecs or AVIFIL32 provider changes; no compilation or test execution. Next: bounded stream header parsing.
+
+### P2 batch 104 — AVI stream metadata parsing
+Extended `runtime/src/avi.rs` with `parse_streams` over existing chunk iteration: validates `LIST hdrl`/`LIST strl`, unique `strh`/`strf` and main stream count; parses stream type, codec FourCC, scale/rate/start/length/sample size with timing/overflow checks; decodes `BITMAPINFOHEADER` and WAVEFORMAT/WAVEFORMATEX metadata while preserving full `strf` plus codec-specific extra bytes. Added synthetic multi-stream video/audio and malformed fixtures. No sample indexing, frame decode, codecs or AVIFIL32 provider changes; no compilation or tests executed.

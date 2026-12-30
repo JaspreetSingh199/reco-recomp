@@ -4989,3 +4989,8 @@ Next: batch 103 bounded AVI stream metadata (`avih`/`strh`/`strf`) parsing over 
 Extended `runtime/src/avi.rs` using the bounded chunk iterator to locate `LIST hdrl` and decode its unique 56-byte `avih`. `AviMainHeader` exposes frame duration, total frames, stream count, width, height, raw flags plus HASINDEX/MUSTUSEINDEX/ISINTERLEAVED/TRUSTCKTYPE helpers and checked duration calculation. Rejects missing/duplicate/malformed headers, zero duration/frames/streams/dimensions and width*height overflow. Synthetic fixtures cover traversal, fields/flags, missing/duplicate rejection, bad lengths, zero fields and multiplication overflow. No stream headers, sample indexing, codecs or provider changes; AVIFIL32 behavior unchanged. No compilation or tests run.
 
 Next: batch 104 bounded stream header/layout parsing with synthetic fixtures.
+
+### P2 batch 104 — AVI stream metadata parsing
+Extended `runtime/src/avi.rs` with `parse_streams`: walks `LIST hdrl` → `LIST strl`, requires unique `strh`/`strf`, validates declared stream count, parses 64-byte `strh` (type, codec FourCC, scale/rate/start/length/sample size), and rejects invalid timing/overflow. `StreamFormat` distinguishes `Video(BitmapInfoHeader)` and `Audio(WaveFormat)` (plus raw `Other`), preserving full `strf` bytes and trailing codec-specific extras. Video validates biSize/dimensions/planes; audio validates WAVEFORMAT/WAVEFORMATEX base fields and cbSize bounds. Added synthetic video/audio/malformed fixtures. No indexing, decode, codecs or provider integration; AVIFIL32 unchanged. No compilation/tests run.
+
+Next: batch 105 only after review, likely bounded stream-sample index parsing with fixtures.
