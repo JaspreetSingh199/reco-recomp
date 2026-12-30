@@ -1,0 +1,429 @@
+//! Bounded Video for Windows codec registry and HIC lifecycle foundation.
+//!
+//! Registration is explicit and opt-in: callers must provide a module base,
+//! a direct `DriverProc` entrypoint, and an executable-mapping predicate.
+//! This module never loads side DLLs, resolves imports, calls a proprietary
+//! `DriverProc`, or decodes frames. MSVFW32 providers use the registry only
+//! to decide whether a compatible decompressor handle may be allocated and
+//! to track its initialization/decompression lifecycle.
+
+use std::collections::BTreeMap;
+
+pub const fn fourcc(tag: &[u8; 4]) -> u32 {
+    u32::from_le_bytes(*tag)
+}
+
+pub const FOURCC_VIDC: u32 = fourcc(b"vidc");
+#[allow(dead_code)]
+pub const FOURCC_IV50: u32 = fourcc(b"IV50");
+pub const ICMODE_DECOMPRESS: u32 = 2;
+pub const ICM_DECOMPRESS_BEGIN: u32 = 0x400c;
+pub const ICM_DECOMPRESS_END: u32 = 0x400e;
+
+pub const ICERR_OK: u32 = 0;
+pub const ICERR_UNSUPPORTED: u32 = (-1i32) as u32;
+pub const ICERR_BADHANDLE: u32 = (-2i32) as u32;
+pub const ICERR_BADPARAM: u32 = (-3i32) as u32;
+pub const ICERR_NOTREADY: u32 = (-5i32) as u32;
+
+const FIRST_HIC_HANDLE: u32 = 0x7600_0000;
+const MAX_REGISTERED_CODECS: usize = 64;
+const MAX_OPEN_HIC: usize = 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VfwError {
+    InvalidCodec,
+    DriverProcNotExecutable,
+    DuplicateCodec,
+    RegistryFull,
+    InvalidHandle,
+    InvalidState,
+    FormatMismatch,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RegisteredCodec {
+    pub stream_type: u32,
+    pub handler: u32,
+    pub driver_proc: u32,
+    pub module_base: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VfwHandleState {
+    Located,
+    DecompressInitialized,
+    Decompressing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VfwHandle {
+    pub codec: RegisteredCodec,
+    pub input_format: u32,
+    pub output_format: u32,
+    pub state: VfwHandleState,
+}
+
+/// Shared MSVFW32 compatibility state stored in `CrtState`.
+#[derive(Debug)]
+pub struct VfwState {
+    codecs: BTreeMap<(u32, u32), RegisteredCodec>,
+    handles: BTreeMap<u32, VfwHandle>,
+    next_handle: u32,
+}
+
+impl Default for VfwState {
+    fn default() -> Self {
+        Self {
+            codecs: BTreeMap::new(),
+            handles: BTreeMap::new(),
+            next_handle: FIRST_HIC_HANDLE,
+        }
+    }
+}
+
+impl VfwState {
+    /// Explicit registration of a codec module whose direct `DriverProc`
+    /// export has been recovered from an already-authorised local PE image.
+    /// `is_executable` must use the existing guest image mapping permissions.
+    pub fn register_codec(
+        &mut self,
+        stream_type: u32,
+        handler: u32,
+        driver_proc: u32,
+        module_base: u32,
+        is_executable: impl FnOnce(u32) -> bool,
+    ) -> Result<(), VfwError> {
+        if stream_type == 0 || handler == 0 || module_base == 0 {
+            return Err(VfwError::InvalidCodec);
+        }
+        if driver_proc == 0 || !is_executable(driver_proc) {
+            return Err(VfwError::DriverProcNotExecutable);
+        }
+        let key = (stream_type, handler);
+        if self.codecs.contains_key(&key) {
+            return Err(VfwError::DuplicateCodec);
+        }
+        if self.codecs.len() >= MAX_REGISTERED_CODECS {
+            return Err(VfwError::RegistryFull);
+        }
+        self.codecs.insert(
+            key,
+            RegisteredCodec {
+                stream_type,
+                handler,
+                driver_proc,
+                module_base,
+            },
+        );
+        Ok(())
+    }
+
+    pub fn codec(&self, stream_type: u32, handler: u32) -> Option<&RegisteredCodec> {
+        self.codecs.get(&(stream_type, handler))
+    }
+
+    pub fn codec_count(&self) -> usize {
+        self.codecs.len()
+    }
+
+    /// Validate an `ICLocate` decompression request and allocate one bounded
+    /// synthetic HIC. No driver callback is executed.
+    pub fn locate(
+        &mut self,
+        stream_type: u32,
+        handler: u32,
+        mode: u32,
+        input_format: u32,
+        output_format: u32,
+    ) -> Option<u32> {
+        if stream_type != FOURCC_VIDC
+            || mode != ICMODE_DECOMPRESS
+            || handler == 0
+            || input_format == 0
+            || output_format == 0
+        {
+            return None;
+        }
+        let codec = *self.codecs.get(&(stream_type, handler))?;
+        if self.handles.len() >= MAX_OPEN_HIC
+            || self.handles.contains_key(&self.next_handle)
+        {
+            return None;
+        }
+        let handle = self.next_handle;
+        self.next_handle = handle.checked_add(4)?;
+        self.handles.insert(
+            handle,
+            VfwHandle {
+                codec,
+                input_format,
+                output_format,
+                state: VfwHandleState::Located,
+            },
+        );
+        Some(handle)
+    }
+
+    pub fn hic(&self, handle: u32) -> Option<&VfwHandle> {
+        self.handles.get(&handle)
+    }
+
+    pub fn active_hic(&self) -> usize {
+        self.handles.len()
+    }
+
+    pub fn release_hic(&mut self, handle: u32) -> bool {
+        self.handles.remove(&handle).is_some()
+    }
+
+    /// `ICM_DECOMPRESS_BEGIN` lifecycle transition. Format pointers must be
+    /// the ones accepted by `ICLocate`; no `DriverProc` message is sent.
+    pub fn begin_decompress(
+        &mut self,
+        handle: u32,
+        input_format: u32,
+        output_format: u32,
+    ) -> Result<(), VfwError> {
+        let entry = self
+            .handles
+            .get_mut(&handle)
+            .ok_or(VfwError::InvalidHandle)?;
+        if entry.state != VfwHandleState::Located {
+            return Err(VfwError::InvalidState);
+        }
+        if input_format != entry.input_format || output_format != entry.output_format {
+            return Err(VfwError::FormatMismatch);
+        }
+        entry.state = VfwHandleState::DecompressInitialized;
+        Ok(())
+    }
+
+    /// `ICM_DECOMPRESS_END` lifecycle transition. Returns the HIC to the
+    /// located state so it may be closed or initialized again.
+    pub fn end_decompress(&mut self, handle: u32) -> Result<(), VfwError> {
+        let entry = self
+            .handles
+            .get_mut(&handle)
+            .ok_or(VfwError::InvalidHandle)?;
+        if entry.state != VfwHandleState::DecompressInitialized {
+            return Err(VfwError::InvalidState);
+        }
+        entry.state = VfwHandleState::Located;
+        Ok(())
+    }
+
+    /// Check whether one decompression call could be dispatched.
+    pub fn ready_to_decompress(
+        &self,
+        handle: u32,
+        input_format: u32,
+        output_format: u32,
+    ) -> Result<(), VfwError> {
+        let entry = self.hic(handle).ok_or(VfwError::InvalidHandle)?;
+        if entry.state != VfwHandleState::DecompressInitialized {
+            return Err(VfwError::InvalidState);
+        }
+        if input_format != entry.input_format || output_format != entry.output_format {
+            return Err(VfwError::FormatMismatch);
+        }
+        Ok(())
+    }
+
+    /// Mark the start of a future frame decompression lifecycle. The current
+    /// batch has no driver-call or decode path, so providers do not advance
+    /// this state without executing an actual frame.
+    pub fn begin_frame(&mut self, handle: u32) -> Result<(), VfwError> {
+        let entry = self
+            .handles
+            .get_mut(&handle)
+            .ok_or(VfwError::InvalidHandle)?;
+        if entry.state != VfwHandleState::DecompressInitialized {
+            return Err(VfwError::InvalidState);
+        }
+        entry.state = VfwHandleState::Decompressing;
+        Ok(())
+    }
+
+    pub fn end_frame(&mut self, handle: u32) -> Result<(), VfwError> {
+        let entry = self
+            .handles
+            .get_mut(&handle)
+            .ok_or(VfwError::InvalidHandle)?;
+        if entry.state != VfwHandleState::Decompressing {
+            return Err(VfwError::InvalidState);
+        }
+        entry.state = VfwHandleState::DecompressInitialized;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FOURCC_VIDS: u32 = fourcc(b"vids");
+
+    #[test]
+    fn codec_registration_validates_driverproc_and_bounds_registry() {
+        let mut state = VfwState::default();
+        assert_eq!(state.codec_count(), 0);
+        assert_eq!(
+            state.register_codec(FOURCC_VIDC, FOURCC_IV50, 0, 0x1000_0000, |_| true),
+            Err(VfwError::DriverProcNotExecutable)
+        );
+        assert_eq!(
+            state.register_codec(FOURCC_VIDC, FOURCC_IV50, 0x1000_1000, 0x1000_0000, |_| false),
+            Err(VfwError::DriverProcNotExecutable)
+        );
+        assert_eq!(
+            state.register_codec(0, FOURCC_IV50, 0x1000_1000, 0x1000_0000, |_| true),
+            Err(VfwError::InvalidCodec)
+        );
+        assert_eq!(
+            state.register_codec(FOURCC_VIDC, 0, 0x1000_1000, 0x1000_0000, |_| true),
+            Err(VfwError::InvalidCodec)
+        );
+        assert_eq!(
+            state.register_codec(FOURCC_VIDC, FOURCC_IV50, 0x1000_1000, 0, |_| true),
+            Err(VfwError::InvalidCodec)
+        );
+        state
+            .register_codec(FOURCC_VIDC, FOURCC_IV50, 0x1000_1000, 0x1000_0000, |address| {
+                address == 0x1000_1000
+            })
+            .unwrap();
+        assert_eq!(state.codec_count(), 1);
+        assert_eq!(state.codec(FOURCC_VIDC, FOURCC_IV50).unwrap().driver_proc, 0x1000_1000);
+        assert_eq!(
+            state.register_codec(FOURCC_VIDC, FOURCC_IV50, 0x1000_1000, 0x1000_0000, |_| true),
+            Err(VfwError::DuplicateCodec)
+        );
+        for index in state.codec_count()..MAX_REGISTERED_CODECS {
+            state
+                .register_codec(
+                    FOURCC_VIDC,
+                    0x0100_0000 + index as u32,
+                    0x1000_2000 + index as u32,
+                    0x1000_0000,
+                    |_| true,
+                )
+                .unwrap();
+        }
+        assert_eq!(state.codec_count(), MAX_REGISTERED_CODECS);
+        assert_eq!(
+            state.register_codec(FOURCC_VIDC, 0x0200_0000, 0x2000_0000, 0x1000_0000, |_| true),
+            Err(VfwError::RegistryFull)
+        );
+    }
+
+    #[test]
+    fn locate_tracks_bounded_hic_lifecycle_and_release() {
+        let mut state = VfwState::default();
+        assert_eq!(
+            state.locate(FOURCC_VIDC, FOURCC_IV50, ICMODE_DECOMPRESS, 0x100, 0x200),
+            None
+        );
+        state
+            .register_codec(FOURCC_VIDC, FOURCC_IV50, 0x1000_1000, 0x1000_0000, |_| true)
+            .unwrap();
+        for (stream, handler, mode, input, output) in [
+            (FOURCC_VIDC, FOURCC_IV50, 1, 0x100, 0x200),
+            (FOURCC_VIDS, FOURCC_IV50, ICMODE_DECOMPRESS, 0x100, 0x200),
+            (FOURCC_VIDC, 0, ICMODE_DECOMPRESS, 0x100, 0x200),
+            (FOURCC_VIDC, FOURCC_IV50, ICMODE_DECOMPRESS, 0, 0x200),
+            (FOURCC_VIDC, FOURCC_IV50, ICMODE_DECOMPRESS, 0x100, 0),
+        ] {
+            assert_eq!(state.locate(stream, handler, mode, input, output), None);
+        }
+        assert_eq!(state.active_hic(), 0);
+        let handle = state
+            .locate(FOURCC_VIDC, FOURCC_IV50, ICMODE_DECOMPRESS, 0x100, 0x200)
+            .unwrap();
+        assert_eq!(handle, FIRST_HIC_HANDLE);
+        assert_eq!(state.active_hic(), 1);
+        assert_eq!(state.hic(handle).unwrap().state, VfwHandleState::Located);
+
+        assert_eq!(
+            state.begin_decompress(handle, 0x200, 0x100),
+            Err(VfwError::FormatMismatch)
+        );
+        assert_eq!(state.hic(handle).unwrap().state, VfwHandleState::Located);
+        state.begin_decompress(handle, 0x100, 0x200).unwrap();
+        assert_eq!(
+            state.hic(handle).unwrap().state,
+            VfwHandleState::DecompressInitialized
+        );
+        assert_eq!(
+            state.begin_decompress(handle, 0x100, 0x200),
+            Err(VfwError::InvalidState)
+        );
+        state.ready_to_decompress(handle, 0x100, 0x200).unwrap();
+        assert_eq!(
+            state.ready_to_decompress(handle, 0x100, 0x300),
+            Err(VfwError::FormatMismatch)
+        );
+        state.begin_frame(handle).unwrap();
+        assert_eq!(state.hic(handle).unwrap().state, VfwHandleState::Decompressing);
+        assert_eq!(
+            state.begin_frame(handle),
+            Err(VfwError::InvalidState)
+        );
+        assert_eq!(
+            state.ready_to_decompress(handle, 0x100, 0x200),
+            Err(VfwError::InvalidState)
+        );
+        state.end_frame(handle).unwrap();
+        assert_eq!(
+            state.hic(handle).unwrap().state,
+            VfwHandleState::DecompressInitialized
+        );
+        state.end_decompress(handle).unwrap();
+        assert_eq!(state.hic(handle).unwrap().state, VfwHandleState::Located);
+        assert_eq!(
+            state.end_decompress(handle),
+            Err(VfwError::InvalidState)
+        );
+        assert!(state.release_hic(handle));
+        assert!(!state.release_hic(handle));
+        assert_eq!(state.active_hic(), 0);
+        assert_eq!(
+            state.ready_to_decompress(handle, 0x100, 0x200),
+            Err(VfwError::InvalidHandle)
+        );
+        for method in [0u8, 1, 2, 3, 4] {
+            let result = match method {
+                0 => state.begin_decompress(handle, 0x100, 0x200),
+                1 => state.end_decompress(handle),
+                2 => state.ready_to_decompress(handle, 0x100, 0x200),
+                3 => state.begin_frame(handle),
+                _ => state.end_frame(handle),
+            };
+            assert_eq!(result, Err(VfwError::InvalidHandle));
+        }
+    }
+
+    #[test]
+    fn locate_enforces_bounded_hic_capacity() {
+        let mut state = VfwState::default();
+        state
+            .register_codec(FOURCC_VIDC, FOURCC_IV50, 0x1000_1000, 0x1000_0000, |_| true)
+            .unwrap();
+        for _ in 0..MAX_OPEN_HIC {
+            assert!(state
+                .locate(FOURCC_VIDC, FOURCC_IV50, ICMODE_DECOMPRESS, 0x100, 0x200)
+                .is_some());
+        }
+        assert_eq!(state.active_hic(), MAX_OPEN_HIC);
+        assert_eq!(
+            state.locate(FOURCC_VIDC, FOURCC_IV50, ICMODE_DECOMPRESS, 0x100, 0x200),
+            None
+        );
+        let first = FIRST_HIC_HANDLE;
+        assert!(state.release_hic(first));
+        assert!(state
+            .locate(FOURCC_VIDC, FOURCC_IV50, ICMODE_DECOMPRESS, 0x100, 0x200)
+            .is_some());
+        assert_eq!(state.active_hic(), MAX_OPEN_HIC);
+    }
+}

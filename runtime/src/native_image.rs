@@ -291,6 +291,24 @@ fn parse_native_forwarder(value:&str)->Result<(String,crate::pe::Symbol),String>
 }
 
 #[cfg(all(target_os="linux",target_arch="x86",feature="discovery-dispatch"))]
+fn explicit_msvfw_codec_from_env()->Result<Option<(String,u32,u32)>,String>{
+    let Some(value)=std::env::var_os("RECOIL_MSVFW_CODEC")else{return Ok(None);};
+    let value=value.into_string().map_err(|_|"invalid RECOIL_MSVFW_CODEC encoding")?;
+    let mut fields=value.split(':');
+    let module=fields.next().filter(|module|!module.is_empty() && !module.contains(['/','\\']))
+        .ok_or("RECOIL_MSVFW_CODEC requires an explicit supplied module filename")?;
+    let parse_fourcc=|field:&str|->Result<u32,String>{
+        let bytes=field.as_bytes();
+        if bytes.len()!=4{return Err("RECOIL_MSVFW_CODEC requires 4-character FourCC fields".into());}
+        Ok(u32::from_le_bytes([bytes[0],bytes[1],bytes[2],bytes[3]]))
+    };
+    let stream_type=parse_fourcc(fields.next().ok_or("RECOIL_MSVFW_CODEC missing stream type FourCC")?)?;
+    let handler=parse_fourcc(fields.next().ok_or("RECOIL_MSVFW_CODEC missing handler FourCC")?)?;
+    if fields.next().is_some(){return Err("RECOIL_MSVFW_CODEC has extra fields".into());}
+    Ok(Some((module.to_ascii_lowercase(),stream_type,handler)))
+}
+
+#[cfg(all(target_os="linux",target_arch="x86",feature="discovery-dispatch"))]
 fn resolve_native_export(sources:&std::collections::BTreeMap<String,Vec<u8>>,
     d:&mut crate::native_memory::NativeDispatch,module:&str,symbol:&crate::pe::Symbol)->Result<Option<u32>,String>{
     use crate::pe::{Symbol,ExportResolution};
@@ -464,6 +482,13 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
                 d.register_export(image.preferred_base,format!("\0#{ordinal}"),image.preferred_base.checked_add(rva).ok_or("export overflow")?);
             }
         }
+    }
+    if let Some((module,stream_type,handler))=explicit_msvfw_codec_from_env()?{
+        if !sources.contains_key(&module){
+            return Err("RECOIL_MSVFW_CODEC module must be explicitly supplied".into());
+        }
+        d.register_msvfw_codec_export(&module,"DriverProc",stream_type,handler)?;
+        println!("NATIVE_MSVFW_CODEC module={module} stream={stream_type:#010x} handler={handler:#010x} execution=deferred");
     }
     let mut hud_scale=100;
     let mut hud_height=480;

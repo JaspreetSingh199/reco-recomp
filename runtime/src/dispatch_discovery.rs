@@ -659,6 +659,7 @@ pub struct VirtualRegion {
 pub struct CrtState {
     pub audio: audio::AudioState,
     pub avi: crate::avi::AviState,
+    pub msvfw: crate::vfw::VfwState,
     #[cfg(feature = "d3d2-prototype")]
     pub d3d2: Option<crate::d3d2::GuestAdapter>,
     /// Main-thread COM apartment initialization reference count.
@@ -826,6 +827,7 @@ impl Default for CrtState {
         Self {
             audio: audio::AudioState::default(),
             avi: crate::avi::AviState::default(),
+            msvfw: crate::vfw::VfwState::default(),
             #[cfg(feature = "d3d2-prototype")]
             d3d2: None,
             com_init_count: 0,
@@ -13635,11 +13637,76 @@ impl GuestCallRegistry {
                 }
                 Ok(ProviderReturn::U32(0))
             }
-            InternalProvider::MsvfwICClose => Ok(ProviderReturn::U32(0)),
-            InternalProvider::MsvfwICSendMessage | InternalProvider::MsvfwICDecompress => {
-                Ok(ProviderReturn::U32(ICERR_UNSUPPORTED))
+            InternalProvider::MsvfwICClose => {
+                let handle = frame.arguments[0];
+                crt.msvfw.release_hic(handle);
+                Ok(ProviderReturn::U32(0))
             }
-            InternalProvider::MsvfwICLocate => Ok(ProviderReturn::U32(0)),
+            InternalProvider::MsvfwICSendMessage => {
+                let handle = frame.arguments[0];
+                let message = frame.arguments[1];
+                let first = frame.arguments[2];
+                let second = frame.arguments[3];
+                let result = match message {
+                    crate::vfw::ICM_DECOMPRESS_BEGIN => crt
+                        .msvfw
+                        .begin_decompress(handle, first, second)
+                        .map_or_else(msvfw_error_result, |_| crate::vfw::ICERR_OK),
+                    crate::vfw::ICM_DECOMPRESS_END => crt
+                        .msvfw
+                        .end_decompress(handle)
+                        .map_or_else(msvfw_error_result, |_| crate::vfw::ICERR_OK),
+                    _ if crt.msvfw.hic(handle).is_some() => crate::vfw::ICERR_UNSUPPORTED,
+                    _ => crate::vfw::ICERR_BADHANDLE,
+                };
+                Ok(ProviderReturn::U32(result))
+            }
+            InternalProvider::MsvfwICDecompress => {
+                let handle = frame.arguments[0];
+                let flags = frame.arguments[1];
+                let input_format = frame.arguments[2];
+                let input_data = frame.arguments[3];
+                let output_format = frame.arguments[4];
+                let output_data = frame.arguments[5];
+                let result = match crt
+                    .msvfw
+                    .ready_to_decompress(handle, input_format, output_format)
+                {
+                    Err(error) => msvfw_error_result(error),
+                    Ok(()) => {
+                        if flags != 0
+                            || input_data == 0
+                            || output_data == 0
+                            || !validate_vfw_bitmap_header(io, input_format)?
+                            || !validate_vfw_bitmap_header(io, output_format)?
+                        {
+                            crate::vfw::ICERR_BADPARAM
+                        } else {
+                            // DriverProc execution and frame decoding are
+                            // deliberately deferred; fail closed until then.
+                            crate::vfw::ICERR_UNSUPPORTED
+                        }
+                    }
+                };
+                Ok(ProviderReturn::U32(result))
+            }
+            InternalProvider::MsvfwICLocate => {
+                let stream_type = frame.arguments[0];
+                let handler = frame.arguments[1];
+                let input_format = frame.arguments[2];
+                let output_format = frame.arguments[3];
+                let mode = frame.arguments[4];
+                if !validate_vfw_bitmap_header(io, input_format)?
+                    || !validate_vfw_bitmap_header(io, output_format)?
+                {
+                    return Ok(ProviderReturn::U32(0));
+                }
+                let handle = crt
+                    .msvfw
+                    .locate(stream_type, handler, mode, input_format, output_format)
+                    .unwrap_or(0);
+                Ok(ProviderReturn::U32(handle))
+            }
             InternalProvider::CrtSplitpath => {
                 let path_pointer = frame.arguments[0];
                 let drive_out = frame.arguments[1];
@@ -15457,6 +15524,39 @@ pub fn register_bootstrap_msvfw32(registry: &mut GuestCallRegistry) -> Result<()
         )?;
     }
     Ok(())
+}
+
+fn msvfw_error_result(error: crate::vfw::VfwError) -> u32 {
+    use crate::vfw::VfwError;
+    match error {
+        VfwError::InvalidHandle => crate::vfw::ICERR_BADHANDLE,
+        VfwError::InvalidState => crate::vfw::ICERR_NOTREADY,
+        VfwError::FormatMismatch => crate::vfw::ICERR_BADPARAM,
+        VfwError::InvalidCodec
+        | VfwError::DriverProcNotExecutable
+        | VfwError::DuplicateCodec
+        | VfwError::RegistryFull => crate::vfw::ICERR_UNSUPPORTED,
+    }
+}
+
+fn validate_vfw_bitmap_header(
+    io: &dyn GuestIo,
+    pointer: u32,
+) -> Result<bool, DispatchError> {
+    if pointer == 0 {
+        return Ok(false);
+    }
+    let header = io.read_bytes(pointer, 40).map_err(DispatchError::GuestIo)?;
+    let size = u32::from_le_bytes(header[0..4].try_into().unwrap());
+    let width = i32::from_le_bytes(header[4..8].try_into().unwrap());
+    let height = i32::from_le_bytes(header[8..12].try_into().unwrap());
+    let planes = u16::from_le_bytes(header[12..14].try_into().unwrap());
+    let bit_count = u16::from_le_bytes(header[14..16].try_into().unwrap());
+    Ok(size >= 40
+        && width > 0
+        && height != 0
+        && planes == 1
+        && matches!(bit_count, 1 | 4 | 8 | 16 | 24 | 32))
 }
 
 pub fn register_bootstrap_dsound(registry: &mut GuestCallRegistry) -> Result<(), String> {
@@ -25405,6 +25505,408 @@ mod injected_command_tests {
         assert_eq!(
             dinput_device_method(25, &poll, &mut crt, &mut io).unwrap(),
             ProviderReturn::U32(DI_OK)
+        );
+    }
+
+    fn msvfw_test_header(
+        size: u32,
+        width: i32,
+        height: i32,
+        planes: u16,
+        bit_count: u16,
+    ) -> [u8; 40] {
+        let mut header = [0u8; 40];
+        header[0..4].copy_from_slice(&size.to_le_bytes());
+        header[4..8].copy_from_slice(&width.to_le_bytes());
+        header[8..12].copy_from_slice(&height.to_le_bytes());
+        header[12..14].copy_from_slice(&planes.to_le_bytes());
+        header[14..16].copy_from_slice(&bit_count.to_le_bytes());
+        header
+    }
+
+    fn msvfw_test_frame(arguments: Vec<u32>) -> GuestCallFrame {
+        GuestCallFrame {
+            return_address: 0x0040_1000,
+            ecx: 0,
+            argument_base: 0,
+            arguments,
+        }
+    }
+
+    #[test]
+    fn msvfw32_fails_closed_without_registered_codec_and_rejects_invalid_inputs() {
+        use crate::vfw::{
+            FOURCC_IV50, FOURCC_VIDC, ICERR_BADHANDLE, ICMODE_DECOMPRESS,
+        };
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_msvfw32(&mut registry).unwrap();
+        let locate_id =
+            ImportIdentity::new("MSVFW32.dll", ImportSymbol::Name("ICLocate".into()));
+        let send_id =
+            ImportIdentity::new("MSVFW32.dll", ImportSymbol::Name("ICSendMessage".into()));
+        let decompress_id =
+            ImportIdentity::new("MSVFW32.dll", ImportSymbol::Name("ICDecompress".into()));
+        let close_id =
+            ImportIdentity::new("MSVFW32.dll", ImportSymbol::Name("ICClose".into()));
+        let locate_target = registry.target_address(&locate_id).unwrap();
+        let send_target = registry.target_address(&send_id).unwrap();
+        let decompress_target = registry.target_address(&decompress_id).unwrap();
+        let close_target = registry.target_address(&close_id).unwrap();
+        let mut crt = CrtState::default();
+        let mut io = DdrawTestIo::new(0x1000);
+        io.write_bytes(0x100, &msvfw_test_header(40, 320, 240, 1, 24))
+            .unwrap();
+        io.write_bytes(0x200, &msvfw_test_header(40, 320, 240, 1, 24))
+            .unwrap();
+        let locate = msvfw_test_frame(vec![
+            FOURCC_VIDC,
+            FOURCC_IV50,
+            0x100,
+            0x200,
+            ICMODE_DECOMPRESS,
+        ]);
+        assert_eq!(
+            registry
+                .invoke_with_io(&locate_id, locate_target, &locate, &mut crt, &mut io)
+                .unwrap(),
+            ProviderReturn::U32(0)
+        );
+        assert_eq!(crt.msvfw.codec_count(), 0);
+        assert_eq!(crt.msvfw.active_hic(), 0);
+
+        let send = msvfw_test_frame(vec![0, 0, 0, 0]);
+        assert_eq!(
+            registry
+                .invoke_with_io(&send_id, send_target, &send, &mut crt, &mut io)
+                .unwrap(),
+            ProviderReturn::U32(ICERR_BADHANDLE)
+        );
+        let decompress =
+            msvfw_test_frame(vec![0, 0, 0x100, 0x300, 0x200, 0x400]);
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &decompress_id,
+                    decompress_target,
+                    &decompress,
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(ICERR_BADHANDLE)
+        );
+        let close = msvfw_test_frame(vec![0]);
+        assert_eq!(
+            registry
+                .invoke_with_io(&close_id, close_target, &close, &mut crt, &mut io)
+                .unwrap(),
+            ProviderReturn::U32(0)
+        );
+
+        crt.msvfw
+            .register_codec(
+                FOURCC_VIDC,
+                FOURCC_IV50,
+                0x1000_1000,
+                0x1000_0000,
+                |address| address == 0x1000_1000,
+            )
+            .unwrap();
+        let invalid_headers = [
+            (0x300, msvfw_test_header(32, 320, 240, 1, 24)),
+            (0x340, msvfw_test_header(40, 0, 240, 1, 24)),
+            (0x380, msvfw_test_header(40, 320, 240, 2, 24)),
+            (0x3c0, msvfw_test_header(40, 320, 240, 1, 7)),
+        ];
+        for (pointer, header) in invalid_headers {
+            io.write_bytes(pointer, &header).unwrap();
+            for arguments in [
+                vec![FOURCC_VIDC, FOURCC_IV50, pointer, 0x200, ICMODE_DECOMPRESS],
+                vec![FOURCC_VIDC, FOURCC_IV50, 0x100, pointer, ICMODE_DECOMPRESS],
+            ] {
+                let frame = msvfw_test_frame(arguments);
+                assert_eq!(
+                    registry
+                        .invoke_with_io(
+                            &locate_id,
+                            locate_target,
+                            &frame,
+                            &mut crt,
+                            &mut io,
+                        )
+                        .unwrap(),
+                    ProviderReturn::U32(0)
+                );
+            }
+        }
+        io.write_bytes(0x400, &msvfw_test_header(40, 320, 240, 1, 24))
+            .unwrap();
+        for arguments in [
+            vec![FOURCC_VIDC, FOURCC_IV50, 0, 0x400, ICMODE_DECOMPRESS],
+            vec![FOURCC_VIDC, FOURCC_IV50, 0x100, 0, ICMODE_DECOMPRESS],
+            vec![FOURCC_VIDC, FOURCC_IV50, 0x100, 0x400, 1],
+            vec![crate::vfw::fourcc(b"vids"), FOURCC_IV50, 0x100, 0x400, ICMODE_DECOMPRESS],
+            vec![FOURCC_VIDC, crate::vfw::fourcc(b"cvid"), 0x100, 0x400, ICMODE_DECOMPRESS],
+        ] {
+            let frame = msvfw_test_frame(arguments);
+            assert_eq!(
+                registry
+                    .invoke_with_io(&locate_id, locate_target, &frame, &mut crt, &mut io)
+                    .unwrap(),
+                ProviderReturn::U32(0)
+            );
+        }
+        assert_eq!(crt.msvfw.active_hic(), 0);
+    }
+
+    #[test]
+    fn msvfw32_synthetic_codec_registration_and_hic_lifecycle() {
+        use crate::vfw::{
+            FOURCC_IV50, FOURCC_VIDC, ICERR_BADHANDLE, ICERR_BADPARAM, ICERR_NOTREADY,
+            ICERR_OK, ICERR_UNSUPPORTED, ICM_DECOMPRESS_BEGIN, ICM_DECOMPRESS_END,
+            ICMODE_DECOMPRESS, VfwHandleState,
+        };
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_msvfw32(&mut registry).unwrap();
+        let locate_id =
+            ImportIdentity::new("MSVFW32.dll", ImportSymbol::Name("ICLocate".into()));
+        let send_id =
+            ImportIdentity::new("MSVFW32.dll", ImportSymbol::Name("ICSendMessage".into()));
+        let decompress_id =
+            ImportIdentity::new("MSVFW32.dll", ImportSymbol::Name("ICDecompress".into()));
+        let close_id =
+            ImportIdentity::new("MSVFW32.dll", ImportSymbol::Name("ICClose".into()));
+        let locate_target = registry.target_address(&locate_id).unwrap();
+        let send_target = registry.target_address(&send_id).unwrap();
+        let decompress_target = registry.target_address(&decompress_id).unwrap();
+        let close_target = registry.target_address(&close_id).unwrap();
+        let mut crt = CrtState::default();
+        let mut io = DdrawTestIo::new(0x1000);
+        io.write_bytes(0x100, &msvfw_test_header(40, 320, 240, 1, 24))
+            .unwrap();
+        io.write_bytes(0x200, &msvfw_test_header(40, 320, 240, 1, 24))
+            .unwrap();
+        crt.msvfw
+            .register_codec(
+                FOURCC_VIDC,
+                FOURCC_IV50,
+                0x1000_2000,
+                0x1000_0000,
+                |address| address == 0x1000_2000,
+            )
+            .unwrap();
+
+        let locate = msvfw_test_frame(vec![
+            FOURCC_VIDC,
+            FOURCC_IV50,
+            0x100,
+            0x200,
+            ICMODE_DECOMPRESS,
+        ]);
+        let handle = match registry
+            .invoke_with_io(&locate_id, locate_target, &locate, &mut crt, &mut io)
+            .unwrap()
+        {
+            ProviderReturn::U32(handle) => handle,
+            other => panic!("ICLocate returned unexpected value: {other:?}"),
+        };
+        assert_ne!(handle, 0);
+        assert_eq!(crt.msvfw.active_hic(), 1);
+        assert_eq!(
+            crt.msvfw.hic(handle).unwrap().state,
+            VfwHandleState::Located
+        );
+        assert_eq!(crt.msvfw.hic(handle).unwrap().codec.driver_proc, 0x1000_2000);
+
+        let send = |hic, message, first, second| {
+            msvfw_test_frame(vec![hic, message, first, second])
+        };
+        let decompress = |hic, flags, input_format, input_data, output_format, output_data| {
+            msvfw_test_frame(vec![
+                hic,
+                flags,
+                input_format,
+                input_data,
+                output_format,
+                output_data,
+            ])
+        };
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &send_id,
+                    send_target,
+                    &send(handle, 0x1234, 0, 0),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(ICERR_UNSUPPORTED)
+        );
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &send_id,
+                    send_target,
+                    &send(handle, ICM_DECOMPRESS_BEGIN, 0x200, 0x100),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(ICERR_BADPARAM)
+        );
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &send_id,
+                    send_target,
+                    &send(handle, ICM_DECOMPRESS_BEGIN, 0x100, 0x200),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(ICERR_OK)
+        );
+        assert_eq!(
+            crt.msvfw.hic(handle).unwrap().state,
+            VfwHandleState::DecompressInitialized
+        );
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &send_id,
+                    send_target,
+                    &send(handle, ICM_DECOMPRESS_BEGIN, 0x100, 0x200),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(ICERR_NOTREADY)
+        );
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &decompress_id,
+                    decompress_target,
+                    &decompress(handle, 0, 0x200, 0x300, 0x100, 0x400),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(ICERR_BADPARAM)
+        );
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &decompress_id,
+                    decompress_target,
+                    &decompress(handle, 1, 0x100, 0x300, 0x200, 0x400),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(ICERR_BADPARAM)
+        );
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &decompress_id,
+                    decompress_target,
+                    &decompress(handle, 0, 0x100, 0, 0x200, 0x400),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(ICERR_BADPARAM)
+        );
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &decompress_id,
+                    decompress_target,
+                    &decompress(handle, 0, 0x100, 0x300, 0x200, 0x400),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(ICERR_UNSUPPORTED)
+        );
+        assert_eq!(
+            crt.msvfw.hic(handle).unwrap().state,
+            VfwHandleState::DecompressInitialized
+        );
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &send_id,
+                    send_target,
+                    &send(handle, ICM_DECOMPRESS_END, 0, 0),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(ICERR_OK)
+        );
+        assert_eq!(
+            crt.msvfw.hic(handle).unwrap().state,
+            VfwHandleState::Located
+        );
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &send_id,
+                    send_target,
+                    &send(handle, ICM_DECOMPRESS_END, 0, 0),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(ICERR_NOTREADY)
+        );
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &decompress_id,
+                    decompress_target,
+                    &decompress(handle, 0, 0x100, 0x300, 0x200, 0x400),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(ICERR_NOTREADY)
+        );
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &send_id,
+                    send_target,
+                    &send(0x7600_1234, ICM_DECOMPRESS_BEGIN, 0x100, 0x200),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(ICERR_BADHANDLE)
+        );
+        let close = msvfw_test_frame(vec![handle]);
+        assert_eq!(
+            registry
+                .invoke_with_io(&close_id, close_target, &close, &mut crt, &mut io)
+                .unwrap(),
+            ProviderReturn::U32(0)
+        );
+        assert_eq!(crt.msvfw.active_hic(), 0);
+        assert!(crt.msvfw.hic(handle).is_none());
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &decompress_id,
+                    decompress_target,
+                    &decompress(handle, 0, 0x100, 0x300, 0x200, 0x400),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(ICERR_BADHANDLE)
         );
     }
 }

@@ -1,4 +1,5 @@
 mod avi;
+mod vfw;
 mod compat;
 mod frontend;
 mod system_font;

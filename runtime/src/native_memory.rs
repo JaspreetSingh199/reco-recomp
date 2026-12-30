@@ -8894,6 +8894,38 @@ impl NativeDispatch {
         self.crt.module_file_names.insert(base,path.to_owned());
         if main{self.crt.main_module_base=base;}
     }
+    /// Explicit opt-in registration of an already-mapped codec module's
+    /// direct DriverProc export. Never loads modules or invokes driver code.
+    pub(crate) fn register_msvfw_codec_export(
+        &mut self,
+        module_name: &str,
+        export_name: &str,
+        stream_type: u32,
+        handler: u32,
+    ) -> Result<(), String> {
+        let base = self
+            .crt
+            .modules
+            .get(&module_name.to_ascii_lowercase())
+            .copied()
+            .ok_or("MSVFW32 codec module is not mapped")?;
+        let address = self
+            .crt
+            .module_exports
+            .get(&base)
+            .and_then(|exports| exports.get(export_name))
+            .copied()
+            .ok_or("MSVFW32 codec DriverProc export is missing or not direct")?;
+        if address == 0 || !self.memory.is_executable(address) {
+            return Err("MSVFW32 codec DriverProc is not executable".into());
+        }
+        self.crt
+            .msvfw
+            .register_codec(stream_type, handler, address, base, |candidate| {
+                candidate == address
+            })
+            .map_err(|error| format!("MSVFW32 codec registration rejected: {error:?}"))
+    }
     pub(crate) fn approved(&self,identity:&crate::dispatch::ImportIdentity)->bool{
         if self.registry.registration(identity).is_some_and(|r|r.implementation==crate::dispatch::InternalProvider::NativeGuest){
             return NATIVE_GAME_APIS.iter().any(|(dll,name,_)|identity.module==*dll &&
