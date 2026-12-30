@@ -10631,11 +10631,16 @@ mod bridge {
             }
         }else{None};
         let scratch=unsafe{(&mut *p).memory.allocate(ICDECOMPRESS_SIZE)};
+        let mut callback_fault=false;
         let result=match scratch{
             Ok(a)=>{
                 let written=unsafe{(&mut *p).memory.write_bytes(a,&frame.bytes())};
                 let called=match written{
-                    Ok(())=>unsafe{vfw_message(p,entry.codec.driver_proc,entry.driver_id,ICM_DECOMPRESS,a,ICDECOMPRESS_SIZE)},
+                    Ok(())=>{
+                        let result=unsafe{vfw_message(p,entry.codec.driver_proc,entry.driver_id,ICM_DECOMPRESS,a,ICDECOMPRESS_SIZE)};
+                        callback_fault=result.is_err();
+                        result
+                    },
                     Err(e)=>Err(e),
                 };
                 let freed=unsafe{(&mut *p).memory.free(a)};
@@ -10644,8 +10649,12 @@ mod bridge {
             Err(e)=>Err(e),
         };
         let restored=if let Some((a,old))=original_size{unsafe{(&mut *p).memory.write_u32(a,old)}}else{Ok(())};
-        unsafe{(&mut *p).crt.msvfw.complete_frame(&frame,matches!(&result,Ok(ICERR_OK))&&restored.is_ok())}
-            .map_err(|e|format!("VFW frame completion: {e:?}"))?;
+        {
+            let state=unsafe{&mut (&mut *p).crt.msvfw};
+            state.complete_frame(&frame,matches!(&result,Ok(ICERR_OK))&&restored.is_ok())
+                .map_err(|e|format!("VFW frame completion: {e:?}"))?;
+            if callback_fault{state.quarantine_module(entry.codec.module_base);}
+        }
         restored?;result
     }
 
@@ -10701,8 +10710,14 @@ mod bridge {
         let guest=crate::dispatch::GuestCall{target:call.driver_proc,arguments:call.arguments().to_vec()};
         let result=unsafe{call_guest(p,&guest)};
         let value=result.as_ref().copied().unwrap_or(crate::vfw::ICERR_UNSUPPORTED);
-        unsafe{(&mut *p).crt.msvfw.finish_driver_call(&call,value)}
-            .map_err(|e|format!("VFW completion: {e:?}"))?;
+        {
+            let state=unsafe{&mut (&mut *p).crt.msvfw};
+            state.finish_driver_call(&call,value).map_err(|e|format!("VFW completion: {e:?}"))?;
+            if result.is_err(){
+                let module=state.hic(call.handle).ok_or("VFW handle disappeared")?.codec.module_base;
+                state.quarantine_module(module);
+            }
+        }
         result
     }
 

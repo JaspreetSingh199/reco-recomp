@@ -771,6 +771,26 @@ mod tests {
     }
 
     #[test]
+    fn module_quarantine_blocks_existing_initialized_decoder(){
+        let mut state=VfwState::default();
+        state.register_codec(FOURCC_VIDC,FOURCC_IV50,0x10002000,0x10000000,|_|true).unwrap();
+        state.mark_module_attached(0x10000000);
+        let h=state.locate(FOURCC_VIDC,FOURCC_IV50,ICMODE_DECOMPRESS,0x100,0x200).unwrap();
+        state.reserve_open(h).unwrap();
+        state.finish_open(h,1).unwrap();
+        state.begin_decompress(h,0x100,0x200).unwrap();
+        let frame=VfwFrameCall{handle:h,flags:0,input_format:0x100,input_data:0x300,input_size:16,input_size_override:false,
+            output_format:0x200,output_data:0x400,output_size:16};
+        state.reserve_frame(&frame).unwrap();
+        state.complete_frame(&frame,false).unwrap();
+        state.quarantine_module(0x10000000);
+        assert!(state.reserve_frame(&frame).is_err());
+        assert!(state.end_decompress_call(h).is_err());
+        assert!(state.reserve_close(h).is_err());
+        assert!(!state.release_hic(h));
+    }
+
+    #[test]
     fn module_quarantine_rejects_existing_and_future_locate_requests() {
         let mut state=VfwState::default();
         state.register_codec(FOURCC_VIDC,FOURCC_IV50,0x10002000,0x10000000,|_|true).unwrap();
