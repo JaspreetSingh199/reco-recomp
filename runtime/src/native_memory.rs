@@ -8579,6 +8579,12 @@ const NATIVE_GAME_APIS:&[(&str,&str,usize)]=&[
     ("advapi32.dll","RegDeleteKeyA",2),
     ("advapi32.dll","RegDeleteValueA",2),
     ("advapi32.dll","RegEnumKeyExA",8),
+    ("kernel32.dll","CreateFileMappingA",6),
+    ("kernel32.dll","OpenFileMappingA",3),
+    ("kernel32.dll","MapViewOfFile",5),
+    ("kernel32.dll","UnmapViewOfFile",1),
+    ("kernel32.dll","CreateSemaphoreA",4),
+    ("kernel32.dll","ReleaseSemaphore",3),
 ];
 
 #[cfg(all(target_os="linux",target_arch="x86"))]
@@ -8689,6 +8695,11 @@ pub(crate) struct NativeDispatch {
     registry_keys:BTreeMap<(u32,String),BTreeMap<String,(u32,Vec<u8>)>>,
     registry_handles:BTreeMap<u32,(u32,String)>,
     events:BTreeMap<u32,(bool,bool)>,
+    // Named objects are confined to this guest process, never host-global.
+    mapping_objects:BTreeMap<u32,(Option<String>,u32,u32)>, // backing VA -> (name, size, view refs)
+    mapping_handles:BTreeMap<u32,u32>, // handle -> backing VA
+    semaphore_objects:BTreeMap<u32,(Option<String>,u32,u32)>, // object -> (name, count, maximum)
+    semaphore_handles:BTreeMap<u32,u32>,
     guest_cwd:Vec<u8>,
     seh_search_active:bool,
     dialog_counts:BTreeMap<(String,String,u32),u32>,
@@ -8714,7 +8725,7 @@ impl NativeDispatch {
     pub(crate) fn new(registry:crate::dispatch::GuestCallRegistry)->Self{
         Self{registry,crt:Default::default(),memory:Default::default(),bindings:BTreeMap::new(),active_teb:None,critical_sections:BTreeMap::new(),command_lines:[0;2],global_blocks:BTreeMap::new(),local_blocks:BTreeMap::new(),
             provider_modules:BTreeMap::new(),provider_exports:BTreeMap::new(),next_dynamic_id:0x4000_0000,
-            registry_keys:BTreeMap::new(),registry_handles:BTreeMap::new(),events:BTreeMap::new(),guest_cwd:b"C:\\".to_vec(),seh_search_active:false,dialog_counts:BTreeMap::new(),cooperative_threads:std::env::var_os("RECOIL_NATIVE_COOPERATIVE_THREADS").is_some(),threads:BTreeMap::new(),next_thread_id:2,
+            registry_keys:BTreeMap::new(),registry_handles:BTreeMap::new(),events:BTreeMap::new(),mapping_objects:BTreeMap::new(),mapping_handles:BTreeMap::new(),semaphore_objects:BTreeMap::new(),semaphore_handles:BTreeMap::new(),guest_cwd:b"C:\\".to_vec(),seh_search_active:false,dialog_counts:BTreeMap::new(),cooperative_threads:std::env::var_os("RECOIL_NATIVE_COOPERATIVE_THREADS").is_some(),threads:BTreeMap::new(),next_thread_id:2,
             fibers:BTreeMap::new(),main_context:std::ptr::null_mut(),main_teb:None,active_selector:None,last_worker:0,
             #[cfg(feature="interactive")] frontend_image_verified:false,
             #[cfg(feature="interactive")] frontend_seen_stack:None,
@@ -9529,8 +9540,95 @@ impl NativeDispatch {
             _=>Err("unknown native directory API".into()),
         }
     }
+    fn codec_object_name(&self,p:u32)->Result<Option<String>,String>{
+        if p==0{Ok(None)}else{self.bounded_native_string(p).map(|s|if s.is_empty(){None}else{Some(s)})}
+    }
+    fn release_mapping_if_unused(&mut self,base:u32)->Result<(),String>{
+        if self.mapping_objects.get(&base).is_some_and(|m|m.2==0)&&!self.mapping_handles.values().any(|&p|p==base){
+            self.memory.free(base)?;
+            self.mapping_objects.remove(&base);
+        }
+        Ok(())
+    }
+    fn close_codec_object(&mut self,h:u32)->Result<bool,String>{
+        if let Some(base)=self.mapping_handles.remove(&h){
+            self.release_mapping_if_unused(base)?;return Ok(true);
+        }
+        if let Some(id)=self.semaphore_handles.remove(&h){
+            if !self.semaphore_handles.values().any(|&other|other==id){self.semaphore_objects.remove(&id);}
+            return Ok(true);
+        }
+        Ok(false)
+    }
+    fn codec_mapping(&mut self,name:&str,args:&[u32])->Result<u32,String>{
+        match name{
+            "CreateFileMappingA"=>{
+                // Verified codec path: pagefile-backed PAGE_READWRITE, 32-bit size.
+                if args[0]!=u32::MAX||args[1]!=0||args[2]!=4||args[3]!=0||args[4]==0||args[4]>64*1024*1024{
+                    self.crt.last_error=87;return Ok(0);
+                }
+                let name=self.codec_object_name(args[5])?;
+                if name.is_some()&&self.semaphore_objects.values().any(|s|s.0==name){self.crt.last_error=6;return Ok(0);}
+                let existing=self.mapping_objects.iter().find_map(|(&p,m)|(name.is_some()&&m.0==name).then_some(p));
+                let handle=self.next_object_handle()?;
+                let base=if let Some(p)=existing{self.crt.last_error=183;p}else{
+                    if self.mapping_objects.values().map(|m|u64::from(m.1)).sum::<u64>()+u64::from(args[4])>128*1024*1024{
+                        self.crt.last_error=8;return Ok(0);
+                    }
+                    let p=match self.memory.allocate_aligned(args[4],65536){Ok(p)=>p,Err(_)=>{self.crt.last_error=8;return Ok(0);}};
+                    // Anonymous native allocations are freshly zeroed by mmap.
+                    self.mapping_objects.insert(p,(name,args[4],0));self.crt.last_error=0;p
+                };
+                self.mapping_handles.insert(handle,base);Ok(handle)
+            }
+            "OpenFileMappingA"=>{
+                if args[0]!=2||args[2]==0{self.crt.last_error=87;return Ok(0);}
+                let name=self.codec_object_name(args[2])?;
+                let Some(base)=self.mapping_objects.iter().find_map(|(&p,m)|(name.is_some()&&m.0==name).then_some(p))else{
+                    self.crt.last_error=2;return Ok(0);
+                };
+                let h=self.next_object_handle()?;self.mapping_handles.insert(h,base);Ok(h)
+            }
+            "MapViewOfFile"=>{
+                let Some(&base)=self.mapping_handles.get(&args[0])else{self.crt.last_error=6;return Ok(0);};
+                let m=self.mapping_objects.get_mut(&base).unwrap();
+                // Whole writable views share the exact same backing address.
+                // Partial, offset, read-only and copy-on-write views are not advertised.
+                if args[1]!=2||args[2]!=0||args[3]!=0||args[4]!=0&&args[4]!=m.1{
+                    self.crt.last_error=87;return Ok(0);
+                }
+                let Some(views)=m.2.checked_add(1)else{self.crt.last_error=8;return Ok(0);};
+                m.2=views;Ok(base)
+            }
+            "UnmapViewOfFile"=>{
+                let p=args[0];
+                let Some(m)=self.mapping_objects.get_mut(&p).filter(|m|m.2!=0)else{self.crt.last_error=487;return Ok(0);};
+                m.2-=1;self.release_mapping_if_unused(p)?;Ok(1)
+            }
+            _=>Err("unknown native codec mapping operation".into())
+        }
+    }
     fn native_sync(&mut self,name:&str,args:&[u32])->Result<u32,String>{
         match name{
+            "CreateFileMappingA"|"OpenFileMappingA"|"MapViewOfFile"|"UnmapViewOfFile"=>self.codec_mapping(name,args),
+            "CreateSemaphoreA"=>{
+                if args[0]!=0||(args[1] as i32)<0||(args[2] as i32)<=0||args[1]>args[2]{self.crt.last_error=87;return Ok(0);}
+                let name=self.codec_object_name(args[3])?;
+                if name.is_some()&&self.mapping_objects.values().any(|m|m.0==name){self.crt.last_error=6;return Ok(0);}
+                let existing=self.semaphore_objects.iter().find_map(|(&id,s)|(name.is_some()&&s.0==name).then_some(id));
+                let h=self.next_object_handle()?;
+                let id=if let Some(id)=existing{self.crt.last_error=183;id}else{
+                    self.semaphore_objects.insert(h,(name,args[1],args[2]));self.crt.last_error=0;h
+                };
+                self.semaphore_handles.insert(h,id);Ok(h)
+            }
+            "ReleaseSemaphore"=>{
+                let Some(&id)=self.semaphore_handles.get(&args[0])else{self.crt.last_error=6;return Ok(0);};
+                let s=self.semaphore_objects.get_mut(&id).unwrap();
+                if args[1]==0||args[1]>s.2-s.1{self.crt.last_error=298;return Ok(0);}
+                if args[2]!=0{self.memory.write_u32(args[2],s.1)?;}
+                s.1+=args[1];Ok(1)
+            }
             "CreateEventA"=>{
                 // Named cross-process events and security descriptors are not modeled.
                 if args[0]!=0 || args[3]!=0{self.crt.last_error=87;return Ok(0);}
@@ -9575,29 +9673,37 @@ impl NativeDispatch {
                 let bytes=self.memory.read_bytes(args[1],args[0] as usize*4)?;
                 (bytes.chunks_exact(4).map(|b|u32::from_le_bytes(b.try_into().unwrap())).collect(),args[2]!=0,args[3])
             };
-        if handles.iter().any(|h|!self.events.contains_key(h)){
+        if handles.iter().any(|h|!self.events.contains_key(h)&&!self.semaphore_handles.contains_key(h)){
             self.crt.last_error=6;return Ok(None);
         }
-        if all && handles.iter().collect::<std::collections::BTreeSet<_>>().len()!=handles.len(){
+        if all && handles.iter().map(|h|self.semaphore_handles.get(h).copied().unwrap_or(*h)).collect::<std::collections::BTreeSet<_>>().len()!=handles.len(){
             self.crt.last_error=87;return Ok(None);
         }
         Ok(Some((handles,all,ms)))
     }
+    fn wait_object_ready(&self,h:u32)->bool{
+        if let Some(event)=self.events.get(&h){event.1}
+        else{self.semaphore_handles.get(&h).and_then(|id|self.semaphore_objects.get(id)).is_some_and(|s|s.1!=0)}
+    }
+    fn consume_wait_object(&mut self,h:u32){
+        if let Some(event)=self.events.get_mut(&h){if !event.0{event.1=false;}}
+        else if let Some(id)=self.semaphore_handles.get(&h){self.semaphore_objects.get_mut(id).unwrap().1-=1;}
+    }
     // Shared by the synchronous probe and cooperative bridge. Consume auto
-    // reset events only when the full wait condition really succeeds.
+    // reset events and semaphore counts only on a successful wait.
     fn poll_events(&mut self,handles:&[u32],all:bool)->Result<u32,String>{
-        if handles.iter().any(|h|!self.events.contains_key(h)){
+        if handles.iter().any(|h|!self.events.contains_key(h)&&!self.semaphore_handles.contains_key(h)){
             self.crt.last_error=6;
             if let Some(teb)=self.active_teb{self.memory.write_u32(teb+0x34,6)?;}
             return Ok(u32::MAX);
         }
-        if all && handles.iter().all(|h|self.events[h].1){
-            for handle in handles{let event=self.events.get_mut(handle).unwrap();if !event.0{event.1=false;}}
+        if all && handles.iter().all(|&h|self.wait_object_ready(h)){
+            for &handle in handles{self.consume_wait_object(handle);}
             return Ok(0);
         }
         if !all{
-            if let Some(i)=handles.iter().position(|h|self.events[h].1){
-                let event=self.events.get_mut(&handles[i]).unwrap();if !event.0{event.1=false;}
+            if let Some(i)=handles.iter().position(|&h|self.wait_object_ready(h)){
+                self.consume_wait_object(handles[i]);
                 return Ok(i as u32);
             }
         }
@@ -9729,6 +9835,8 @@ impl NativeDispatch {
                 self.crt.last_error=123;
                 Ok(ProviderReturn::U32(if r.implementation==crate::dispatch::InternalProvider::KernelCreateDirectoryA{0}else{u32::MAX}))
             }
+        }else if r.implementation==crate::dispatch::InternalProvider::KernelCloseHandle && self.close_codec_object(frame.arguments[0])?{
+            Ok(ProviderReturn::U32(1))
         }else if r.implementation==crate::dispatch::InternalProvider::KernelCloseHandle && self.events.remove(&frame.arguments[0]).is_some(){
             Ok(ProviderReturn::U32(1))
         }else if matches!(r.implementation,crate::dispatch::InternalProvider::UserMessageBoxA | crate::dispatch::InternalProvider::UserMessageBoxExA){
@@ -12528,6 +12636,45 @@ fn native_codec_registry_legacy_default_values_and_delete(){
     assert_eq!(call(&mut d,2,&[parent,child,out]),2);
     assert_eq!(call(&mut d,4,&[handle,0,out+16,out+4]),6);
     assert_eq!(call(&mut d,7,&[0x80000001,key]),0);
+}
+
+
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn native_codec_mapping_and_semaphore_lifetime(){
+    use crate::dispatch::*;
+    use crate::compat::ImportSymbol;
+    let mut registry=GuestCallRegistry::new();register_bootstrap_kernel32(&mut registry).unwrap();
+    register_native_game_providers(&mut registry).unwrap();let mut d=NativeDispatch::new(registry);
+    for (i,name) in ["CreateFileMappingA","OpenFileMappingA","MapViewOfFile","UnmapViewOfFile","CloseHandle","CreateSemaphoreA","ReleaseSemaphore","WaitForSingleObject","WaitForMultipleObjects"].into_iter().enumerate(){
+        d.bind(i as u32+1,ImportIdentity::new("kernel32.dll",ImportSymbol::Name(name.into())),1).unwrap();
+    }
+    let f=d.memory.allocate(48).unwrap();let name=d.memory.allocate(64).unwrap();
+    let sem=d.memory.allocate(64).unwrap();let out=d.memory.allocate(16).unwrap();
+    d.memory.write_u32(f,1).unwrap();d.memory.write_bytes(name,b"CodecShared\0").unwrap();d.memory.write_bytes(sem,b"CodecGuard\0").unwrap();
+    let call=|d:&mut NativeDispatch,id:u32,args:&[u32]|{
+        for (i,&v) in args.iter().enumerate(){d.memory.write_u32(f+4+i as u32*4,v).unwrap();}
+        d.invoke(id,f,0).unwrap()
+    };
+    assert_eq!(call(&mut d,2,&[2,0,name]),0);
+    let h=call(&mut d,1,&[u32::MAX,0,4,0,4096,name]);assert_ne!(h,0);
+    let other=call(&mut d,2,&[2,0,name]);assert_ne!(other,h);
+    let p=call(&mut d,3,&[h,2,0,0,4096]);assert_ne!(p,0);assert_eq!(p&65535,0);
+    assert_eq!(d.memory.read_u32(p).unwrap(),0);d.memory.write_u32(p,0x12345678).unwrap();
+    assert_eq!(call(&mut d,3,&[other,2,0,0,0]),p);
+    assert_eq!(call(&mut d,3,&[other,2,0,1,0]),0);
+    assert_eq!(call(&mut d,5,&[h]),1);assert_eq!(call(&mut d,5,&[other]),1);
+    assert_eq!(call(&mut d,4,&[p]),1);assert_eq!(d.memory.read_u32(p).unwrap(),0x12345678);
+    assert_eq!(call(&mut d,4,&[p]),1);assert!(d.memory.allocation_size(p).is_err());
+    assert_eq!(call(&mut d,2,&[2,0,name]),0);
+    let a=call(&mut d,6,&[0,1,1,sem]);let b=call(&mut d,6,&[0,0,1,sem]);assert_ne!(a,b);assert_ne!(a,0);
+    assert_eq!(call(&mut d,8,&[a,0]),0);assert_eq!(call(&mut d,8,&[b,0]),258);
+    assert_eq!(call(&mut d,7,&[b,1,out]),1);assert_eq!(d.memory.read_u32(out).unwrap(),0);
+    assert_eq!(call(&mut d,7,&[a,1,0]),0);
+    d.memory.write_u32(out,a).unwrap();d.memory.write_u32(out+4,b).unwrap();
+    assert_eq!(call(&mut d,9,&[2,out,1,0]),u32::MAX);
+    assert_eq!(call(&mut d,5,&[a]),1);assert_eq!(call(&mut d,8,&[b,0]),0);
+    assert_eq!(call(&mut d,5,&[b]),1);assert_eq!(call(&mut d,8,&[b,0]),u32::MAX);
 }
 
 #[cfg(all(test,target_os="linux",target_arch="x86"))]
