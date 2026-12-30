@@ -280,6 +280,31 @@ impl AviStreamHandle {
         self.references
     }
 
+    /// Stream length in samples as a signed 32-bit `LONG`.
+    pub fn length_samples(&self) -> Option<i32> {
+        let stream = self.file.streams.get(self.stream_index)?;
+        Some(stream.header.length as i32)
+    }
+
+    /// True when `position` lies within this stream's declared sample range.
+    pub fn contains_sample_position(&self, position: i32) -> bool {
+        let Some(stream) = self.file.streams.get(self.stream_index) else {
+            return false;
+        };
+        let start = i64::from(stream.header.start);
+        let end = start + i64::from(stream.header.length);
+        let position = i64::from(position);
+        position >= start && position < end
+    }
+
+    /// Preserved raw `strf` payload, including codec-specific extras.
+    pub fn format_bytes(&self) -> Option<&[u8]> {
+        self.file
+            .streams
+            .get(self.stream_index)
+            .map(|stream| stream.format_bytes.as_slice())
+    }
+
     /// Serialize this stream's metadata in the 32-bit `AVISTREAMINFOA` layout.
     pub fn info_a_bytes(&self) -> Option<[u8; AVISTREAMINFOA_LEN]> {
         let stream = self.file.streams.get(self.stream_index)?;
