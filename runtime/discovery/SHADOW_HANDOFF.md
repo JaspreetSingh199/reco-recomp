@@ -4380,3 +4380,25 @@ Retail 0x464099/0x4640e5 ignores ICLocate/BEGIN failures and still sets the movi
 
 ### P2 batch 118 — codec dependency and optional CD fallback
 Implement GetSystemInfo, one of the recorded missing Indeo imports, as the exact 36-byte Win32 guest SYSTEM_INFO (x86 architecture, one cooperative CPU, 4 KiB pages and 64 KiB granularity matching existing allocator), through shared dispatch and native approval. Regression tests layout and adjacent sentinel. Retail MCI path observed at 0x4a2133 sends OPEN with device zero and type flag 0x2000; distinguish unavailable device (MCIERR_DEVICE_NOT_INSTALLED) from commands on invalid device IDs, with regression. No audio source or CD transport is fabricated. Remaining codec dependencies require exact supplied codec binaries/import audit and compatible providers; absent local CD track source/TOC means actual CD playback remains blocked, not Done. No compiler, regression or gameplay execution. Validation: `cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu codec_get_system_info_returns_exact_win32_layout -- --test-threads=1` and `cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu winmm_optional_audio_devices_fail_without_trapping_guest_startup -- --test-threads=1`.
+
+
+### P2 batch 119 — repair movie PCM buffer sizing
+Read only metadata from the supplied Video archive: all IV50 video streams declare suggested size 230400, mono PCM streams 44108, zipperlogo stereo PCM 176416, pump animations 11696. Retail 0x464073 reads AVIStreamInfoA +40 to select compressed buffer capacity; 0x464261 reads the same field for audio half-buffer allocation before filling the DirectSound ring. Prior provider zeroed that field, so PCM capacity became zero even with a working codec. Preserve strh priority/language, initial frames, suggested size and quality at their exact shifted AVISTREAMINFOA offsets. Bound suggested size to 64 MiB; synthetic shared-provider fixtures now assert nonzero video/audio buffer values and metadata. No media bytes published, no compilation or tests run. `cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu avi_stream_info_reports_video_and_audio_metadata -- --test-threads=1`.
+
+Current P2 implementation table (12 tracked work packages, validation separately deferred):
+| Work package | Implementation | Remaining |
+|---|---|---|
+| DirectSound PCM core | Done | Runtime validation |
+| AVI container/index | Done | Runtime validation |
+| AVI stream metadata and raw sample reads | Done | Runtime validation |
+| Explicit VFW registration | Done | Runtime validation; one opt-in codec |
+| Native DriverProc bridge | Done | Runtime validation; no standalone interpreter in this branch |
+| VFW open/query/close | Done | Runtime validation; one live HIC/module, explicit attached codec |
+| VFW begin/end/frame | Done | Runtime validation; bounded supported formats |
+| Codec import dependency resolution | Partial | Actual Ir50_32.dll/ICCVID imports and unsupported APIs; DLLs absent in current supplied project archives |
+| Movie presentation and PCM streaming | Partial | Retail DIB/DirectSound paths now supplied correct metadata; real codec needed; failed ICLocate/BEGIN after stream open remains a separate retail error path |
+| Movie synchronization/skip | Partial | Real playback trace and focused consumer evidence |
+| MCI/CD audio | Partial | Correct unavailable-device fallback implemented; no available owned CD track source/TOC or real transport |
+| Other retail P2 changelog bugs | Pending | Comparative routine evidence for pickup/script/palette/difficulty and timing fixes |
+
+P2 7/12 implementation-complete (58.3% by this explicit checklist, previously informal 48%); P0 100%, P1 untouched 0%. No validation counted as Partial. No CI/main/Codex or replacement assets. Preserve existing media/ownership policy.

@@ -106,10 +106,15 @@ pub struct AviStreamHeader {
     pub stream_type: [u8; 4],
     pub codec: [u8; 4],
     pub flags: u32,
+    pub priority:u16,
+    pub language:u16,
+    pub initial_frames:u32,
     pub scale: u32,
     pub rate: u32,
     pub start: u32,
     pub length: u32,
+    pub suggested_buffer_size:u32,
+    pub quality:u32,
     pub sample_size: u32,
 }
 
@@ -379,10 +384,15 @@ impl AviStreamHandle {
         put_u32(&mut out, 0, u32::from_le_bytes(header.stream_type));
         put_u32(&mut out, 4, u32::from_le_bytes(header.codec));
         put_u32(&mut out, 8, header.flags);
+        out[16..18].copy_from_slice(&header.priority.to_le_bytes());
+        out[18..20].copy_from_slice(&header.language.to_le_bytes());
         put_u32(&mut out, 20, header.scale);
         put_u32(&mut out, 24, header.rate);
         put_u32(&mut out, 28, header.start);
         put_u32(&mut out, 32, header.length);
+        put_u32(&mut out,36,header.initial_frames);
+        put_u32(&mut out,40,header.suggested_buffer_size);
+        put_u32(&mut out,44,header.quality);
         put_u32(&mut out, 48, header.sample_size);
         if let Some((width, height)) = stream.video_dimensions {
             // RECT is four 32-bit LONGs in AVISTREAMINFOA: left, top, right, bottom.
@@ -880,16 +890,22 @@ fn decode_stream_header(data: &[u8]) -> Result<AviStreamHeader, AviError> {
         stream_type: [data[0], data[1], data[2], data[3]],
         codec: [data[4], data[5], data[6], data[7]],
         flags: word_at(data, 8),
+        priority:u16::from_le_bytes(data[12..14].try_into().unwrap()),
+        language:u16::from_le_bytes(data[14..16].try_into().unwrap()),
+        initial_frames:word_at(data,16),
         scale: word_at(data, 20),
         rate: word_at(data, 24),
         start: word_at(data, 28),
         length: word_at(data, 32),
+        suggested_buffer_size:word_at(data,36),
+        quality:word_at(data,40),
         sample_size: word_at(data, 44),
     };
     if header.stream_type == [0; 4]
         || header.scale == 0
         || header.rate == 0
         || header.length == 0
+        || header.suggested_buffer_size > 64*1024*1024
     {
         return Err(AviError::InvalidStreamHeader);
     }
