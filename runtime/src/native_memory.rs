@@ -8596,6 +8596,8 @@ enum NativeBoundaryResult {
     FramePace(u32,std::time::Instant),
     Calls(Vec<crate::dispatch::GuestCall>,Option<u32>),
     Vfw(crate::vfw::VfwDriverCall),
+    VfwOpen(u32),
+    VfwClose(u32),
     Window(crate::dispatch::WindowCreation),
     Exit(u32),
     Exception{record:[u32;20],context:Vec<u8>,chain:Vec<(u32,u32)>},
@@ -8809,6 +8811,7 @@ impl NativeDispatch {
         let result=unsafe{bridge::run_with_teb(self,wrapper,stack+1024*1024,&teb)}?;
         println!("NATIVE_ATTACH_RETURN eax={result:08x}");
         if result==0{return Err(format!("DLL process attach returned FALSE: {dll_base:08x}"));}
+        self.crt.msvfw.mark_module_attached(dll_base);
         }
         let result=if let Some(entry)=game_entry{
             println!("NATIVE_GAME_ENTRY_BEGIN base={base:08x} entry={entry:08x}");
@@ -9534,7 +9537,8 @@ impl NativeDispatch {
     pub(crate) fn invoke(&mut self,id:u32,stack:u32,ecx:u32)->Result<u32,String>{
         match self.invoke_boundary(id,stack,ecx)?{
             NativeBoundaryResult::Value(value)=>Ok(value),
-            NativeBoundaryResult::Vfw(_)=>Ok(crate::vfw::ICERR_UNSUPPORTED),
+            NativeBoundaryResult::Vfw(_)|NativeBoundaryResult::VfwClose(_)=>Ok(crate::vfw::ICERR_UNSUPPORTED),
+            NativeBoundaryResult::VfwOpen(handle)=>{self.crt.msvfw.release_hic(handle);Ok(0)},
             _=>Err("native guest callback requires active bridge".into()),
         }
     }
@@ -9914,6 +9918,8 @@ impl NativeDispatch {
         #[cfg(feature="d3d2-prototype")]
         let callback_provider=callback_provider || matches!(r.implementation,crate::dispatch::InternalProvider::D3d2Method);
         match outcome{
+            Ok(ProviderReturn::U32(handle)) if r.implementation==crate::dispatch::InternalProvider::MsvfwICLocate && handle!=0=>Ok(NativeBoundaryResult::VfwOpen(handle)),
+            Ok(ProviderReturn::VfwClose(handle))=>Ok(NativeBoundaryResult::VfwClose(handle)),
             Ok(ProviderReturn::U32(v)|ProviderReturn::GuestPointer(v))=>Ok(NativeBoundaryResult::Value(v)),
             Ok(ProviderReturn::Void)=>{
                 if r.implementation==crate::dispatch::InternalProvider::KernelInitializeCriticalSection{
@@ -10197,6 +10203,99 @@ mod bridge {
         };
         Ok(result)
     }
+    unsafe fn vfw_message(p:*mut NativeDispatch,target:u32,id:u32,msg:u32,first:u32,second:u32)->Result<u32,String>{
+        unsafe{call_guest(p,&crate::dispatch::GuestCall{target,arguments:vec![id,crate::vfw::DRIVER_PROC_HDRVR,msg,first,second]})}
+    }
+
+    unsafe fn open_vfw(p:*mut NativeDispatch,handle:u32)->Result<u32,String>{
+        use crate::vfw::*;
+        let entry=match unsafe{(&mut *p).crt.msvfw.reserve_open(handle)}{
+            Ok(entry)=>entry,
+            Err(_)=>{unsafe{(&mut *p).crt.msvfw.release_hic(handle)};return Ok(0);}
+        };
+        let target=entry.codec.driver_proc;
+        let scratch=match unsafe{(&mut *p).memory.allocate(ICOPEN_SIZE)}{
+            Ok(a)=>a,Err(_)=>{unsafe{(&mut *p).crt.msvfw.finish_open(handle,0)}.map_err(|e|format!("{e:?}"))?;return Ok(0);}
+        };
+        let(mut loaded,mut enabled,mut id)=(false,false,0);
+        let opened=(||->Result<bool,String>{
+            unsafe{(&mut *p).memory.write_bytes(scratch,&icopen_bytes(entry.codec))}?;
+            loaded=unsafe{vfw_message(p,target,0,DRV_LOAD,0,0)}?==1;
+            if !loaded{return Ok(false);}
+            unsafe{vfw_message(p,target,0,DRV_ENABLE,0,0)}?;
+            enabled=true;
+            id=unsafe{vfw_message(p,target,0,DRV_OPEN,0,scratch)}?;
+            if id==0{return Ok(false);}
+            Ok(unsafe{vfw_message(p,target,id,ICM_DECOMPRESS_QUERY,entry.input_format,entry.output_format)}?==ICERR_OK)
+        })();
+        let free=unsafe{(&mut *p).memory.free(scratch)};
+        let success=matches!(&opened,Ok(true))&&free.is_ok();
+        // If rollback close fails, retain the undisclosed instance as a
+        // quarantine: never FREE a live driver or admit another HIC.
+        let mut quarantined=false;
+        if !success{
+            if id!=0{quarantined=!matches!(unsafe{vfw_message(p,target,id,DRV_CLOSE,0,0)},Ok(1));}
+            if !quarantined{
+                if enabled{let _=unsafe{vfw_message(p,target,0,DRV_DISABLE,0,0)};}
+                if loaded{let _=unsafe{vfw_message(p,target,0,DRV_FREE,0,0)};}
+            }
+        }
+        unsafe{(&mut *p).crt.msvfw.finish_open(handle,if success||quarantined{id}else{0})}.map_err(|e|format!("VFW open completion: {e:?}"))?;
+        free?;opened?;Ok(if success{handle}else{0})
+    }
+
+    unsafe fn close_vfw(p:*mut NativeDispatch,handle:u32)->Result<u32,String>{
+        use crate::vfw::*;
+        let entry=match unsafe{(&mut *p).crt.msvfw.reserve_close(handle)}{
+            Ok(entry)=>entry,Err(_)=>return Ok(ICERR_NOTREADY)
+        };
+        let(target,id)=(entry.codec.driver_proc,entry.driver_id);
+        let ended=entry.state==VfwHandleState::DecompressInitialized&&matches!(unsafe{vfw_message(p,target,id,ICM_DECOMPRESS_END,0,0)},Ok(ICERR_OK));
+        let closed=unsafe{vfw_message(p,target,id,DRV_CLOSE,0,0)};
+        let success=matches!(&closed,Ok(1));
+        if success{
+            let _=unsafe{vfw_message(p,target,0,DRV_DISABLE,0,0)};
+            let _=unsafe{vfw_message(p,target,0,DRV_FREE,0,0)};
+        }
+        unsafe{(&mut *p).crt.msvfw.finish_close(handle,ended,success)}.map_err(|e|format!("VFW close completion: {e:?}"))?;
+        closed?;Ok(if success{ICERR_OK}else{ICERR_UNSUPPORTED})
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn vfw_open_query_close_requires_attached_module_and_rolls_back(){
+        use crate::vfw::*;
+        let mut d=NativeDispatch::new(crate::dispatch::GuestCallRegistry::new());
+        // Synthetic DriverProc: return one for DRV_* and zero for ICM_*.
+        let target=d.memory.map_thunks(&[0x8b,0x44,0x24,0x0c,0x83,0xf8,6,
+            0x0f,0x96,0xc0,0x0f,0xb6,0xc0,0xc2,20,0]).unwrap();
+        d.crt.msvfw.register_codec(FOURCC_VIDC,FOURCC_IV50,target,0x10000000,|a|a==target).unwrap();
+        let p=&mut d as *mut NativeDispatch;
+        let locate=|d:&mut NativeDispatch|d.crt.msvfw.locate(FOURCC_VIDC,FOURCC_IV50,ICMODE_DECOMPRESS,0x100,0x200).unwrap();
+        let h=locate(&mut d);
+        assert_eq!(unsafe{open_vfw(p,h)}.unwrap(),0);
+        assert_eq!(d.crt.msvfw.active_hic(),0);
+        d.crt.msvfw.mark_module_attached(0x10000000);
+        let h=locate(&mut d);
+        assert_eq!(unsafe{open_vfw(p,h)}.unwrap(),h);
+        assert_eq!(d.crt.msvfw.hic(h).unwrap().driver_id,1);
+        let second=locate(&mut d);
+        assert_eq!(unsafe{open_vfw(p,second)}.unwrap(),0);
+        assert_eq!(d.crt.msvfw.active_hic(),1);
+        let begin=d.crt.msvfw.begin_decompress_call(h,0x100,0x200).unwrap();
+        assert_eq!(unsafe{finish_vfw(p,begin)}.unwrap(),ICERR_OK);
+        assert_eq!(unsafe{close_vfw(p,h)}.unwrap(),ICERR_OK);
+        assert_eq!(d.crt.msvfw.active_hic(),0);
+        // A driver that rejects query must be closed and removed.
+        let reject=d.memory.map_thunks(&[0xb8,1,0,0,0,0xc2,20,0]).unwrap();
+        let handler=fourcc(b"TEST");
+        d.crt.msvfw.register_codec(FOURCC_VIDC,handler,reject,0x20000000,|a|a==reject).unwrap();
+        d.crt.msvfw.mark_module_attached(0x20000000);
+        let h=d.crt.msvfw.locate(FOURCC_VIDC,handler,ICMODE_DECOMPRESS,0x100,0x200).unwrap();
+        assert_eq!(unsafe{open_vfw(p,h)}.unwrap(),0);
+        assert_eq!(d.crt.msvfw.active_hic(),0);
+    }
+
     // No dispatcher borrow survives the guest call. Nested providers may
     // reenter, but cannot close or transition this reserved HIC.
     unsafe fn finish_vfw(p:*mut NativeDispatch,call:crate::vfw::VfwDriverCall)->Result<u32,String>{
@@ -10842,6 +10941,8 @@ mod bridge {
                     Ok(final_eax.unwrap_or(value))
                 }
                 NativeBoundaryResult::Vfw(call)=>unsafe{finish_vfw(p,call)},
+                NativeBoundaryResult::VfwOpen(handle)=>unsafe{open_vfw(p,handle)},
+                NativeBoundaryResult::VfwClose(handle)=>unsafe{close_vfw(p,handle)},
                 NativeBoundaryResult::Window(window)=>unsafe{finish_window(p,window)},
                 NativeBoundaryResult::Exception{record,context,chain}=>unsafe{search_exception(p,record,context,chain)},
                 NativeBoundaryResult::Sleep(ms)=>{

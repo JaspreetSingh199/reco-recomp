@@ -483,11 +483,12 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
             }
         }
     }
-    if let Some((module,stream_type,handler))=explicit_msvfw_codec_from_env()?{
-        if !sources.contains_key(&module){
+    let explicit_codec=explicit_msvfw_codec_from_env()?;
+    if let Some((ref module,stream_type,handler))=explicit_codec{
+        if !sources.contains_key(module){
             return Err("RECOIL_MSVFW_CODEC module must be explicitly supplied".into());
         }
-        d.register_msvfw_codec_export(&module,"DriverProc",stream_type,handler)?;
+        d.register_msvfw_codec_export(module,"DriverProc",stream_type,handler)?;
         println!("NATIVE_MSVFW_CODEC module={module} stream={stream_type:#010x} handler={handler:#010x} execution=deferred");
     }
     let mut hud_scale=100;
@@ -570,6 +571,7 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
     let (mut direct,mut provider,mut pending)=(0u32,0u32,0u32);
     let mut seen=std::collections::BTreeSet::new();
     let mut missing_modules=std::collections::BTreeMap::<String,u32>::new();
+    let mut missing_images=std::collections::BTreeSet::new();
     for (name,data) in &sources{
         let pe=Pe::parse(data)?;
         let image=MappedImage::from_pe(&pe)?;
@@ -592,6 +594,7 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
                     println!("NATIVE_LIVE_PROVIDER image={name} slot={slot:08x} thunk={thunk:08x}");
                     provider+=1;
                 }else{
+                    missing_images.insert(name.clone());
                     let trap=d.install_missing(slot)?;
                     *missing_modules.entry(dll.name.to_ascii_lowercase()).or_default()+=1;
                     println!("NATIVE_MISSING image={name} dll={} symbol={symbol:?} slot={slot:08x} trap={trap:08x}",dll.name);
@@ -601,6 +604,18 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
         }
     }
     for (dll,count) in missing_modules{println!("NATIVE_MISSING_MODULE dll={dll} slots={count}");}
+    if let Some((ref module,_,_))=explicit_codec{
+        let mut pending=vec![module.clone()];
+        let mut visited=std::collections::BTreeSet::new();
+        while let Some(name)=pending.pop(){
+            if !visited.insert(name.clone()){continue;}
+            if missing_images.contains(&name){return Err(format!("VFW codec dependency {name} has unresolved imports; refusing process attach"));}
+            if let Some(data)=sources.get(&name){
+                let pe=Pe::parse(data)?;
+                pending.extend(pe.imports()?.into_iter().map(|dll|dll.name.to_ascii_lowercase()).filter(|dep|sources.contains_key(dep)));
+            }
+        }
+    }
     let main_bytes=std::fs::read(&paths[0]).map_err(|e|e.to_string())?;
     let main_pe=Pe::parse(&main_bytes)?;
     if attach==3{

@@ -951,6 +951,7 @@ pub enum ProviderReturn {
     GuestPointer(u32),
     U32(u32),
     VfwDriverCall(crate::vfw::VfwDriverCall),
+    VfwClose(u32),
     GuestCallSequence {
         calls: Vec<GuestCall>,
         final_eax: Option<u32>,
@@ -13640,6 +13641,7 @@ impl GuestCallRegistry {
             }
             InternalProvider::MsvfwICClose => {
                 let handle = frame.arguments[0];
+                if crt.msvfw.hic(handle).is_some_and(|e|e.driver_id!=0){return Ok(ProviderReturn::VfwClose(handle));}
                 if crt.msvfw.hic(handle).is_some() && !crt.msvfw.release_hic(handle) {
                     return Ok(ProviderReturn::U32(crate::vfw::ICERR_NOTREADY));
                 }

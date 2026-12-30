@@ -7,7 +7,7 @@
 //! requests and tracks handle lifecycle; the native bridge performs the
 //! actual five-argument stdcall and commits state after a successful call.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap,BTreeSet};
 
 pub const fn fourcc(tag: &[u8; 4]) -> u32 {
     u32::from_le_bytes(*tag)
@@ -17,7 +17,22 @@ pub const FOURCC_VIDC: u32 = fourcc(b"vidc");
 #[allow(dead_code)]
 pub const FOURCC_IV50: u32 = fourcc(b"IV50");
 pub const ICMODE_DECOMPRESS: u32 = 2;
+pub const ICM_DECOMPRESS_QUERY:u32=0x400b;
 pub const ICM_DECOMPRESS_BEGIN: u32 = 0x400c;
+pub const DRV_LOAD:u32=1;
+pub const DRV_ENABLE:u32=2;
+pub const DRV_OPEN:u32=3;
+pub const DRV_CLOSE:u32=4;
+pub const DRV_DISABLE:u32=5;
+pub const DRV_FREE:u32=6;
+pub const ICOPEN_SIZE:u32=36;
+pub fn icopen_bytes(codec:RegisteredCodec)->[u8;36]{
+    let mut bytes=[0;36];
+    for (i,v) in [36,codec.stream_type,codec.handler,0x0104,ICMODE_DECOMPRESS,0,0,0,0].into_iter().enumerate(){
+        bytes[i*4..i*4+4].copy_from_slice(&v.to_le_bytes());
+    }
+    bytes
+}
 pub const ICM_DECOMPRESS_END: u32 = 0x400e;
 /// MSVFW32's direct DriverProc path pushes `1` as `hdrvr`.
 pub const DRIVER_PROC_HDRVR: u32 = 1;
@@ -69,6 +84,7 @@ pub struct VfwHandle {
     pub output_format: u32,
     pub state: VfwHandleState,
     in_flight: Option<VfwDriverCall>,
+    lifecycle_busy: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,6 +124,7 @@ pub struct VfwState {
     codecs: BTreeMap<(u32, u32), RegisteredCodec>,
     handles: BTreeMap<u32, VfwHandle>,
     next_handle: u32,
+    attached_modules: BTreeSet<u32>,
 }
 
 impl Default for VfwState {
@@ -116,6 +133,7 @@ impl Default for VfwState {
             codecs: BTreeMap::new(),
             handles: BTreeMap::new(),
             next_handle: FIRST_HIC_HANDLE,
+            attached_modules: BTreeSet::new(),
         }
     }
 }
@@ -200,6 +218,7 @@ impl VfwState {
                 output_format,
                 state: VfwHandleState::Located,
                 in_flight: None,
+                lifecycle_busy: false,
             },
         );
         Some(handle)
@@ -214,8 +233,42 @@ impl VfwState {
     }
 
     pub fn release_hic(&mut self, handle: u32) -> bool {
-        if self.handles.get(&handle).is_some_and(|entry| entry.in_flight.is_some()) { return false; }
+        if self.handles.get(&handle).is_some_and(|e|e.in_flight.is_some()||e.lifecycle_busy||e.driver_id!=0) { return false; }
         self.handles.remove(&handle).is_some()
+    }
+
+    pub fn mark_module_attached(&mut self,module:u32){
+        if self.codecs.values().any(|c|c.module_base==module){self.attached_modules.insert(module);}
+    }
+    // A single live or opening HIC per module prevents overlapping global
+    // driver load/enable/free operations, including reentrant provider calls.
+    pub fn reserve_open(&mut self,handle:u32)->Result<VfwHandle,VfwError>{
+        let e=self.hic(handle).ok_or(VfwError::InvalidHandle)?;
+        if e.state!=VfwHandleState::Located||!self.attached_modules.contains(&e.codec.module_base)||e.lifecycle_busy||e.driver_id!=0||e.in_flight.is_some()
+            ||self.handles.iter().any(|(&other,v)|other!=handle&&v.codec.module_base==e.codec.module_base&&(v.lifecycle_busy||v.driver_id!=0)){
+            return Err(VfwError::InvalidState);
+        }
+        let e=self.handles.get_mut(&handle).unwrap();e.lifecycle_busy=true;Ok(e.clone())
+    }
+    pub fn finish_open(&mut self,handle:u32,id:u32)->Result<(),VfwError>{
+        let e=self.handles.get_mut(&handle).ok_or(VfwError::InvalidHandle)?;
+        if !e.lifecycle_busy||e.driver_id!=0{return Err(VfwError::InvalidState);}
+        if id==0{self.handles.remove(&handle);}else{e.driver_id=id;e.lifecycle_busy=false;}
+        Ok(())
+    }
+    pub fn reserve_close(&mut self,handle:u32)->Result<VfwHandle,VfwError>{
+        let e=self.handles.get_mut(&handle).ok_or(VfwError::InvalidHandle)?;
+        if e.lifecycle_busy||e.in_flight.is_some()||e.driver_id==0{return Err(VfwError::InvalidState);}
+        e.lifecycle_busy=true;Ok(e.clone())
+    }
+    pub fn finish_close(&mut self,handle:u32,ended:bool,closed:bool)->Result<(),VfwError>{
+        let e=self.handles.get_mut(&handle).ok_or(VfwError::InvalidHandle)?;
+        if !e.lifecycle_busy||e.driver_id==0{return Err(VfwError::InvalidState);}
+        if closed{self.handles.remove(&handle);}else{
+            if ended{e.state=VfwHandleState::Located;}
+            e.lifecycle_busy=false;
+        }
+        Ok(())
     }
 
     /// Validate an `ICM_DECOMPRESS_BEGIN` request and build its five-argument
@@ -227,7 +280,7 @@ impl VfwState {
         output_format: u32,
     ) -> Result<VfwDriverCall, VfwError> {
         let entry = self.handles.get(&handle).ok_or(VfwError::InvalidHandle)?;
-        if entry.state != VfwHandleState::Located || entry.in_flight.is_some() {
+        if entry.state != VfwHandleState::Located || entry.in_flight.is_some() || entry.lifecycle_busy {
             return Err(VfwError::InvalidState);
         }
         if input_format != entry.input_format || output_format != entry.output_format {
@@ -262,7 +315,7 @@ impl VfwState {
     /// call without changing lifecycle state.
     pub fn end_decompress_call(&self, handle: u32) -> Result<VfwDriverCall, VfwError> {
         let entry = self.handles.get(&handle).ok_or(VfwError::InvalidHandle)?;
-        if entry.state != VfwHandleState::DecompressInitialized || entry.in_flight.is_some() {
+        if entry.state != VfwHandleState::DecompressInitialized || entry.in_flight.is_some() || entry.lifecycle_busy {
             return Err(VfwError::InvalidState);
         }
         let call = VfwDriverCall {
@@ -324,7 +377,7 @@ impl VfwState {
     pub fn start_driver_call(&mut self, call: &VfwDriverCall) -> Result<(), VfwError> {
         self.validate_driver_call(call)?;
         let entry = self.handles.get_mut(&call.handle).ok_or(VfwError::InvalidHandle)?;
-        if entry.driver_id == 0 || entry.in_flight.is_some() {
+        if entry.driver_id == 0 || entry.in_flight.is_some() || entry.lifecycle_busy {
             return Err(VfwError::InvalidState);
         }
         entry.in_flight = Some(*call);
