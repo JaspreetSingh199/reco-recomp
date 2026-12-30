@@ -5049,6 +5049,29 @@ recoil_timer_layout_end:
             }
             Ok(())
         }
+        const FINALE_SKIP_SITE:[u8;40]=[
+            0x6a,0,0x68,0xb0,0xcc,0x4d,0,0x68,0xd0,0xcb,0x4d,0,0x8d,0x4c,0x24,0x24,
+            0xe8,0x83,0x2e,0x03,0,0x6a,0,0x8d,0x4c,0x24,0x1c,0xc7,0x44,0x24,0x74,0,0,0,0,
+            0xe8,0xe0,0x37,0x03,0];
+        pub(crate) fn install_finale_skip(&mut self)->Result<(),String>{
+            let site=0x0042f748u32;
+            let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("finale image missing")?;
+            let off=(site-base) as usize;
+            if off.checked_add(Self::FINALE_SKIP_SITE.len()).is_none_or(|end|end>*len)||
+                off%4096+Self::FINALE_SKIP_SITE.len()>4096||pages[off/4096]!=5||
+                unsafe{std::slice::from_raw_parts(site as *const u8,Self::FINALE_SKIP_SITE.len())}!=Self::FINALE_SKIP_SITE||
+                self.read_bytes(0x004dccb0,11)?!=b"GRANDPRIZE\0"||
+                self.read_bytes(0x004dcbd0,8)?!=b"fmv.zrd\0"{
+                return Err("finale scene signature mismatch".into());
+            }
+            // Only the skip flag of the GRANDPRIZE controller is changed.
+            // Its caller proceeds directly into the existing credits sequence.
+            let page=(site&!4095) as *mut c_void;
+            if unsafe{mprotect(page,4096,3)}!=0{return Err("finale code protection failed".into());}
+            unsafe{*((site+22) as *mut u8)=1;}
+            if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
+            Ok(())
+        }
         // Startup-only code fixup, before any guest thread executes.
         pub(crate) fn install_sprite_offset_fix(&mut self)->Result<(),String>{
             let site=0x004b9911u32;
@@ -6668,6 +6691,25 @@ recoil_timer_layout_end:
     }
     impl Drop for LiveMemory {
         fn drop(&mut self){for (&a,&(len,_)) in &self.regions{unsafe{munmap(a as *mut c_void,len);}} for (&a,(len,_)) in &self.images{unsafe{munmap(a as *mut c_void,*len);}}}
+    }
+
+    #[test]
+    fn finale_skip_changes_only_grandprize_controller_flag(){
+        let mut memory=LiveMemory::default();
+        let mut code=vec![0u8;4096];
+        code[0x748..0x770].copy_from_slice(&LiveMemory::FINALE_SKIP_SITE);
+        code[0x974..0x976].copy_from_slice(&[0x6a,1]);
+        memory.map_image(0x0042f000,&code,&[5]).unwrap();
+        assert!(memory.install_finale_skip().is_err());
+        assert_eq!(memory.read_bytes(0x0042f748,40).unwrap(),LiveMemory::FINALE_SKIP_SITE);
+        let mut data=vec![0u8;4096];
+        data[0xcb0..0xcbb].copy_from_slice(b"GRANDPRIZE\0");
+        data[0xbd0..0xbd8].copy_from_slice(b"fmv.zrd\0");
+        memory.map_image(0x004dc000,&data,&[1]).unwrap();
+        memory.install_finale_skip().unwrap();
+        let mut expected=LiveMemory::FINALE_SKIP_SITE;expected[22]=1;
+        assert_eq!(memory.read_bytes(0x0042f748,40).unwrap(),expected);
+        assert_eq!(memory.read_bytes(0x0042f974,2).unwrap(),[0x6a,1]);
     }
 
     #[test]
