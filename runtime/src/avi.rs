@@ -190,11 +190,16 @@ impl AviSample {
     }
 }
 
+/// Size of the 32-bit `AVISTREAMINFOA` structure in bytes.
+pub const AVISTREAMINFOA_LEN: usize = 140;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnedAviStream {
     pub header: AviStreamHeader,
     /// Complete `strf` payload, including codec-specific bytes.
     pub format_bytes: Vec<u8>,
+    /// Parsed video frame dimensions `(width, height)`, absent for non-video streams.
+    pub video_dimensions: Option<(i32, i32)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -212,14 +217,18 @@ impl OwnedAviFile {
         let streams = parse_streams(&bytes)?
             .into_iter()
             .map(|stream| {
-                let format_bytes = match stream.format {
-                    StreamFormat::Video(format) => format.raw.to_vec(),
-                    StreamFormat::Audio(format) => format.raw.to_vec(),
-                    StreamFormat::Other(raw) => raw.to_vec(),
+                let (format_bytes, video_dimensions) = match stream.format {
+                    StreamFormat::Video(format) => (
+                        format.raw.to_vec(),
+                        Some((format.width, format.height)),
+                    ),
+                    StreamFormat::Audio(format) => (format.raw.to_vec(), None),
+                    StreamFormat::Other(raw) => (raw.to_vec(), None),
                 };
                 OwnedAviStream {
                     header: stream.header,
                     format_bytes,
+                    video_dimensions,
                 }
             })
             .collect();
@@ -270,6 +279,33 @@ impl AviStreamHandle {
     pub fn references(&self) -> u32 {
         self.references
     }
+
+    /// Serialize this stream's metadata in the 32-bit `AVISTREAMINFOA` layout.
+    pub fn info_a_bytes(&self) -> Option<[u8; AVISTREAMINFOA_LEN]> {
+        let stream = self.file.streams.get(self.stream_index)?;
+        let header = stream.header;
+        let mut out = [0u8; AVISTREAMINFOA_LEN];
+        put_u32(&mut out, 0, u32::from_le_bytes(header.stream_type));
+        put_u32(&mut out, 4, u32::from_le_bytes(header.codec));
+        put_u32(&mut out, 8, header.flags);
+        put_u32(&mut out, 20, header.scale);
+        put_u32(&mut out, 24, header.rate);
+        put_u32(&mut out, 28, header.start);
+        put_u32(&mut out, 32, header.length);
+        put_u32(&mut out, 48, header.sample_size);
+        if let Some((width, height)) = stream.video_dimensions {
+            // RECT is four 32-bit LONGs in AVISTREAMINFOA: left, top, right, bottom.
+            put_u32(&mut out, 52, 0);
+            put_u32(&mut out, 56, 0);
+            put_u32(&mut out, 60, width as u32);
+            put_u32(&mut out, 64, height as u32);
+        }
+        Some(out)
+    }
+}
+
+fn put_u32(out: &mut [u8], offset: usize, value: u32) {
+    out[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
 }
 
 const FIRST_AVI_STREAM_HANDLE: u32 = 0x7500_0000;
@@ -1914,8 +1950,10 @@ mod tests {
         assert_eq!(file.streams.len(), 2);
         assert_eq!(file.streams[0].header.stream_type, *b"vids");
         assert_eq!(file.streams[0].format_bytes.len(), 40);
+        assert_eq!(file.streams[0].video_dimensions, Some((320, 240)));
         assert_eq!(file.streams[1].header.stream_type, *b"auds");
         assert_eq!(file.streams[1].format_bytes.len(), 18);
+        assert_eq!(file.streams[1].video_dimensions, None);
         assert_eq!(file.samples.len(), 2);
         assert_eq!(file.select_stream(*b"vids", 0), Some(0));
         assert_eq!(file.select_stream(*b"auds", 0), Some(1));

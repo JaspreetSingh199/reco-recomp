@@ -21,6 +21,8 @@ const AVIERR_UNSUPPORTED: u32 = 0x8004_4065;
 const AVIERR_BADFORMAT: u32 = 0x8004_4066;
 const AVIERR_MEMORY: u32 = 0x8004_4067;
 const AVIERR_BADPARAM: u32 = 0x8004_406a;
+const AVIERR_BADSIZE: u32 = 0x8004_406b;
+const AVIERR_BADHANDLE: u32 = 0x8004_406c;
 const AVIERR_FILEOPEN: u32 = 0x8004_406f;
 const ICERR_UNSUPPORTED: u32 = u32::MAX;
 
@@ -13405,9 +13407,29 @@ impl GuestCallRegistry {
                 let references = crt.avi.release_stream(frame.arguments[0]);
                 Ok(ProviderReturn::U32(references))
             }
+            InternalProvider::AvifilAviStreamInfoA => {
+                let stream_handle = frame.arguments[0];
+                let output = frame.arguments[1];
+                let output_size = frame.arguments[2] as i32;
+                let Some(info) = crt
+                    .avi
+                    .stream(stream_handle)
+                    .and_then(crate::avi::AviStreamHandle::info_a_bytes)
+                else {
+                    return Ok(ProviderReturn::U32(AVIERR_BADHANDLE));
+                };
+                if output == 0 {
+                    return Ok(ProviderReturn::U32(AVIERR_BADPARAM));
+                }
+                if output_size < crate::avi::AVISTREAMINFOA_LEN as i32 {
+                    return Ok(ProviderReturn::U32(AVIERR_BADSIZE));
+                }
+                io.write_bytes(output, &info)
+                    .map_err(DispatchError::GuestIo)?;
+                Ok(ProviderReturn::U32(0))
+            }
             InternalProvider::MsvfwICClose => Ok(ProviderReturn::U32(0)),
-            InternalProvider::AvifilAviStreamInfoA
-            | InternalProvider::AvifilAviStreamReadFormat
+            InternalProvider::AvifilAviStreamReadFormat
             | InternalProvider::AvifilAviStreamRead => Ok(ProviderReturn::U32(AVIERR_UNSUPPORTED)),
             InternalProvider::MsvfwICSendMessage | InternalProvider::MsvfwICDecompress => {
                 Ok(ProviderReturn::U32(ICERR_UNSUPPORTED))
@@ -16903,13 +16925,26 @@ mod tests {
         }
     }
 
-    fn avi_test_strl(stream_type: &[u8; 4], codec: &[u8; 4], format: &[u8]) -> Vec<u8> {
+    fn avi_test_strl(
+        stream_type: &[u8; 4],
+        codec: &[u8; 4],
+        flags: u32,
+        scale: u32,
+        rate: u32,
+        start: u32,
+        length: u32,
+        sample_size: u32,
+        format: &[u8],
+    ) -> Vec<u8> {
         let mut strh = vec![0u8; 64];
         strh[0..4].copy_from_slice(stream_type);
         strh[4..8].copy_from_slice(codec);
-        strh[20..24].copy_from_slice(&1u32.to_le_bytes());
-        strh[24..28].copy_from_slice(&30_000u32.to_le_bytes());
-        strh[32..36].copy_from_slice(&10u32.to_le_bytes());
+        strh[8..12].copy_from_slice(&flags.to_le_bytes());
+        strh[20..24].copy_from_slice(&scale.to_le_bytes());
+        strh[24..28].copy_from_slice(&rate.to_le_bytes());
+        strh[28..32].copy_from_slice(&start.to_le_bytes());
+        strh[32..36].copy_from_slice(&length.to_le_bytes());
+        strh[44..48].copy_from_slice(&sample_size.to_le_bytes());
         let mut body = Vec::new();
         avi_test_push_chunk(&mut body, b"strh", &strh);
         avi_test_push_chunk(&mut body, b"strf", format);
@@ -16946,8 +16981,28 @@ mod tests {
 
         let mut hdrl_body = Vec::new();
         avi_test_push_chunk(&mut hdrl_body, b"avih", &avih);
-        hdrl_body.extend_from_slice(&avi_test_strl(b"vids", b"cvid", &video_format));
-        hdrl_body.extend_from_slice(&avi_test_strl(b"auds", b"PCM ", &audio_format));
+        hdrl_body.extend_from_slice(&avi_test_strl(
+            b"vids",
+            b"cvid",
+            0x0001_0000,
+            1_001,
+            30_000,
+            2,
+            10,
+            0,
+            &video_format,
+        ));
+        hdrl_body.extend_from_slice(&avi_test_strl(
+            b"auds",
+            b"PCM ",
+            0x0000_0001,
+            1,
+            22_050,
+            5,
+            44_100,
+            4,
+            &audio_format,
+        ));
         let mut hdrl = Vec::new();
         hdrl.extend_from_slice(b"hdrl");
         hdrl.extend_from_slice(&hdrl_body);
@@ -17000,6 +17055,19 @@ mod tests {
             argument_base: 0,
             arguments: vec![handle],
         }
+    }
+
+    fn avi_test_info_frame(handle: u32, output: u32, size: u32) -> GuestCallFrame {
+        GuestCallFrame {
+            return_address: 0x0040_1000,
+            ecx: 0,
+            argument_base: 0,
+            arguments: vec![handle, output, size],
+        }
+    }
+
+    fn avi_test_u32(bytes: &[u8], offset: usize) -> u32 {
+        u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
     }
 
     #[test]
@@ -17227,6 +17295,267 @@ mod tests {
             ProviderReturn::U32(AVIERR_BADPARAM)
         );
         assert!(state.avi.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn avi_stream_info_reports_video_and_audio_metadata() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("recoil-avi-info-{unique}"));
+        let video_dir = root.join("Video");
+        std::fs::create_dir_all(&video_dir).unwrap();
+        std::fs::write(video_dir.join("info.avi"), avi_test_fixture()).unwrap();
+
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_avifil32(&mut registry).unwrap();
+        let open_identity = ImportIdentity::new(
+            "AVIFIL32.dll",
+            ImportSymbol::Name("AVIStreamOpenFromFileA".into()),
+        );
+        let open_target = registry.target_address(&open_identity).unwrap();
+        let info_identity =
+            ImportIdentity::new("AVIFIL32.dll", ImportSymbol::Name("AVIStreamInfoA".into()));
+        let info_target = registry.target_address(&info_identity).unwrap();
+        let release_identity = ImportIdentity::new(
+            "AVIFIL32.dll",
+            ImportSymbol::Name("AVIStreamRelease".into()),
+        );
+        let release_target = registry.target_address(&release_identity).unwrap();
+        let mut state = CrtState::default();
+        state.asset_root = Some(root.clone());
+        state.main_module_base = 0x0040_0000;
+        state
+            .module_file_names
+            .insert(0x0040_0000, "C:\\Recoil\\Recoil.exe".into());
+        let mut io = DdrawTestIo::new(0x1000);
+
+        io.write_bytes(0x100, b"info.avi\0").unwrap();
+        io.write_u32(0x200, 0).unwrap();
+        let video_open = avi_test_open_frame(0x200, 0x100, *b"vids", 0);
+        assert_eq!(
+            registry
+                .invoke_with_io(&open_identity, open_target, &video_open, &mut state, &mut io)
+                .unwrap(),
+            ProviderReturn::U32(0)
+        );
+        let video_handle = io.read_u32(0x200).unwrap();
+
+        io.write_u32(0x204, 0).unwrap();
+        let audio_open = avi_test_open_frame(0x204, 0x100, *b"auds", 0);
+        assert_eq!(
+            registry
+                .invoke_with_io(&open_identity, open_target, &audio_open, &mut state, &mut io)
+                .unwrap(),
+            ProviderReturn::U32(0)
+        );
+        let audio_handle = io.read_u32(0x204).unwrap();
+        assert_ne!(video_handle, audio_handle);
+
+        let info_len = crate::avi::AVISTREAMINFOA_LEN;
+        assert_eq!(info_len, 140);
+        io.write_bytes(0x300, &[0xcc; crate::avi::AVISTREAMINFOA_LEN])
+            .unwrap();
+        let video_info_frame = avi_test_info_frame(video_handle, 0x300, info_len as u32);
+        assert_eq!(
+            registry
+                .invoke_with_io(&info_identity, info_target, &video_info_frame, &mut state, &mut io)
+                .unwrap(),
+            ProviderReturn::U32(0)
+        );
+        let video_info = io.read_bytes(0x300, info_len).unwrap();
+        assert_eq!(&video_info[0..4], b"vids");
+        assert_eq!(&video_info[4..8], b"cvid");
+        assert_eq!(avi_test_u32(&video_info, 8), 0x0001_0000);
+        assert_eq!(&video_info[12..20], &[0u8; 8]);
+        assert_eq!(avi_test_u32(&video_info, 20), 1_001);
+        assert_eq!(avi_test_u32(&video_info, 24), 30_000);
+        assert_eq!(avi_test_u32(&video_info, 28), 2);
+        assert_eq!(avi_test_u32(&video_info, 32), 10);
+        assert_eq!(avi_test_u32(&video_info, 36), 0);
+        assert_eq!(avi_test_u32(&video_info, 40), 0);
+        assert_eq!(avi_test_u32(&video_info, 44), 0);
+        assert_eq!(avi_test_u32(&video_info, 48), 0);
+        assert_eq!(avi_test_u32(&video_info, 52), 0);
+        assert_eq!(avi_test_u32(&video_info, 56), 0);
+        assert_eq!(avi_test_u32(&video_info, 60), 320);
+        assert_eq!(avi_test_u32(&video_info, 64), 240);
+        assert!(video_info[68..].iter().all(|byte| *byte == 0));
+
+        io.write_bytes(0x400, &[0xcc; crate::avi::AVISTREAMINFOA_LEN])
+            .unwrap();
+        let audio_info_frame = avi_test_info_frame(audio_handle, 0x400, info_len as u32);
+        assert_eq!(
+            registry
+                .invoke_with_io(&info_identity, info_target, &audio_info_frame, &mut state, &mut io)
+                .unwrap(),
+            ProviderReturn::U32(0)
+        );
+        let audio_info = io.read_bytes(0x400, info_len).unwrap();
+        assert_eq!(&audio_info[0..4], b"auds");
+        assert_eq!(&audio_info[4..8], b"PCM ");
+        assert_eq!(avi_test_u32(&audio_info, 8), 1);
+        assert_eq!(&audio_info[12..20], &[0u8; 8]);
+        assert_eq!(avi_test_u32(&audio_info, 20), 1);
+        assert_eq!(avi_test_u32(&audio_info, 24), 22_050);
+        assert_eq!(avi_test_u32(&audio_info, 28), 5);
+        assert_eq!(avi_test_u32(&audio_info, 32), 44_100);
+        assert_eq!(avi_test_u32(&audio_info, 36), 0);
+        assert_eq!(avi_test_u32(&audio_info, 40), 0);
+        assert_eq!(avi_test_u32(&audio_info, 44), 0);
+        assert_eq!(avi_test_u32(&audio_info, 48), 4);
+        assert!(audio_info[52..68].iter().all(|byte| *byte == 0));
+        assert!(audio_info[68..].iter().all(|byte| *byte == 0));
+
+        io.write_bytes(0x500, &[0xcc; crate::avi::AVISTREAMINFOA_LEN + 8])
+            .unwrap();
+        let large_frame = avi_test_info_frame(video_handle, 0x500, (info_len + 8) as u32);
+        assert_eq!(
+            registry
+                .invoke_with_io(&info_identity, info_target, &large_frame, &mut state, &mut io)
+                .unwrap(),
+            ProviderReturn::U32(0)
+        );
+        assert_eq!(io.read_bytes(0x500, info_len).unwrap(), video_info);
+        assert_eq!(io.read_bytes(0x500 + info_len as u32, 8).unwrap(), [0xcc; 8]);
+
+        for handle in [video_handle, audio_handle] {
+            let release_frame = avi_test_release_frame(handle);
+            assert_eq!(
+                registry
+                    .invoke_with_io(
+                        &release_identity,
+                        release_target,
+                        &release_frame,
+                        &mut state,
+                        &mut io
+                    )
+                    .unwrap(),
+                ProviderReturn::U32(0)
+            );
+        }
+        assert!(state.avi.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn avi_stream_info_rejects_invalid_inputs_without_partial_writes() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("recoil-avi-info-invalid-{unique}"));
+        let video_dir = root.join("Video");
+        std::fs::create_dir_all(&video_dir).unwrap();
+        std::fs::write(video_dir.join("info.avi"), avi_test_fixture()).unwrap();
+
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_avifil32(&mut registry).unwrap();
+        let open_identity = ImportIdentity::new(
+            "AVIFIL32.dll",
+            ImportSymbol::Name("AVIStreamOpenFromFileA".into()),
+        );
+        let open_target = registry.target_address(&open_identity).unwrap();
+        let info_identity =
+            ImportIdentity::new("AVIFIL32.dll", ImportSymbol::Name("AVIStreamInfoA".into()));
+        let info_target = registry.target_address(&info_identity).unwrap();
+        let release_identity = ImportIdentity::new(
+            "AVIFIL32.dll",
+            ImportSymbol::Name("AVIStreamRelease".into()),
+        );
+        let release_target = registry.target_address(&release_identity).unwrap();
+        let mut state = CrtState::default();
+        state.asset_root = Some(root.clone());
+        state.main_module_base = 0x0040_0000;
+        state
+            .module_file_names
+            .insert(0x0040_0000, "C:\\Recoil\\Recoil.exe".into());
+        let mut io = DdrawTestIo::new(0x1000);
+
+        io.write_bytes(0x100, b"info.avi\0").unwrap();
+        io.write_u32(0x200, 0).unwrap();
+        let open_frame = avi_test_open_frame(0x200, 0x100, *b"vids", 0);
+        assert_eq!(
+            registry
+                .invoke_with_io(&open_identity, open_target, &open_frame, &mut state, &mut io)
+                .unwrap(),
+            ProviderReturn::U32(0)
+        );
+        let handle = io.read_u32(0x200).unwrap();
+
+        let info_len = crate::avi::AVISTREAMINFOA_LEN;
+        let sentinel = vec![0x5a; info_len + 16];
+        io.write_bytes(0x300, &sentinel).unwrap();
+
+        let invalid_handle = avi_test_info_frame(0xdead_beef, 0x300, info_len as u32);
+        assert_eq!(
+            registry
+                .invoke_with_io(&info_identity, info_target, &invalid_handle, &mut state, &mut io)
+                .unwrap(),
+            ProviderReturn::U32(AVIERR_BADHANDLE)
+        );
+        assert_eq!(
+            io.read_bytes(0x300, sentinel.len()).unwrap().as_slice(),
+            sentinel.as_slice()
+        );
+
+        let null_output = avi_test_info_frame(handle, 0, info_len as u32);
+        assert_eq!(
+            registry
+                .invoke_with_io(&info_identity, info_target, &null_output, &mut state, &mut io)
+                .unwrap(),
+            ProviderReturn::U32(AVIERR_BADPARAM)
+        );
+        assert_eq!(
+            io.read_bytes(0x300, sentinel.len()).unwrap().as_slice(),
+            sentinel.as_slice()
+        );
+
+        for size in [0, (info_len - 1) as u32, u32::MAX] {
+            let short_frame = avi_test_info_frame(handle, 0x300, size);
+            assert_eq!(
+                registry
+                    .invoke_with_io(&info_identity, info_target, &short_frame, &mut state, &mut io)
+                    .unwrap(),
+                ProviderReturn::U32(AVIERR_BADSIZE)
+            );
+            assert_eq!(
+                io.read_bytes(0x300, sentinel.len()).unwrap().as_slice(),
+                sentinel.as_slice()
+            );
+        }
+
+        let valid_frame = avi_test_info_frame(handle, 0x300, info_len as u32);
+        assert_eq!(
+            registry
+                .invoke_with_io(&info_identity, info_target, &valid_frame, &mut state, &mut io)
+                .unwrap(),
+            ProviderReturn::U32(0)
+        );
+        assert_eq!(io.read_bytes(0x300, 4).unwrap(), b"vids");
+
+        let release_frame = avi_test_release_frame(handle);
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &release_identity,
+                    release_target,
+                    &release_frame,
+                    &mut state,
+                    &mut io
+                )
+                .unwrap(),
+            ProviderReturn::U32(0)
+        );
+        let released_frame = avi_test_info_frame(handle, 0x300, info_len as u32);
+        assert_eq!(
+            registry
+                .invoke_with_io(&info_identity, info_target, &released_frame, &mut state, &mut io)
+                .unwrap(),
+            ProviderReturn::U32(AVIERR_BADHANDLE)
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
