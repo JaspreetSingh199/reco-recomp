@@ -2435,6 +2435,338 @@ recoil_sensor_edges_rect:
 recoil_sensor_edges_end:
     .popsection
 "#);
+
+    // SENSOR owns a monitor and a centered overlay, then binds a small
+    // primitive cropped from the monitor. Move the two owned images,
+    // logical root, map viewport, and crop as one guarded transaction.
+    core::arch::global_asm!(r#"
+    .pushsection .text.recoil_sensor_layout,"ax",@progbits
+    .global recoil_sensor_layout_start
+    .global recoil_sensor_layout_end
+    .global recoil_sensor_objective
+recoil_sensor_layout_start:
+    push ebp
+    mov ebp,esp
+    push ebx
+    push esi
+    push edi
+    sub esp,340
+    mov [ebp-16],ecx
+    mov [ebp-20],edx
+    cmp edx,0x004e6c6c
+    jne .Lsl_bind
+    cmp dword ptr [ecx],4
+    jne .Lsl_bind
+    mov eax,[ecx+4]
+    test eax,eax
+    jz .Lsl_bind
+    cmp dword ptr [eax+4],4
+    jb .Lsl_bind
+    cmp dword ptr [eax+4],5
+    ja .Lsl_bind
+    cmp dword ptr [eax+0xc],121
+    jne .Lsl_bind
+    cmp dword ptr [eax+0x14],63
+    jne .Lsl_bind
+    cmp dword ptr [eax+0x1c],126
+    jne .Lsl_bind
+    cmp dword ptr [eax+0x24],105
+    jne .Lsl_bind
+    cmp dword ptr [ebp+8],0
+    jne .Lsl_bind
+    cmp dword ptr [ebp+12],0
+    jne .Lsl_bind
+    mov esi,[ebp+16]
+    test esi,esi
+    jz .Lsl_bind
+    cmp dword ptr [ebp+20],0
+    je .Lsl_bind
+    cmp dword ptr [esi],0
+    jne .Lsl_bind
+    mov edi,0x004e6af4
+    call .Lsl_owned
+    jc .Lsl_bind
+    cmp dword ptr [eax+4],0x00760086
+    jne .Lsl_bind
+    cmp dword ptr [edi+0x14],0
+    jne .Lsl_bind
+    mov edx,[edi+0x18]
+    cmp edx,[esi+4]
+    jne .Lsl_bind
+    test edx,edx
+    js .Lsl_bind
+    mov [ebp-24],edx
+    add edx,118
+    .byte 0x81,0xfa
+    .global recoil_sensor_layout_height
+recoil_sensor_layout_height:
+    .long 480
+    jne .Lsl_bind
+    mov [ebp-28],edx
+    mov [ebp-164],eax
+    mov edi,0x004e6bb0
+    call .Lsl_owned
+    jc .Lsl_bind
+    cmp dword ptr [eax+4],0x00150015
+    jne .Lsl_bind
+    cmp dword ptr [edi+0x14],50
+    jne .Lsl_bind
+    mov edx,[ebp-24]
+    add edx,48
+    cmp edx,[edi+0x18]
+    jne .Lsl_bind
+    mov [ebp-160],eax
+    // Only the exact original layout is eligible, including the viewport.
+    mov edi,0x004edb58
+    cmp dword ptr [edi],10
+    jne .Lsl_bind
+    mov eax,[ebp-24]
+    add eax,8
+    cmp [edi+4],eax
+    jne .Lsl_bind
+    add eax,100
+    cmp [edi+12],eax
+    jne .Lsl_bind
+    cmp dword ptr [edi+8],110
+    jne .Lsl_bind
+    cmp dword ptr [edi+16],100
+    jne .Lsl_bind
+    cmp dword ptr [edi+20],100
+    jne .Lsl_bind
+    .byte 0xbb
+    .global recoil_sensor_layout_scale
+recoil_sensor_layout_scale:
+    .long 100
+    mov eax,134
+    call .Lsl_round
+    mov [ebp-32],eax
+    // Keep room for the original retractable objective panel attached
+    // to the monitor's right edge. The panel retains its own dimensions.
+    add eax,386
+    .byte 0x3d
+    .global recoil_sensor_layout_width
+recoil_sensor_layout_width:
+    .long 640
+    ja .Lsl_bind
+    mov eax,118
+    call .Lsl_round
+    mov edx,[ebp-28]
+    sub edx,eax
+    js .Lsl_bind
+    mov [ebp-36],edx
+    mov eax,21
+    call .Lsl_round
+    shr eax,1
+    mov [ebp-40],eax
+    mov eax,60
+    call .Lsl_round
+    sub eax,[ebp-40]
+    mov [ebp-44],eax
+    mov eax,58
+    call .Lsl_round
+    sub eax,[ebp-40]
+    add eax,[ebp-36]
+    mov [ebp-48],eax
+    mov eax,10
+    call .Lsl_round
+    mov [ebp-52],eax
+    mov eax,8
+    call .Lsl_round
+    add eax,[ebp-36]
+    mov [ebp-56],eax
+    mov eax,110
+    call .Lsl_round
+    mov [ebp-60],eax
+    mov eax,108
+    call .Lsl_round
+    add eax,[ebp-36]
+    mov [ebp-64],eax
+    // Prepare private inclusive rectangle config for the original binder.
+    lea eax,[ebp-148]
+    mov dword ptr [ebp-156],4
+    mov [ebp-152],eax
+    mov dword ptr [ebp-144],4
+    mov eax,121
+    call .Lsl_round
+    mov [ebp-136],eax
+    mov eax,63
+    call .Lsl_round
+    mov [ebp-128],eax
+    mov eax,127
+    call .Lsl_round
+    dec eax
+    mov [ebp-120],eax
+    mov eax,106
+    call .Lsl_round
+    dec eax
+    mov [ebp-112],eax
+    // The compact group owns both images or neither; no pixel allocation
+    // or layout field is published on the failure path.
+    lea ecx,[ebp-352]
+    mov dword ptr [ecx],2
+    .byte 0xb8
+    .global recoil_sensor_layout_group
+recoil_sensor_layout_group:
+    .long 0
+    call eax
+    test eax,eax
+    jz .Lsl_bind
+    push dword ptr [ebp-36]
+    push 0
+    mov ecx,0x004e6af4
+    mov eax,[ecx]
+    call dword ptr [eax+0xc]
+    push dword ptr [ebp-48]
+    push dword ptr [ebp-44]
+    mov ecx,0x004e6bb0
+    mov eax,[ecx]
+    call dword ptr [eax+0xc]
+    mov edx,[ebp+16]
+    mov eax,[ebp-36]
+    mov [edx+4],eax
+    mov edx,0x004e6ac0
+    mov dword ptr [edx],0
+    mov [edx+4],eax
+    mov eax,[ebp-32]
+    mov [edx+8],eax
+    mov eax,[ebp-28]
+    mov [edx+12],eax
+    mov edi,0x004edb58
+    mov ecx,[ebp-52]
+    mov edx,[ebp-56]
+    mov [edi],ecx
+    mov [edi+4],edx
+    mov eax,[ebp-60]
+    mov [edi+8],eax
+    sub eax,ecx
+    mov [edi+16],eax
+    mov ebx,[ebp-64]
+    mov [edi+12],ebx
+    sub ebx,edx
+    mov [edi+20],ebx
+    push ebx
+    push eax
+    .byte 0xb8
+    .global recoil_sensor_layout_edges
+recoil_sensor_layout_edges:
+    .long 0
+    call eax
+    lea eax,[ebp-156]
+    mov [ebp-16],eax
+.Lsl_bind:
+    push dword ptr [ebp+20]
+    push dword ptr [ebp+16]
+    push dword ptr [ebp+12]
+    push dword ptr [ebp+8]
+    mov ecx,[ebp-16]
+    mov edx,[ebp-20]
+    .byte 0xb8
+    .global recoil_sensor_layout_bind
+recoil_sensor_layout_bind:
+    .long 0x00413c10
+    call eax
+    add esp,340
+    pop edi
+    pop esi
+    pop ebx
+    pop ebp
+    ret 16
+.Lsl_owned:
+    cmp dword ptr [edi],0x004d3428
+    jne .Lsl_not_owned
+    cmp dword ptr [edi+0x34],1
+    jne .Lsl_not_owned
+    cmp dword ptr [edi+0x38],0
+    jne .Lsl_not_owned
+    cmp dword ptr [edi+0x48],0
+    jne .Lsl_not_owned
+    cmp dword ptr [edi+0x1c],0
+    jne .Lsl_not_owned
+    mov eax,[edi+0x3c]
+    test eax,eax
+    jz .Lsl_not_owned
+    clc
+    ret
+.Lsl_not_owned:
+    stc
+    ret
+.Lsl_round:
+    imul eax,ebx
+    add eax,50
+    xor edx,edx
+    mov ecx,100
+    div ecx
+    ret
+
+recoil_sensor_objective:
+    // The tab is 15 pixels wide at offset 134-15. Shift its original
+    // anchor by the committed monitor's added width; the existing
+    // objective initializer computes all associated panel geometry.
+    push ebp
+    mov ebp,esp
+    push ebx
+    push esi
+    push edi
+    sub esp,16
+    mov esi,ecx
+    mov edi,edx
+    mov eax,[ebp+16]
+    mov [ebp-16],eax
+    test eax,eax
+    jz .Lso_bind
+    cmp edi,0x004e657c
+    jne .Lso_bind
+    cmp dword ptr [esi],4
+    jne .Lso_bind
+    mov edx,[esi+4]
+    test edx,edx
+    jz .Lso_bind
+    cmp dword ptr [edx+0x14],119
+    jne .Lso_bind
+    cmp dword ptr [edx+0x1c],0
+    jne .Lso_bind
+    cmp dword ptr [eax],0
+    jne .Lso_bind
+    mov ecx,[eax+4]
+    cmp ecx,[0x004e6ac4]
+    jne .Lso_bind
+    mov [ebp-24],ecx
+    .byte 0xbb
+    .global recoil_sensor_objective_scale
+recoil_sensor_objective_scale:
+    .long 100
+    mov eax,134
+    call .Lsl_round
+    cmp eax,[0x004e6ac8]
+    jne .Lso_bind
+    sub eax,134
+    jle .Lso_bind
+    mov [ebp-28],eax
+    lea eax,[ebp-28]
+    mov [ebp-16],eax
+.Lso_bind:
+    push dword ptr [ebp+24]
+    push dword ptr [ebp+20]
+    push dword ptr [ebp-16]
+    push dword ptr [ebp+12]
+    push dword ptr [ebp+8]
+    mov ecx,esi
+    mov edx,edi
+    .byte 0xb8
+    .global recoil_sensor_objective_bind
+recoil_sensor_objective_bind:
+    .long 0x00413d30
+    call eax
+    add esp,16
+    pop edi
+    pop esi
+    pop ebx
+    pop ebp
+    ret 20
+recoil_sensor_layout_end:
+    .popsection
+"#);
+
     // SHIELD's three bind calls share one initializer stack frame. Its
     // final local dword is unused until the gauge writes its output RECT.
     // Use that caller-owned slot to carry the committed image DPI between
@@ -3490,6 +3822,58 @@ recoil_timer_layout_end:
             for (site,_) in sites {
                 let mut patch=[0xe8,0,0,0,0];
                 patch[1..].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
+                unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,5);}
+            }
+            if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
+            Ok(())
+        }
+
+        fn sensor_layout_code(scale:u32,width:u32,height:u32,group:u32,edges:u32,binders:[u32;2])->Result<(Vec<u8>,u32),String>{
+            unsafe extern "C" {
+                static recoil_sensor_layout_start:u8;static recoil_sensor_layout_end:u8;
+                static recoil_sensor_objective:u8;static recoil_sensor_layout_scale:u8;
+                static recoil_sensor_layout_width:u8;static recoil_sensor_layout_height:u8;
+                static recoil_sensor_layout_group:u8;static recoil_sensor_layout_edges:u8;
+                static recoil_sensor_layout_bind:u8;static recoil_sensor_objective_scale:u8;
+                static recoil_sensor_objective_bind:u8;
+            }
+            if !(101..=300).contains(&scale)||width==0||height==0||group==0||edges==0||binders.contains(&0){return Err("sensor layout parameters".into());}
+            let start=core::ptr::addr_of!(recoil_sensor_layout_start) as usize;
+            let end=core::ptr::addr_of!(recoil_sensor_layout_end) as usize;
+            let len=end.checked_sub(start).ok_or("sensor layout bounds")?;
+            let objective=(core::ptr::addr_of!(recoil_sensor_objective) as usize).checked_sub(start).ok_or("sensor objective entry")?;
+            if len==0||len>4096||objective>=len{return Err("sensor layout thunk size".into());}
+            let mut code=unsafe{std::slice::from_raw_parts(start as *const u8,len)}.to_vec();
+            for (symbol,value) in [(core::ptr::addr_of!(recoil_sensor_layout_scale),scale),
+                (core::ptr::addr_of!(recoil_sensor_layout_width),width),(core::ptr::addr_of!(recoil_sensor_layout_height),height),
+                (core::ptr::addr_of!(recoil_sensor_layout_group),group),(core::ptr::addr_of!(recoil_sensor_layout_edges),edges),
+                (core::ptr::addr_of!(recoil_sensor_layout_bind),binders[0]),(core::ptr::addr_of!(recoil_sensor_objective_scale),scale),
+                (core::ptr::addr_of!(recoil_sensor_objective_bind),binders[1])]{
+                let off=(symbol as usize).checked_sub(start).ok_or("sensor layout operand")?;
+                code.get_mut(off..off+4).ok_or("sensor layout operand bounds")?.copy_from_slice(&value.to_le_bytes());
+            }
+            Ok((code,objective as u32))
+        }
+        pub(crate) fn install_sensor_ui_scale(&mut self,scale:u32,width:u32,height:u32)->Result<(),String>{
+            if !Self::menu_canvas_fits(scale,width,height){return Ok(());}
+            let sites=[(0x00410465u32,[0xe8,0xa6,0x37,0,0]),(0x00410512u32,[0xe8,0x19,0x38,0,0])];
+            for (site,expected) in sites{
+                let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("sensor layout image missing")?;
+                let off=(site-base) as usize;
+                if off+5>*len||off%4096>4091||pages[off/4096]!=5||
+                    unsafe{std::slice::from_raw_parts(site as *const u8,5)}!=expected.as_slice(){
+                    return Err("sensor layout signature mismatch".into());
+                }
+            }
+            let group=self.map_thunks(&Self::ui_group_code(scale,4,0,[0,0],None)?)?;
+            let edges=self.map_thunks(&Self::sensor_edges_code(None)?)?;
+            let (code,objective)=Self::sensor_layout_code(scale,width,height,group,edges,[0x00413c10,0x00413d30])?;
+            let thunk=self.map_thunks(&code)?;
+            let page=0x00410000usize as *mut c_void;
+            if unsafe{mprotect(page,4096,3)}!=0{return Err("sensor layout code protection failed".into());}
+            for ((site,_),target) in sites.into_iter().zip([thunk,thunk.wrapping_add(objective)]){
+                let mut patch=[0xe8,0,0,0,0];
+                patch[1..].copy_from_slice(&target.wrapping_sub(site+5).to_le_bytes());
                 unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,5);}
             }
             if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
@@ -4913,6 +5297,80 @@ recoil_timer_layout_end:
             assert_eq!(CALLS.with(|v|v.get()),u32::from(expected));
             assert_eq!((header[2],header[3]),if expected{(200,100)}else{(100,50)});
         }
+    }
+
+    #[test]
+    fn sensor_hud_moves_monitor_overlay_viewport_crop_and_objective_together(){
+        use std::cell::Cell;
+        thread_local!{
+            static ACCEPT:Cell<bool>=const{Cell::new(false)};
+            static EDGE:Cell<[i32;4]>=const{Cell::new([0;4])};
+            static CROP:Cell<[i32;4]>=const{Cell::new([0;4])};
+            static TAB:Cell<[i32;2]>=const{Cell::new([0;2])};
+        }
+        extern "fastcall" fn group(p:u32)->u32{
+            if !ACCEPT.with(|v|v.get()){return 0;}
+            unsafe{
+                let p=p as *const u32;
+                assert_eq!(*p,2);
+                for (i,dims) in [0x00ec010cu32,0x002a002a].into_iter().enumerate(){
+                    let h=*p.add(0xbc/4+i) as *mut u32;*h.add(1)=dims;
+                }
+            }
+            1
+        }
+        extern "fastcall" fn edge(x:i32,y:i32,w:i32,h:i32)->u32{EDGE.with(|v|v.set([x,y,w,h]));1}
+        extern "fastcall" fn bind(node:u32,_target:u32,_x:i32,_y:i32,_root:u32,_r:u32)->u32{
+            let p=unsafe{*(node as *const u32).add(1)} as *const i32;
+            CROP.with(|v|v.set(unsafe{[*p.add(3),*p.add(5),*p.add(7),*p.add(9)]}));1
+        }
+        extern "fastcall" fn tab(_node:u32,_target:u32,_x:i32,_y:i32,root:u32,_image:u32,_r:u32)->u32{
+            let p=root as *const i32;TAB.with(|v|v.set(unsafe{[*p,*p.add(1)]}));1
+        }
+        extern "thiscall" fn position(p:u32,x:i32,y:i32){
+            let p=p as *mut i32;unsafe{*p.add(0x14/4)=x;*p.add(0x18/4)=y;}
+        }
+        let mut m=LiveMemory::default();
+        m.map_image(0x004e6000,&[0u8;4096],&[3]).unwrap();
+        m.map_image(0x004ed000,&[0u8;4096],&[3]).unwrap();
+        let mut page=[0u8;4096];
+        page[0x428+0xc..0x428+0x10].copy_from_slice(&(position as *const () as u32).to_le_bytes());
+        m.map_image(0x004d3000,&page,&[1]).unwrap();
+        let mut headers=[[0u32;14];2];headers[0][1]=0x00760086;headers[1][1]=0x00150015;
+        unsafe{
+            for (i,(addr,x,y)) in [(0x004e6af4u32,0,962),(0x004e6bb0,50,1010)].into_iter().enumerate(){
+                let o=std::slice::from_raw_parts_mut(addr as *mut u32,0xbc/4);
+                o[0]=0x004d3428;o[0x14/4]=x;o[0x18/4]=y;o[0x34/4]=1;o[0x3c/4]=headers[i].as_mut_ptr() as u32;
+            }
+            std::slice::from_raw_parts_mut(0x004e6ac0 as *mut i32,4).copy_from_slice(&[0,962,134,1080]);
+            std::slice::from_raw_parts_mut(0x004edb58 as *mut i32,6).copy_from_slice(&[10,970,110,1070,100,100]);
+        }
+        let mut cfg=[0u32;10];cfg[1]=4;cfg[3]=121;cfg[5]=63;cfg[7]=126;cfg[9]=105;
+        let node=[4u32,cfg.as_ptr() as u32];
+        let mut origin=[0i32,962];let mut crop=[0i32;4];
+        let (code,objective)=LiveMemory::sensor_layout_code(200,1920,1080,
+            group as *const () as u32,edge as *const () as u32,[bind as *const () as u32,tab as *const () as u32]).unwrap();
+        let p=m.map_thunks(&code).unwrap();
+        let run:extern "fastcall" fn(u32,u32,i32,i32,u32,u32)->u32=unsafe{std::mem::transmute(p)};
+        run(node.as_ptr() as u32,0x004e6c6c,0,0,origin.as_mut_ptr() as u32,crop.as_mut_ptr() as u32);
+        assert_eq!(origin,[0,962]);assert_eq!(headers[0][1],0x00760086);
+        CROP.with(|v|assert_eq!(v.get(),[121,63,126,105]));
+        EDGE.with(|v|assert_eq!(v.get(),[0;4]));
+        ACCEPT.with(|v|v.set(true));
+        run(node.as_ptr() as u32,0x004e6c6c,0,0,origin.as_mut_ptr() as u32,crop.as_mut_ptr() as u32);
+        assert_eq!(origin,[0,844]);
+        assert_eq!(unsafe{std::slice::from_raw_parts(0x004e6ac0 as *const i32,4)},&[0,844,268,1080]);
+        assert_eq!(unsafe{std::slice::from_raw_parts(0x004edb58 as *const i32,6)},&[20,860,220,1060,200,200]);
+        assert_eq!(unsafe{std::slice::from_raw_parts(0x004e6bc4 as *const i32,2)},&[99,939]);
+        CROP.with(|v|assert_eq!(v.get(),[242,126,253,211]));
+        EDGE.with(|v|assert_eq!(v.get(),[20,860,200,200]));
+        assert_eq!((cfg[3],cfg[5],cfg[7],cfg[9]),(121,63,126,105));
+        let mut tab_cfg=[0u32;10];tab_cfg[5]=119;
+        let node=[4u32,tab_cfg.as_ptr() as u32];
+        let draw_tab:extern "fastcall" fn(u32,u32,i32,i32,u32,u32,u32)->u32=unsafe{std::mem::transmute(p+objective)};
+        draw_tab(node.as_ptr() as u32,0x004e657c,0,0,origin.as_ptr() as u32,0,0);
+        TAB.with(|v|assert_eq!(v.get(),[134,844]));
+        assert_eq!(origin,[0,844]);
     }
 
     #[test]
