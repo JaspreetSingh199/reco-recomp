@@ -5201,6 +5201,72 @@ recoil_timer_layout_end:
             Ok(())
         }
 
+        // Verified sound snapshots are lists owned by the caller. Stop and
+        // resume traverse them; the original destructor frees only list nodes.
+        const SOUND_SNAPSHOT_SITES:[(u32,&'static [u8]);8]=[
+            (0x00417d94,&[0xe8,0x67,0x87,8,0]),
+            (0x0042f73e,&[0xe8,0xbd,0x0d,7,0]),
+            (0x0042f95a,&[0xe8,0xa1,0x0b,7,0]),
+            (0x00463035,&[0xe8,0xc6,0xd4,3,0]),
+            (0x00407098,&[0xe8,0xf3,0x94,9,0]),
+            (0x00435f23,&[0xe8,0x68,0xa6,6,0]),
+            (0x004a0733,&[0x8b,0x44,0x24,0x10,0x5b]),
+            (0x004a0790,&[0x8b,0x44,0x24,0x10,0x5b]),
+        ];
+        fn sound_snapshot_code(stage:usize)->Vec<u8>{
+            if stage>=6{
+                let site=Self::SOUND_SNAPSHOT_SITES[stage].0;
+                // The mute/unmute routine's EBX owns its temporary snapshot;
+                // the return value is a separate local restored afterward.
+                let mut code=vec![0x8b,0xcb,0xb8,0xf0,5,0x4a,0,0xff,0xd0,
+                    0x8b,0x44,0x24,0x10,0x5b,0x68];
+                code.extend((site+5).to_le_bytes());code.push(0xc3);return code;
+            }
+            let mut code=vec![0x85,0xc9,0x74,0,0x51,0xb8];
+            let target=if stage<4{0x004a0500u32}else{0x004a0590};
+            code.extend(target.to_le_bytes());
+            code.extend([0xff,0xd0,0x59,0x50,0xb8,0xf0,5,0x4a,0,0xff,0xd0,0x58]);
+            if stage>=4{
+                code.extend([0xc7,0x46,if stage==4{0x0c}else{0x18},0,0,0,0]);
+            }
+            code.push(0xc3);
+            code[3]=(code.len()-4) as u8;
+            code.extend([0x33,0xc0,0xc3]);code
+        }
+        pub(crate) fn install_sound_snapshot_cleanup(&mut self)->Result<(),String>{
+            for (site,expected) in Self::SOUND_SNAPSHOT_SITES.into_iter().chain([
+                (0x00417d8d,&[0xe8,0x5e,0x82,8,0,0x8b,0xc8][..]),
+                (0x0042f737,&[0xe8,0xb4,8,7,0,0x8b,0xc8][..]),
+                (0x0042f953,&[0xe8,0x98,6,7,0,0x8b,0xc8][..]),
+                (0x0046302e,&[0xe8,0xbd,0xcf,3,0,0x8b,0xc8][..]),
+                (0x00406fa4,&[0x89,0x46,0x0c][..]),
+                (0x00435d81,&[0x89,0x46,0x18][..]),
+                (0x00407091,&[0x8b,0x4e,0x0c,0x85,0xc9,0x74,5][..]),
+                (0x00435f1c,&[0x8b,0x4e,0x18,0x85,0xc9,0x74,5][..]),
+                (0x004a05f0,&[0x57,0x8b,0xf9,0x85,0xff,0x74,0x6f][..]),
+                (0x004a0641,&[0x8b,0x4f,4,0x51,0xe8,0x20,0x55,2,0][..]),
+                (0x004a06b5,&[0xe8,0x36,0xf9,0xff,0xff,0x8b,0x0d,0xac,0xb2,0x56,0,0x8b,0xd8][..]),
+            ]){
+                let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("sound snapshot image missing")?;
+                let off=(site-base) as usize;
+                if off.checked_add(expected.len()).is_none_or(|end|end>*len)||off%4096+expected.len()>4096||
+                    pages[off/4096]!=5||unsafe{std::slice::from_raw_parts(site as *const u8,expected.len())}!=expected{
+                    return Err("sound snapshot signature mismatch".into());
+                }
+            }
+            let mut thunks=Vec::new();
+            for stage in 0..Self::SOUND_SNAPSHOT_SITES.len(){thunks.push(self.map_thunks(&Self::sound_snapshot_code(stage))?);}
+            for (stage,((site,_),thunk)) in Self::SOUND_SNAPSHOT_SITES.into_iter().zip(thunks).enumerate(){
+                let mut patch=[if stage<6{0xe8}else{0xe9},0,0,0,0];
+                patch[1..].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
+                let page=(site&!4095) as *mut c_void;
+                if unsafe{mprotect(page,4096,3)}!=0{return Err("sound snapshot protection change failed".into());}
+                unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,5);}
+                if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
+            }
+            Ok(())
+        }
+
         const CD_SELECTION_SITES:[(u32,&'static [u8]);2]=[
             (0x0042f1ea,&[0x83,0xe9,2,0xf7,0xf9]),
             (0x0042f8c0,&[0x83,0xe9,2,0xf7,0xf9]),
@@ -7437,6 +7503,25 @@ recoil_timer_layout_end:
         for (site,_) in LiveMemory::PALETTE_ATTACH_SITES{assert_eq!(m.read_bytes(site,1).unwrap(),[0xe9]);}
     }
 
+
+    #[test]
+    fn sound_snapshot_cleanup_only_releases_consumed_lists(){
+        for stage in 0..8{
+            let code=LiveMemory::sound_snapshot_code(stage);
+            assert_eq!(code.windows(7).filter(|w|*w==[0xb8,0xf0,5,0x4a,0,0xff,0xd0]).count(),1);
+            if stage<6{
+                assert_eq!(&code[..3],&[0x85,0xc9,0x74]);
+                let null=4+code[3] as usize;
+                assert_eq!(&code[null..],&[0x33,0xc0,0xc3]);
+                let resume=if stage<4{0x004a0500u32}else{0x004a0590};
+                assert_eq!(u32::from_le_bytes(code[6..10].try_into().unwrap()),resume);
+                if stage>=4{assert!(code.windows(7).any(|w|w==[0xc7,0x46,if stage==4{0x0c}else{0x18},0,0,0,0]));}
+            }else{
+                assert!(code.windows(6).any(|w|w==[0x8b,0x44,0x24,0x10,0x5b,0x68]));
+                assert_eq!(u32::from_le_bytes(code[code.len()-5..code.len()-1].try_into().unwrap()),LiveMemory::SOUND_SNAPSHOT_SITES[stage].0+5);
+            }
+        }
+    }
 
     #[test]
     fn cd_selection_guard_handles_single_audio_track_and_no_audio(){

@@ -538,6 +538,7 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
         d.memory.install_finale_skip()?;
         d.memory.install_palette_attachment_fix()?;
         d.memory.install_cd_selection_guard()?;
+        d.memory.install_sound_snapshot_cleanup()?;
         eprintln!("NATIVE_FINALE_SKIP enabled");
         eprintln!("NATIVE_SCENE_SKIP_INPUT_FIX enabled");
         eprintln!("NATIVE_PICKUP_INSTANCE_PARSER enabled");
