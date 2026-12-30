@@ -839,6 +839,7 @@ fn apply_idx1(
         let offset =
             usize::try_from(index_offset).map_err(|_| AviError::ArithmeticOverflow)?;
         let mut overflow = false;
+        let mut header_found=false;
         let mut matched = None;
         for candidate in [
             movi_start.checked_add(offset),
@@ -852,6 +853,11 @@ fn apply_idx1(
             let Some(&sample_index) = by_header.get(&candidate) else {
                 continue;
             };
+            header_found=true;
+            // A coincidental address match under another convention is not
+            // a valid candidate unless the chunk identity AND size agree.
+            let sample=&samples[sample_index];
+            if sample.chunk_id!=id||sample.size!=index_size{continue;}
             if let Some(previous) = matched {
                 if previous != sample_index {
                     return Err(AviError::AmbiguousIndexOffset);
@@ -861,7 +867,9 @@ fn apply_idx1(
             }
         }
         let Some(sample_index) = matched else {
-            return Err(if overflow {
+            return Err(if header_found{
+                AviError::MismatchedIndexEntry
+            }else if overflow {
                 AviError::ArithmeticOverflow
             } else {
                 AviError::InvalidIndexOffset
@@ -1951,6 +1959,22 @@ mod tests {
         assert_eq!(samples.len(), 2);
         assert_eq!(samples[0].index_flags, Some(0));
         assert_eq!(samples[1].index_flags, Some(0));
+    }
+
+    #[test]
+    fn avi_idx1_ignores_false_alternate_offset_with_wrong_chunk_size(){
+        let hdrl=hdrl_list_chunk(&standard_video_audio_strls());
+        let movi_start=RIFF_HEADER_LEN+hdrl.len()+CHUNK_HEADER_LEN;
+        let mut payload=b"movi".to_vec();
+        push_chunk(&mut payload,b"00dc",b"V0");
+        push_chunk(&mut payload,b"JUNK",&vec![0;movi_start-18]);
+        push_chunk(&mut payload,b"00dc",b"V1x");
+        let mut movi=Vec::new();push_chunk(&mut movi,b"LIST",&payload);
+        let entries=[(*b"00dc",AVIIF_KEYFRAME,(movi_start+4) as u32,3),(*b"00dc",0,4,2)];
+        let samples=parse_samples(&avi_from_chunks(&[hdrl,movi,idx1_chunk(&entries)])).unwrap();
+        assert_eq!(samples.len(),2);
+        assert_eq!(samples[0].index_flags,Some(0));
+        assert_eq!(samples[1].index_flags,Some(AVIIF_KEYFRAME));
     }
 
     #[test]

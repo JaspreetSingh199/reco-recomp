@@ -4402,3 +4402,7 @@ Current P2 implementation table (12 tracked work packages, validation separately
 | Other retail P2 changelog bugs | Pending | Comparative routine evidence for pickup/script/palette/difficulty and timing fixes |
 
 P2 7/12 implementation-complete (58.3% by this explicit checklist, previously informal 48%); P0 100%, P1 untouched 0%. No validation counted as Partial. No CI/main/Codex or replacement assets. Preserve existing media/ownership policy.
+
+
+### P2 batch 120 — AVI index candidate validation
+Observed in the user-supplied Video archive: all 11 AVI files use movi-relative idx1 chunk headers, but intro_01, m01_01 and m04_01 each have a spurious alternate header-address collision. Reject alternate candidates whose chunk ID or declared length does not match before ambiguity checking; retain genuine ambiguity, duplicate and mismatch rejection. Regression covers the false-collision case alongside existing malformed-index tests. AVI container/index implementation Done; other P2 statuses unchanged (7/12 implementation-complete, validation deferred). No original media committed. Validate locally with `cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu avi_idx1`.
