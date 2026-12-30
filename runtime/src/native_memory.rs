@@ -4999,6 +4999,94 @@ recoil_timer_layout_end:
             }
             Ok(())
         }
+
+        const MOVIE_AUDIO_SITES:[(u32,&'static [u8]);9]=[
+            (0x004641b7,&[0xc7,7,0,0,0,0,0x8b,0x46,0x38]),
+            (0x00464209,&[0x89,0x86,0xc4,1,0,0]),
+            (0x00464253,&[0x8b,0x86,0xe0,1,0,0]),
+            (0x0046427e,&[0x89,0x86,0xcc,1,0,0]),
+            (0x004642cc,&[0x89,0x86,0xd0,1,0,0]),
+            (0x00464328,&[0x89,0x86,0xcc,1,0,0]),
+            (0x0046435f,&[0x5f,0x5e,0x5b,0x59,0xc3]),
+            (0x0046437c,&[0x89,0x86,0xd0,1,0,0]),
+            (0x004a387f,&[0x8d,0x4c,0x24,0x0c,0x8b,0xf0]),
+        ];
+        fn movie_audio_cleanup_code()->Vec<u8>{
+            let mut code=Vec::new();
+            // The sound object, if ever published, owns the DirectSound
+            // buffer but not the caller's PCM/format allocations.
+            code.extend([0x8b,0x8e,0xd0,1,0,0,0x85,0xc9,0x74,7,
+                0xb8,0x10,0x39,0x4a,0,0xff,0xd0,0xc7,0x86,0xd0,1,0,0,0,0,0,0]);
+            for (field,iat,cdecl) in [(0x1ccu32,0x004cc5b4u32,true),
+                (0x1c4,0x004cc5b4,true),(0x134,0x004cc01c,false)]{
+                code.extend([0x8b,0x86]);code.extend(field.to_le_bytes());
+                code.extend([0x85,0xc0,0x74,if cdecl{10}else{7},0x50,0xff,0x15]);
+                code.extend(iat.to_le_bytes());
+                if cdecl{code.extend([0x83,0xc4,4]);}
+                code.extend([0xc7,0x86]);code.extend(field.to_le_bytes());code.extend(0u32.to_le_bytes());
+            }
+            code.extend([0xc7,0x86,0x30,1,0,0,0,0,0,0,0x5f,0x5e,0x5b,0x59,0xc3]);
+            code
+        }
+        fn movie_audio_guard_code(stage:usize)->Vec<u8>{
+            let (site,original)=Self::MOVIE_AUDIO_SITES[stage];
+            if stage==6{return Self::movie_audio_cleanup_code();}
+            if stage==8{
+                // The movie-only sound factory has not constructed its local
+                // resource yet. On calloc failure return via its SEH epilogue.
+                return vec![0x85,0xc0,0x74,12,0x8d,0x4c,0x24,0x0c,0x8b,0xf0,
+                    0x68,0x85,0x38,0x4a,0,0xc3,0x33,0xf6,0x68,0xfa,0x38,0x4a,0,0xc3];
+            }
+            let mut code=Vec::new();
+            if stage==0 {
+                code.extend([0xc7,0x86,0xcc,1,0,0,0,0,0,0]);
+            }else{
+                code.push(0x9c);
+                if stage==2{
+                    // AVISTREAMINFO.dwSampleSize is the PCM divisor used
+                    // by the constructor and all subsequent ring refills.
+                    code.extend([0x83,0xbe,0x68,1,0,0,0,0x7e,0]);
+                }else{code.extend([0x85,0xc0,0x74,0]);}
+                let branch=code.len()-1;
+                code.push(0x9d);code.extend(original);
+                code.push(0x68);code.extend((site+original.len() as u32).to_le_bytes());code.push(0xc3);
+                code[branch]=(code.len()-branch-1) as u8;
+                code.push(0x9d);code.extend(Self::movie_audio_cleanup_code());
+                return code;
+            }
+            code.extend(original);code.push(0x68);code.extend((site+original.len() as u32).to_le_bytes());code.push(0xc3);
+            code
+        }
+        pub(crate) fn install_movie_audio_guards(&mut self)->Result<(),String>{
+            for (site,expected) in Self::MOVIE_AUDIO_SITES.into_iter().chain([
+                (0x00464202,&[0x83,0xc4,8][..]),
+                (0x0046427b,&[0x83,0xc4,8][..]),
+                (0x004642c7,&[0xe8,0x84,0xf5,3,0][..]),
+                (0x00464325,&[0x83,0xc4,8][..]),
+                (0x0046435c,&[0x83,0xc4,0x10][..]),
+                (0x00464377,&[0xe8,0xd4,0xf4,3,0][..]),
+            ]){
+                let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("movie audio image missing")?;
+                let off=(site-base) as usize;
+                if off.checked_add(expected.len()).is_none_or(|end|end>*len)||off%4096+expected.len()>4096||
+                   pages[off/4096]!=5||unsafe{std::slice::from_raw_parts(site as *const u8,expected.len())}!=expected{
+                    return Err("movie audio guard signature mismatch".into());
+                }
+            }
+            let mut thunks=Vec::new();
+            for stage in 0..Self::MOVIE_AUDIO_SITES.len(){
+                thunks.push(self.map_thunks(&Self::movie_audio_guard_code(stage))?);
+            }
+            for ((site,original),thunk) in Self::MOVIE_AUDIO_SITES.into_iter().zip(thunks){
+                let mut patch=vec![0x90;original.len()];patch[0]=0xe9;
+                patch[1..5].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
+                let page=(site&!4095) as *mut c_void;
+                if unsafe{mprotect(page,4096,3)}!=0{return Err("movie audio protection change failed".into());}
+                unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,patch.len());}
+                if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
+            }
+            Ok(())
+        }
         // Both retail movie update paths truncate dwRate/dwScale to integer
         // FPS. Use the original stream header fraction, and bypass playback
         // when initialization never published the active video controller.
@@ -7104,6 +7192,28 @@ recoil_timer_layout_end:
         let mut m=LiveMemory::default();m.map_image(base,&image,&[5,5]).unwrap();
         m.install_movie_output_guards().unwrap();
         for (site,_) in LiveMemory::MOVIE_OUTPUT_SITES{assert_eq!(m.read_bytes(site,1).unwrap(),[0xe9]);}
+    }
+
+
+    #[test]
+    fn movie_audio_guards_leave_unpublished_audio_silent_on_init_failure(){
+        let cleanup=LiveMemory::movie_audio_cleanup_code();
+        assert!(cleanup.ends_with(&[0xc7,0x86,0x30,1,0,0,0,0,0,0,0x5f,0x5e,0x5b,0x59,0xc3]));
+        for stage in 1..8{assert!(LiveMemory::movie_audio_guard_code(stage).ends_with(&cleanup));}
+        assert!(LiveMemory::movie_audio_guard_code(2).starts_with(&[0x9c,0x83,0xbe,0x68,1,0,0,0,0x7e]));
+        let base=0x00464000u32;let mut image=vec![0u8;4096];
+        for (site,bytes) in LiveMemory::MOVIE_AUDIO_SITES.into_iter().take(8).chain([
+            (0x00464202,&[0x83,0xc4,8][..]),(0x0046427b,&[0x83,0xc4,8][..]),
+            (0x004642c7,&[0xe8,0x84,0xf5,3,0][..]),(0x00464325,&[0x83,0xc4,8][..]),
+            (0x0046435c,&[0x83,0xc4,0x10][..]),(0x00464377,&[0xe8,0xd4,0xf4,3,0][..]),
+        ]){
+            let off=(site-base) as usize;image[off..off+bytes.len()].copy_from_slice(bytes);
+        }
+        let mut m=LiveMemory::default();m.map_image(base,&image,&[5]).unwrap();
+        let mut factory=vec![0u8;4096];factory[0x87f..0x885].copy_from_slice(LiveMemory::MOVIE_AUDIO_SITES[8].1);
+        m.map_image(0x004a3000,&factory,&[5]).unwrap();
+        m.install_movie_audio_guards().unwrap();
+        for (site,_) in LiveMemory::MOVIE_AUDIO_SITES{assert_eq!(m.read_bytes(site,1).unwrap(),[0xe9]);}
     }
 
     #[test]
