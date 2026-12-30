@@ -242,7 +242,9 @@ fn menu_rows<'a>(crt: &'a CrtState, menu: u32, opened: &[u32], width: i32,height
         for item in items {
             let w=if top {dispatch::legacy_menu_label_width(&item.text,scale).saturating_add(px(20))} else {popup_width};
             let rect=Rect{x,y,w,h:row_height(item)};
-            if opened.get(depth).is_some_and(|selected| item.submenu==Some(*selected)) {next=Some(rect);}
+            // An open path can become stale when the guest disables or
+            // removes a menu item. Never render or activate its descendants.
+            if item.flags&0x803==0 && opened.get(depth).is_some_and(|selected| item.submenu==Some(*selected)) {next=Some(rect);}
             output.push(MenuRow{item,rect,depth});
             if top {x=x.saturating_add(w);}else{y=y.saturating_add(rect.h);}
         }
@@ -668,6 +670,10 @@ impl Window {
     }
 
     fn menu_click(&mut self, crt: &mut CrtState, hwnd: u32, x: i32, y: i32) {
+        if x<0 || y<0 || x as u32>=self.width || y as u32>=self.height {
+            self.opened.clear();
+            return;
+        }
         let rows = menu_rows(crt, self.menu, &self.opened, self.width as i32,self.height as i32);
         let Some(row) = rows.iter().rev().find(|row| row.rect.contains(x, y)) else {
             self.opened.clear();
@@ -848,6 +854,14 @@ mod tests {
         assert_eq!(rows[4].depth,2);
         assert_eq!(rows[4].rect.y,48);
         assert!(rows[4].rect.x>=rows[2].rect.x+rows[2].rect.w);
+        // Disable an ancestor while its popup is open: its descendants
+        // must disappear from both rendering and reverse-order hit testing.
+        crt.menus.get_mut(&2).unwrap().items[0].flags=1;
+        assert_eq!(menu_rows(&crt,1,&[2,4],1920,1080).len(),4);
+        crt.menus.get_mut(&1).unwrap().items[0].flags=2;
+        assert_eq!(menu_rows(&crt,1,&[2,4],1920,1080).len(),2);
+        crt.menus.get_mut(&1).unwrap().items[0].flags=0;
+        crt.menus.get_mut(&2).unwrap().items[0].flags=0;
         let original=menu_rows(&crt,1,&[2],1024,768);
         assert_eq!((original[0].rect.x,original[0].rect.w,original[0].rect.h),(8,52,24));
         let mut path=vec![2,4];

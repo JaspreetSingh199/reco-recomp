@@ -5724,7 +5724,8 @@ fn draw_menu_bar_surface(
     let width=surface.width as i32;
     let height=(surface.height as i32).min(px(24));
     let palette=crt.ddraw.palettes.get(&surface.palette).cloned();
-    let mut pixels=ddraw_surface_to_bgra(io,&surface,palette.as_ref())?;
+    let region=GdiTextRegion::read(io,surface,palette,(0,0,width,height))?;
+    let mut pixels=region.original.clone();
     // Paint only the menu bar, never the rest of the frame. The shared
     // overlay uses these exact same cell advances and scaled bar height.
     let mut fill=|l:i32,t:i32,r:i32,b:i32,shade:u8| {
@@ -5758,7 +5759,7 @@ fn draw_menu_bar_surface(
         x=x.saturating_add(legacy_menu_label_width(&item.text,scale)).saturating_add(px(20));
         if x>=width {break;}
     }
-    ddraw_bgra_to_surface(io,&surface,&pixels,palette.as_ref())?;
+    region.write(io,&pixels)?;
     if menu_trace_enabled() {
         eprintln!("MENU_DRAW hwnd={hwnd:#010x} menu={menu_handle:#010x} width={width} height={height} scale={scale}");
     }
