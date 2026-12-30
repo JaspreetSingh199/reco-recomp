@@ -555,6 +555,7 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
         if sprite_verified{
             d.memory.install_movie_error_guards()?;
             d.memory.install_movie_allocation_guards()?;
+            d.memory.install_movie_output_guards()?;
             eprintln!("NATIVE_MSVFW_ERROR_GUARDS enabled");
         }
     }

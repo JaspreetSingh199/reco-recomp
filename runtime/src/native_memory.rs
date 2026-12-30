@@ -4914,6 +4914,91 @@ recoil_timer_layout_end:
             }
             Ok(())
         }
+
+        const MOVIE_OUTPUT_SITES:[(u32,&'static [u8]);7]=[
+            (0x00463709,&[0x8b,0xe8,0x3b,0xef,0x74,0x6a]),
+            (0x00463720,&[0x85,0xc0,0x75,4,0x89,0x44,0x24,0x10]),
+            (0x0046374b,&[0x85,0xc0,0x75,4,0x89,0x44,0x24,0x10]),
+            (0x00464628,&[0x8b,0x4c,0x24,0x14,0x33,0xd2,0x8b,0xc1]),
+            (0x004644ba,&[0x8b,0x86,4,1,0,0]),
+            (0x004644fb,&[0x8b,0x86,4,1,0,0]),
+            (0x00464528,&[0x8b,0x86,4,1,0,0]),
+        ];
+        fn movie_output_guard_code(stage:usize)->Vec<u8>{
+            fn jump(code:&mut Vec<u8>,addr:u32){code.push(0x68);code.extend(addr.to_le_bytes());code.push(0xc3);}
+            let mut code=Vec::new();
+            if stage>=4{
+                // All original callers either test the result as BOOL or
+                // ignore it. The internal next-frame cursor wraps to zero
+                // on the last successful frame; never conflate that with a
+                // failure. The elapsed-time EOF guard ends the scene.
+                code.extend([0xb8,1,0,0,0]);
+                jump(&mut code,Self::MOVIE_OUTPUT_SITES[stage].0+6);
+                return code;
+            }
+            if stage==3{
+                // ECX is still needed for the first length at Unlock;
+                // EAX is the SECOND length used to advance the sample cursor.
+                code.extend([0x8b,0x4c,0x24,0x14,0x8b,0x44,0x24,0x10,0x33,0xd2]);
+                jump(&mut code,0x00464630);
+                return code;
+            }
+            if stage==0{
+                // Non-looping movie update: finish when the elapsed target
+                // is outside the stream; never draw the old output at EOF.
+                code.extend([0x8b,0xe8,0x85,0xed,0x78,0,0x3b,0x6b,0x4c,0x7d,0,
+                    0x3b,0xef,0x74,6]);
+                jump(&mut code,0x0046370f);
+                jump(&mut code,0x00463779);
+                let failure=code.len();
+                code[5]=(failure-6) as u8;code[10]=(failure-11) as u8;
+            }else{
+                code.extend([0x85,0xc0,0x74,6]);
+                jump(&mut code,if stage==1{0x00463728}else{0x00463753});
+                if stage==2 {
+                    // Matched unlock of the retail render surface, before
+                    // abandoning the failed frame rather than presenting it.
+                    code.extend([0xb8,0xd0,0x68,0x4a,0,0xff,0xd0]);
+                }
+            }
+            code.extend([0xc7,0x44,0x24,0x10,0,0,0,0]);
+            jump(&mut code,0x00463779);code
+        }
+        pub(crate) fn install_movie_output_guards(&mut self)->Result<(),String>{
+            for (site,expected) in Self::MOVIE_OUTPUT_SITES.into_iter().chain([
+                (0x0046371b,&[0xe8,0x80,0x0c,0,0][..]),
+                (0x0046373d,&[0xe8,0xfe,0x30,4,0][..]),
+                (0x00463746,&[0xe8,0x55,0x0c,0,0][..]),
+                (0x00463753,&[0xe8,0x78,0x31,4,0][..]),
+                (0x00463779,&[0x8b,0x44,0x24,0x10,0x5f,0x5e][..]),
+                (0x00464603,&[0xe8,0xc4,0x1d,6,0][..]),
+                (0x00464630,&[0xf7,0xb6,0x68,1,0,0][..]),
+                (0x00464648,&[0x8b,0x54,0x24,4,0x50,0x51][..]),
+                (0x004644c0,&[0x5f,0x5e,0xc2,4,0][..]),
+                (0x00464501,&[0xc7,0x86,0xdc,1,0,0,0,0,0,0][..]),
+                (0x0046452e,&[0x5f,0x5e,0xc2,4,0][..]),
+            ]){
+                let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("movie output image missing")?;
+                let off=(site-base) as usize;
+                if off.checked_add(expected.len()).is_none_or(|end|end>*len)||off%4096+expected.len()>4096||
+                   pages[off/4096]!=5||unsafe{std::slice::from_raw_parts(site as *const u8,expected.len())}!=expected{
+                    return Err("movie output guard signature mismatch".into());
+                }
+            }
+            let mut thunks=Vec::new();
+            for stage in 0..Self::MOVIE_OUTPUT_SITES.len(){
+                thunks.push(self.map_thunks(&Self::movie_output_guard_code(stage))?);
+            }
+            for ((site,original),thunk) in Self::MOVIE_OUTPUT_SITES.into_iter().zip(thunks){
+                let mut patch=vec![0x90;original.len()];patch[0]=0xe9;
+                patch[1..5].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
+                let page=(site&!4095) as *mut c_void;
+                if unsafe{mprotect(page,4096,3)}!=0{return Err("movie output protection change failed".into());}
+                unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,patch.len());}
+                if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
+            }
+            Ok(())
+        }
         // Both retail movie update paths truncate dwRate/dwScale to integer
         // FPS. Use the original stream header fraction, and bypass playback
         // when initialization never published the active video controller.
@@ -6978,6 +7063,47 @@ recoil_timer_layout_end:
         m.map_image(base,&image,&[5,5]).unwrap();
         m.install_movie_allocation_guards().unwrap();
         for (site,_) in LiveMemory::MOVIE_ALLOCATION_SITES{assert_eq!(m.read_bytes(site,1).unwrap(),[0xe9]);}
+    }
+
+
+    #[test]
+    fn movie_output_guards_skip_failed_frames_and_advance_wrapped_second_length(){
+        let clock=LiveMemory::movie_output_guard_code(0);
+        let failure=clock.len()-14;
+        assert_eq!(6+clock[5] as usize,failure);
+        assert_eq!(11+clock[10] as usize,failure);
+        assert_eq!(15+clock[14] as usize,21);
+        for stage in 1..=2{
+            let code=LiveMemory::movie_output_guard_code(stage);
+            assert_eq!(&code[..4],&[0x85,0xc0,0x74,6]);
+            assert_eq!(code.windows(7).any(|w|w==[0xb8,0xd0,0x68,0x4a,0,0xff,0xd0]),stage==2);
+            assert!(code.ends_with(&[0xc7,0x44,0x24,0x10,0,0,0,0,0x68,0x79,0x37,0x46,0,0xc3]));
+        }
+        for stage in 4..=6 {
+            let code=LiveMemory::movie_output_guard_code(stage);
+            assert_eq!(&code[..5],&[0xb8,1,0,0,0]);
+            assert_eq!(u32::from_le_bytes(code[6..10].try_into().unwrap()),LiveMemory::MOVIE_OUTPUT_SITES[stage].0+6);
+        }
+        let ring=LiveMemory::movie_output_guard_code(3);
+        // The two distinct stack offsets are retained for unequal segments.
+        assert_eq!(ring,&[0x8b,0x4c,0x24,0x14,0x8b,0x44,0x24,0x10,0x33,0xd2,
+            0x68,0x30,0x46,0x46,0,0xc3]);
+        let base=0x00463000u32;let mut image=vec![0u8;8192];
+        for (site,bytes) in LiveMemory::MOVIE_OUTPUT_SITES.into_iter().chain([
+            (0x0046371b,&[0xe8,0x80,0x0c,0,0][..]),
+            (0x0046373d,&[0xe8,0xfe,0x30,4,0][..]),
+            (0x00463746,&[0xe8,0x55,0x0c,0,0][..]),
+            (0x00463753,&[0xe8,0x78,0x31,4,0][..]),
+            (0x00463779,&[0x8b,0x44,0x24,0x10,0x5f,0x5e][..]),
+            (0x00464603,&[0xe8,0xc4,0x1d,6,0][..]),
+            (0x00464630,&[0xf7,0xb6,0x68,1,0,0][..]),
+            (0x00464648,&[0x8b,0x54,0x24,4,0x50,0x51][..]),
+        ]){
+            let off=(site-base) as usize;image[off..off+bytes.len()].copy_from_slice(bytes);
+        }
+        let mut m=LiveMemory::default();m.map_image(base,&image,&[5,5]).unwrap();
+        m.install_movie_output_guards().unwrap();
+        for (site,_) in LiveMemory::MOVIE_OUTPUT_SITES{assert_eq!(m.read_bytes(site,1).unwrap(),[0xe9]);}
     }
 
     #[test]
