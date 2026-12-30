@@ -14072,7 +14072,15 @@ impl GuestCallRegistry {
                 } else {
                     requested_samples as u64
                 };
-                let samples_to_read = requested_units.min(remaining_units);
+                // Fixed-size PCM samples must never be split across reads.
+                // AVIStreamRead reports a short successful read when whole
+                // samples fit, BUFFERTOOSMALL only if none fits.
+                let capacity=(buffer_size as u64)/sample_size;
+                if buffer!=0&&capacity==0&&remaining_units!=0{
+                    return Ok(ProviderReturn::U32(AVIERR_BUFFERTOOSMALL));
+                }
+                let mut samples_to_read = requested_units.min(remaining_units);
+                if buffer!=0{samples_to_read=samples_to_read.min(capacity);}
                 if samples_to_read == 0 {
                     return Ok(ProviderReturn::U32(0));
                 }
@@ -14094,7 +14102,7 @@ impl GuestCallRegistry {
                     return Ok(ProviderReturn::U32(0));
                 }
 
-                let copy_bytes = byte_total.min(buffer_size as u64);
+                let copy_bytes = byte_total;
                 let Ok(copy_len) = usize::try_from(copy_bytes) else {
                     return Ok(ProviderReturn::U32(AVIERR_BADSIZE));
                 };
@@ -14122,9 +14130,6 @@ impl GuestCallRegistry {
                 if samples_output != 0 {
                     io.write_u32(samples_output, samples_read as u32)
                         .map_err(DispatchError::GuestIo)?;
-                }
-                if copy_bytes < byte_total {
-                    return Ok(ProviderReturn::U32(AVIERR_BUFFERTOOSMALL));
                 }
                 Ok(ProviderReturn::U32(0))
             }
@@ -19360,19 +19365,19 @@ mod tests {
             registry
                 .invoke_with_io(&read_identity, read_target, &audio_short, &mut state, &mut io)
                 .unwrap(),
-            ProviderReturn::U32(AVIERR_BUFFERTOOSMALL)
+            ProviderReturn::U32(0)
         );
-        assert_eq!(io.read_u32(0x340).unwrap(), 10);
+        assert_eq!(io.read_u32(0x340).unwrap(), 8);
         assert_eq!(io.read_u32(0x344).unwrap(), 2);
         assert_eq!(
-            io.read_bytes(0x400, 10).unwrap(),
+            io.read_bytes(0x400, 8).unwrap(),
             [
-                0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xb0, 0xb1
+                0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7
             ]
         );
         assert_eq!(
-            io.read_bytes(0x40a, sentinel.len() - 10).unwrap().as_slice(),
-            &sentinel[10..]
+            io.read_bytes(0x408, sentinel.len() - 8).unwrap().as_slice(),
+            &sentinel[8..]
         );
 
         io.write_bytes(0x400, &sentinel).unwrap();
@@ -19390,17 +19395,17 @@ mod tests {
                     &mut io
                 )
                 .unwrap(),
-            ProviderReturn::U32(AVIERR_BUFFERTOOSMALL)
+            ProviderReturn::U32(0)
         );
-        assert_eq!(io.read_u32(0x340).unwrap(), 6);
+        assert_eq!(io.read_u32(0x340).unwrap(), 4);
         assert_eq!(io.read_u32(0x344).unwrap(), 1);
         assert_eq!(
-            io.read_bytes(0x400, 6).unwrap(),
-            [0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5]
+            io.read_bytes(0x400, 4).unwrap(),
+            [0xa0, 0xa1, 0xa2, 0xa3 ]
         );
         assert_eq!(
-            io.read_bytes(0x406, sentinel.len() - 6).unwrap().as_slice(),
-            &sentinel[6..]
+            io.read_bytes(0x404, sentinel.len() - 4).unwrap().as_slice(),
+            &sentinel[4..]
         );
 
         io.write_bytes(0x400, &sentinel).unwrap();
@@ -19435,7 +19440,7 @@ mod tests {
                     &mut io
                 )
                 .unwrap(),
-            ProviderReturn::U32(0)
+            ProviderReturn::U32(AVIERR_BUFFERTOOSMALL)
         );
         assert_eq!(io.read_u32(0x340).unwrap(), 0);
         assert_eq!(io.read_u32(0x344).unwrap(), 0);
@@ -19443,6 +19448,12 @@ mod tests {
             io.read_bytes(0x400, sentinel.len()).unwrap().as_slice(),
             sentinel.as_slice()
         );
+
+        let audio_tiny_explicit=avi_test_read_frame(audio_handle,5,1,0x400,3,0x340,0x344);
+        assert_eq!(registry.invoke_with_io(&read_identity,read_target,&audio_tiny_explicit,&mut state,&mut io).unwrap(),ProviderReturn::U32(AVIERR_BUFFERTOOSMALL));
+        assert_eq!(io.read_u32(0x340).unwrap(),0);
+        assert_eq!(io.read_u32(0x344).unwrap(),0);
+        assert_eq!(io.read_bytes(0x400,sentinel.len()).unwrap(),sentinel);
 
         for handle in [video_handle, audio_handle] {
             let release = avi_test_release_frame(handle);
