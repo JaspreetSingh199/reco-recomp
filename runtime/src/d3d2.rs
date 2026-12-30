@@ -1129,6 +1129,26 @@ impl ObjectRegistry {
         rect.validate(surface.width,surface.height)?;
         Ok(rect)
     }
+    // EndScene must not revalidate an unused selection in a clear-only
+    // scene. When all submitted work has an explicit snapshot, it needs
+    // only the actual render target and the recorded rectangles.
+    fn scene_flush_region(&self,crt:&CrtState,id:u32)->Result<(TransferRect,bool),String>{
+        let target=self.target(id)?;
+        let surface=crt.ddraw.surfaces.get(&target).ok_or("released render target")?;
+        let device=match &self.objects.get(&id).ok_or("unknown device")?.payload{
+            ObjectPayload::Device{device,..}=>device,
+            _=>return Err("not a device".into()),
+        };
+        let scene=device.scene.as_ref().ok_or("no active scene")?;
+        let recorded=device.pending_clear_rect.or_else(||scene.first().and_then(|s|s.clip));
+        let fallback=match recorded{
+            Some(rect) if scene.iter().all(|s|s.clip.is_some())=>rect,
+            _=>self.scene_transfer_rect(crt,id)?,
+        };
+        let (region,mixed)=scene_draw_region(scene,fallback,device.pending_clear_rect)?;
+        region.validate(surface.width,surface.height)?;
+        Ok((region,mixed))
+    }
     pub fn validate_current_viewport(&self,crt:&CrtState,device:u32) -> Result<(),String> {
         let target = self.target(device)?;
         let surface = crt.ddraw.surfaces.get(&target).ok_or("released render target")?;
@@ -1778,10 +1798,9 @@ impl GuestAdapter {
                 #[cfg(feature = "d3d2-gpu-test")]
                 {
                     let target = self.registry.target(id)?;
-                    let rect = self.registry.scene_transfer_rect(crt,id)?;
+                    let (rect,mixed)=self.registry.scene_flush_region(crt,id)?;
                     let device = self.registry.device_mut(id)?;
                     let scene = device.scene.as_ref().ok_or("no active scene")?;
-                    let (rect,mixed)=scene_draw_region(scene,rect,device.pending_clear_rect)?;
                     gpu_test::flush_scene_region(&mut self.gpu_target,io,crt,target,scene,rect,device.clear_color,device.pending_clear_flags,device.pending_clear_rect,mixed,device.preserve_guest_depth)?;
                     device.end_scene()?;
                     Ok(0)
@@ -3676,6 +3695,39 @@ mod tests {
         d.abort_scene();
         assert_eq!(d.pending_clear_rect,None);
         assert_eq!(adapter.registry.current_viewport(device).unwrap(),main);
+    }
+
+    #[test]
+    fn attached_inset_clear_only_scene_uses_recorded_region(){
+        let mut io=Memory(RefCell::new(vec![0;0x2000]));
+        let mut crt=CrtState::default();
+        crt.ddraw.surfaces.insert(1,test_rgb565_surface(32,16,64,0x100));
+        let mut adapter=GuestAdapter::new([0x1000,0x2000,0x3000,0x4000,0x5000]).unwrap();
+        let r=&mut adapter.registry;
+        let root=r.create_root().unwrap();
+        let device=r.create_device(&crt,root,1).unwrap();
+        let unset=r.create_viewport(root).unwrap();
+        let inset=r.create_viewport(root).unwrap();
+        r.set_viewport_parameters(inset,ViewportParameters{
+            x:20,y:2,width:8,height:10,clip:[-1.0,1.0,2.0,2.0],min_z:0.0,max_z:1.0,
+        }).unwrap();
+        r.attach_viewport(device,unset).unwrap();
+        r.attach_viewport(device,inset).unwrap();
+        r.set_current_viewport(&crt,device,unset).unwrap();
+        adapter.pointers.insert(0x10000,inset);
+        // Explicit clear via the adapter is valid even though the
+        // selected viewport has not been initialized yet.
+        assert_eq!(adapter.invoke(&mut io,&crt,0x4000+12*4,&[0x10000,0,0,3]).unwrap(),0);
+        adapter.registry.invoke_device_input(&io,&crt,10,&[device]).unwrap();
+        let rect=TransferRect{x:20,y:2,width:8,height:10};
+        assert!(adapter.registry.scene_transfer_rect(&crt,device).is_err());
+        assert_eq!(adapter.registry.scene_flush_region(&crt,device).unwrap(),(rect,false));
+        assert_eq!(adapter.registry.current_viewport(device).unwrap(),unset);
+        adapter.registry.device_mut(device).unwrap().abort_scene();
+        adapter.registry.invoke_device_input(&io,&crt,10,&[device]).unwrap();
+        // A scene with no recorded region must still validate its selection.
+        assert!(adapter.registry.scene_flush_region(&crt,device).is_err());
+        adapter.registry.device_mut(device).unwrap().abort_scene();
     }
 
     #[test]
