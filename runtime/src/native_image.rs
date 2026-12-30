@@ -444,7 +444,7 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
     if hud_widen && render_resolution.is_none(){return Err("HUD widening requires explicit render resolution".into());}
     let mut sprite_verified=false;
     #[cfg(feature="interactive")]
-    if attach==3 && (std::env::var_os("RECOIL_FRONTEND").is_some() || sprite_fix || hud_widen || render_resolution.is_some()) {
+    if attach==3 && (std::env::var_os("RECOIL_FRONTEND").is_some() || std::env::var_os("RECOIL_MSVFW_CODEC").is_some() || sprite_fix || hud_widen || render_resolution.is_some()) {
         // Hash the already-read image bytes, not a second open of the path.
         // Missing sha256sum or a different build leaves normal Start available.
         use std::io::Write;
@@ -489,6 +489,12 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
             return Err("RECOIL_MSVFW_CODEC module must be explicitly supplied".into());
         }
         d.register_msvfw_codec_export(module,"DriverProc",stream_type,handler)?;
+        // Exact original image only, on explicit user-supplied codec runs.
+        #[cfg(feature="interactive")]
+        if sprite_verified{
+            d.memory.install_movie_error_guards()?;
+            eprintln!("NATIVE_MSVFW_ERROR_GUARDS enabled");
+        }
         println!("NATIVE_MSVFW_CODEC module={module} stream={stream_type:#010x} handler={handler:#010x} execution=deferred");
     }
     let mut hud_scale=100;

@@ -4786,6 +4786,73 @@ recoil_timer_layout_end:
             self.images.insert(base,(len,vec![5;len/4096]));
             Ok(base)
         }
+        // Three verified original movie error paths. All sites are checked
+        // before any code page is modified; the caller also verifies the full
+        // input image SHA-256 and explicit codec selection.
+        fn movie_init_guard_code(begin:bool)->Vec<u8>{
+            // On success, restore flags and execute the displaced MOVs.
+            let site=if begin{0x004640eau32}else{0x0046409e};
+            let original: [u8;6]=if begin{[0x8b,0x4d,0x68,0x8b,0x75,0x64]}else{[0x8b,0x3d,0xac,0xc4,0x4c,0]};
+            let mut code=vec![0x9c,0x85,0xc0,if begin{0x75}else{0x74},13,0x9d];
+            code.extend(original);code.push(0x68);code.extend((site+6).to_le_bytes());code.push(0xc3);
+            // Failure: only fields allocated before this exact call are
+            // released, using the same IAT functions as the retail destructor.
+            code.push(0x9d);
+            fn release_field(code:&mut Vec<u8>,field:u32,iat:u32,cdecl:bool){
+                code.extend([0x8b,0x85]);code.extend(field.to_le_bytes());
+                code.extend([0x85,0xc0,0x74,if cdecl{10}else{7},0x50,0xff,0x15]);
+                code.extend(iat.to_le_bytes());
+                if cdecl{code.extend([0x83,0xc4,4]);}
+                code.extend([0xc7,0x85]);code.extend(field.to_le_bytes());code.extend(0u32.to_le_bytes());
+            }
+            if begin{release_field(&mut code,0xe0,0x004cc5f8,false);}
+            else{code.extend([0xc7,0x85,0xe0,0,0,0,0,0,0,0]);}
+            release_field(&mut code,0x44,0x004cc5b4,true);
+            release_field(&mut code,0x48,0x004cc5b4,true);
+            if begin{release_field(&mut code,0xe4,0x004cc5b4,true);}
+            release_field(&mut code,0x40,0x004cc01c,false);
+            code.extend([0xff,0x15,0x38,0xc0,0x4c,0,0xc7,0x45,0x3c,0,0,0,0]);
+            // Existing error epilogue: pop EDI,ESI,EBP,EBX,ECX; RET.
+            code.extend([0x68,0xcc,0x3f,0x46,0,0xc3]);
+            code
+        }
+        pub(crate) fn install_movie_error_guards(&mut self)->Result<(),String>{
+            let sites:[(u32,&[u8]);3]=[
+                (0x0046409e,&[0x8b,0x3d,0xac,0xc4,0x4c,0]),
+                (0x004640ea,&[0x8b,0x4d,0x68,0x8b,0x75,0x64]),
+                (0x0046445a,&[0x33,0xc0,0x5f,0x5e,0xc2,4,0]),
+            ];
+            // Also verify the calls and the matching critical-section success
+            // path rather than treating unrelated matching MOVs as patch sites.
+            for (site,expected) in sites.iter().copied().chain([
+                (0x00464099,&[0xe8,0x10,0x23,0x06,0][..]),
+                (0x004640e5,&[0xe8,0xb8,0x22,0x06,0][..]),
+                (0x00463fcc,&[0x5f,0x5e,0x5d,0x5b,0x59,0xc3][..]),
+                (0x0046440f,&[0x57,0xff,0x15,0xd0,0xc0,0x4c,0][..]),
+                (0x00464461,&[0x57,0xff,0x15,0xc4,0xc0,0x4c,0][..]),
+            ]){
+                let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("movie code image missing")?;
+                let off=(site-base) as usize;
+                if off.checked_add(expected.len()).is_none_or(|end|end>*len)||off%4096+expected.len()>4096||
+                   pages[off/4096]!=5||unsafe{std::slice::from_raw_parts(site as *const u8,expected.len())}!=expected{
+                    return Err("movie error guard signature mismatch".into());
+                }
+            }
+            let blocks=[Self::movie_init_guard_code(false),Self::movie_init_guard_code(true),
+                // The decode failure epilogue omitted the matched leave.
+                vec![0x57,0xff,0x15,0xc4,0xc0,0x4c,0,0x33,0xc0,0x5f,0x5e,0xc2,4,0]];
+            let mut thunks=Vec::new();
+            for code in &blocks{thunks.push(self.map_thunks(code)?);}
+            for ((site,expected),thunk) in sites.into_iter().zip(thunks){
+                let mut patch=vec![0x90;expected.len()];patch[0]=0xe9;
+                patch[1..5].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
+                let page=(site&!4095) as *mut c_void;
+                if unsafe{mprotect(page,4096,3)}!=0{return Err("movie guard code protection change failed".into());}
+                unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,patch.len());}
+                if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
+            }
+            Ok(())
+        }
         // Startup-only code fixup, before any guest thread executes.
         pub(crate) fn install_sprite_offset_fix(&mut self)->Result<(),String>{
             let site=0x004b9911u32;
@@ -6405,6 +6472,44 @@ recoil_timer_layout_end:
     }
     impl Drop for LiveMemory {
         fn drop(&mut self){for (&a,&(len,_)) in &self.regions{unsafe{munmap(a as *mut c_void,len);}} for (&a,(len,_)) in &self.images{unsafe{munmap(a as *mut c_void,*len);}}}
+    }
+
+    #[test]
+    fn movie_error_guards_preflight_and_branch_to_cleanup(){
+        let base=0x00463000u32;
+        let mut image=vec![0u8;8192];
+        let signatures:[(u32,&[u8]);8]=[
+            (0x0046409e,&[0x8b,0x3d,0xac,0xc4,0x4c,0]),
+            (0x004640ea,&[0x8b,0x4d,0x68,0x8b,0x75,0x64]),
+            (0x0046445a,&[0x33,0xc0,0x5f,0x5e,0xc2,4,0]),
+            (0x00464099,&[0xe8,0x10,0x23,0x06,0]),
+            (0x004640e5,&[0xe8,0xb8,0x22,0x06,0]),
+            (0x00463fcc,&[0x5f,0x5e,0x5d,0x5b,0x59,0xc3]),
+            (0x0046440f,&[0x57,0xff,0x15,0xd0,0xc0,0x4c,0]),
+            (0x00464461,&[0x57,0xff,0x15,0xc4,0xc0,0x4c,0]),
+        ];
+        for (site,bytes) in signatures{let off=(site-base) as usize;image[off..off+bytes.len()].copy_from_slice(bytes);}
+        for begin in [false,true]{
+            let code=LiveMemory::movie_init_guard_code(begin);
+            assert_eq!(code[3],if begin{0x75}else{0x74});
+            let failure=5+code[4] as usize;
+            assert_eq!(code[failure],0x9d);
+            assert_eq!(code[failure-1],0xc3);
+            assert!(code.ends_with(&[0x68,0xcc,0x3f,0x46,0,0xc3]));
+        }
+        {
+            let mut memory=LiveMemory::default();
+            let mut bad=image.clone();bad[(0x00464461-base) as usize]=0x90;
+            memory.map_image(base,&bad,&[5,5]).unwrap();
+            assert!(memory.install_movie_error_guards().is_err());
+            assert_eq!(memory.read_bytes(0x0046409e,6).unwrap().as_slice(),signatures[0].1);
+        }
+        let mut memory=LiveMemory::default();
+        memory.map_image(base,&image,&[5,5]).unwrap();
+        memory.install_movie_error_guards().unwrap();
+        for (site,_) in signatures.into_iter().take(3){
+            assert_eq!(memory.read_bytes(site,1).unwrap(),[0xe9]);
+        }
     }
 
     #[test]
