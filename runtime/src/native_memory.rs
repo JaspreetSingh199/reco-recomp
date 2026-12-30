@@ -5000,7 +5000,7 @@ recoil_timer_layout_end:
             Ok(())
         }
 
-        const MOVIE_AUDIO_SITES:[(u32,&'static [u8]);12]=[
+        const MOVIE_AUDIO_SITES:[(u32,&'static [u8]);13]=[
             (0x004641b7,&[0xc7,7,0,0,0,0,0x8b,0x46,0x38]),
             (0x00464209,&[0x89,0x86,0xc4,1,0,0]),
             (0x00464253,&[0x8b,0x86,0xe0,1,0,0]),
@@ -5013,6 +5013,7 @@ recoil_timer_layout_end:
             (0x004641f1,&[0x8b,0x44,0x24,0x0c,0x8b,0x1d,0xac,0xc4,0x4c,0]),
             (0x00464261,&[0x8b,0x86,0x60,1,0,0]),
             (0x00464307,&[0x0f,0xaf,0x86,0x68,1,0,0]),
+            (0x004642d2,&[0x8b,0x86,0xc8,1,0,0,0x33,0xd2,0xc7,0x86,0xdc,1,0,0,1,0,0,0]),
         ];
         fn movie_audio_cleanup_code()->Vec<u8>{
             let mut code=Vec::new();
@@ -5034,6 +5035,15 @@ recoil_timer_layout_end:
         fn movie_audio_guard_code(stage:usize)->Vec<u8>{
             let (site,original)=Self::MOVIE_AUDIO_SITES[stage];
             if stage==6{return Self::movie_audio_cleanup_code();}
+            if stage==12{
+                // Both halves were primed before playback. Retain the half
+                // extent in the object, but start the AVI sample cursor after
+                // the complete ring. Refill the first half only after crossing.
+                let mut code=vec![0x8b,0x86,0xc8,1,0,0,0x01,0xc0,0x33,0xd2,
+                    0xc7,0x86,0xdc,1,0,0,0,0,0,0];
+                code.push(0x68);code.extend((site+original.len() as u32).to_le_bytes());code.push(0xc3);
+                return code;
+            }
             if stage>=9{
                 let mut code=Vec::new();
                 let mut failure=Vec::new();
@@ -5090,6 +5100,7 @@ recoil_timer_layout_end:
                 }else{code.extend([0x85,0xc0,0x74,0]);}
                 let branch=code.len()-1;
                 code.push(0x9d);code.extend(original);
+                if stage==3{code.extend([0x01,0xc9]);} // initial read spans both halves
                 code.push(0x68);code.extend((site+original.len() as u32).to_le_bytes());code.push(0xc3);
                 code[branch]=(code.len()-branch-1) as u8;
                 code.push(0x9d);code.extend(Self::movie_audio_cleanup_code());
@@ -5103,6 +5114,8 @@ recoil_timer_layout_end:
                 (0x00464202,&[0x83,0xc4,8][..]),
                 (0x0046427b,&[0x83,0xc4,8][..]),
                 (0x004642c7,&[0xe8,0x84,0xf5,3,0][..]),
+                (0x00464284,&[0x33,0xd2,0x6a,0,0x6a,0,0x51,0x50,0x8b,0xc1,0xf7,0xb6,0x68,1,0,0][..]),
+                (0x004642e4,&[0xf7,0xb6,0x68,1,0,0][..]),
                 (0x00464325,&[0x83,0xc4,8][..]),
                 (0x0046435c,&[0x83,0xc4,0x10][..]),
                 (0x00464377,&[0xe8,0xd4,0xf4,3,0][..]),
@@ -7365,6 +7378,11 @@ recoil_timer_layout_end:
         let cleanup=LiveMemory::movie_audio_cleanup_code();
         assert!(cleanup.ends_with(&[0xc7,0x86,0x30,1,0,0,0,0,0,0,0x5f,0x5e,0x5b,0x59,0xc3]));
         for stage in (1..8).chain(9..12){assert!(LiveMemory::movie_audio_guard_code(stage).ends_with(&cleanup));}
+        let prime=LiveMemory::movie_audio_guard_code(3);
+        assert!(prime.windows(8).any(|w|w==[0x89,0x86,0xcc,1,0,0,0x01,0xc9]));
+        let cursor=LiveMemory::movie_audio_guard_code(12);
+        assert_eq!(&cursor[..10],&[0x8b,0x86,0xc8,1,0,0,0x01,0xc0,0x33,0xd2]);
+        assert_eq!(&cursor[10..20],&[0xc7,0x86,0xdc,1,0,0,0,0,0,0]);
         let format=LiveMemory::movie_audio_guard_code(9);
         assert!(format.windows(3).any(|w|w==[0x83,0xf8,16]));
         let ring=LiveMemory::movie_audio_guard_code(10);
@@ -7377,7 +7395,9 @@ recoil_timer_layout_end:
         let base=0x00464000u32;let mut image=vec![0u8;4096];
         for (site,bytes) in LiveMemory::MOVIE_AUDIO_SITES.into_iter().filter(|(site,_)|*site!=0x004a387f).chain([
             (0x00464202,&[0x83,0xc4,8][..]),(0x0046427b,&[0x83,0xc4,8][..]),
-            (0x004642c7,&[0xe8,0x84,0xf5,3,0][..]),(0x00464325,&[0x83,0xc4,8][..]),
+            (0x004642c7,&[0xe8,0x84,0xf5,3,0][..]),
+            (0x00464284,&[0x33,0xd2,0x6a,0,0x6a,0,0x51,0x50,0x8b,0xc1,0xf7,0xb6,0x68,1,0,0][..]),
+            (0x004642e4,&[0xf7,0xb6,0x68,1,0,0][..]),(0x00464325,&[0x83,0xc4,8][..]),
             (0x0046435c,&[0x83,0xc4,0x10][..]),(0x00464377,&[0xe8,0xd4,0xf4,3,0][..]),
         ]){
             let off=(site-base) as usize;image[off..off+bytes.len()].copy_from_slice(bytes);
