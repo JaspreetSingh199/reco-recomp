@@ -10320,6 +10320,17 @@ mod bridge {
         let entry=match unsafe{(&mut *p).crt.msvfw.reserve_frame(&frame)}{
             Ok(e)=>e,Err(_)=>return Ok(ICERR_NOTREADY)
         };
+        // The observed retail AVI player never writes the current sample
+        // length into biSizeImage. Temporarily publish the exact one-shot read
+        // length for the codec, then restore the caller's header.
+        let original_size=if frame.input_size_override{
+            let d=unsafe{&mut *p};
+            let field=frame.input_format.checked_add(20);
+            match field.and_then(|a|d.memory.read_u32(a).ok().map(|old|(a,old))){
+                Some((a,old)) if d.memory.write_u32(a,frame.input_size).is_ok()=>Some((a,old)),
+                _=>{d.crt.msvfw.end_frame(frame.handle).map_err(|e|format!("{e:?}"))?;return Ok(ICERR_BADPARAM);}
+            }
+        }else{None};
         let scratch=unsafe{(&mut *p).memory.allocate(ICDECOMPRESS_SIZE)};
         let result=match scratch{
             Ok(a)=>{
@@ -10333,8 +10344,9 @@ mod bridge {
             },
             Err(e)=>Err(e),
         };
+        let restored=if let Some((a,old))=original_size{unsafe{(&mut *p).memory.write_u32(a,old)}}else{Ok(())};
         unsafe{(&mut *p).crt.msvfw.end_frame(frame.handle)}.map_err(|e|format!("VFW frame completion: {e:?}"))?;
-        result
+        restored?;result
     }
 
     #[cfg(test)]
@@ -10342,22 +10354,27 @@ mod bridge {
     fn vfw_frame_marshalling_checks_output_and_restores_state(){
         use crate::vfw::*;
         let mut d=NativeDispatch::new(crate::dispatch::GuestCallRegistry::new());
-        // Load ICDECOMPRESS*, then lpOutput, and write one synthetic pixel.
-        let target=d.memory.map_thunks(&[0x8b,0x44,0x24,0x10,0x8b,0x40,0x10,0xc6,0x00,0x7f,0x31,0xc0,0xc2,20,0]).unwrap();
+        // Load ICDECOMPRESS*, read input biSizeImage and write its low byte.
+        let target=d.memory.map_thunks(&[0x8b,0x44,0x24,0x10,0x8b,0x50,0x04,0x8b,0x52,0x14,0x8b,0x40,0x10,0x88,0x10,0x31,0xc0,0xc2,20,0]).unwrap();
         d.crt.msvfw.register_codec(FOURCC_VIDC,FOURCC_IV50,target,0x10000000,|a|a==target).unwrap();
-        let h=d.crt.msvfw.locate(FOURCC_VIDC,FOURCC_IV50,ICMODE_DECOMPRESS,0x100,0x200).unwrap();
+        let input_header=d.memory.allocate(40).unwrap();
+        d.memory.write_u32(input_header+20,0x7f).unwrap();
+        let h=d.crt.msvfw.locate(FOURCC_VIDC,FOURCC_IV50,ICMODE_DECOMPRESS,input_header,0x200).unwrap();
         d.crt.msvfw.test_set_open_driver_id(h,1);
-        d.crt.msvfw.begin_decompress(h,0x100,0x200).unwrap();
+        d.crt.msvfw.begin_decompress(h,input_header,0x200).unwrap();
         let src=d.memory.allocate(16).unwrap();
         let dst=d.memory.allocate(16).unwrap();
         let p=&mut d as *mut NativeDispatch;
-        let request=VfwFrameCall{handle:h,flags:0,input_format:0x100,input_data:src,input_size:16,
+        let request=VfwFrameCall{handle:h,flags:0,input_format:input_header,input_data:src,input_size:16,input_size_override:false,
             output_format:0x200,output_data:dst,output_size:16};
         assert_eq!(unsafe{frame_vfw(p,VfwFrameCall{output_data:src,..request})}.unwrap(),ICERR_BADPARAM);
         assert_eq!(unsafe{frame_vfw(p,VfwFrameCall{output_size:64*1024*1024,..request})}.unwrap(),ICERR_BADPARAM);
         assert_eq!(d.crt.msvfw.hic(h).unwrap().state,VfwHandleState::DecompressInitialized);
         assert_eq!(unsafe{frame_vfw(p,request)}.unwrap(),ICERR_OK);
         assert_eq!(d.memory.read_bytes(dst,1).unwrap(),[0x7f]);
+        assert_eq!(unsafe{frame_vfw(p,VfwFrameCall{input_size_override:true,..request})}.unwrap(),ICERR_OK);
+        assert_eq!(d.memory.read_bytes(dst,1).unwrap(),[16]);
+        assert_eq!(d.memory.read_u32(input_header+20).unwrap(),0x7f);
         assert_eq!(d.crt.msvfw.hic(h).unwrap().state,VfwHandleState::DecompressInitialized);
         d.crt.msvfw.reserve_frame(&request).unwrap();
         assert!(d.crt.msvfw.reserve_close(h).is_err());

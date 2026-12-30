@@ -13492,6 +13492,7 @@ impl GuestCallRegistry {
                 let requested_samples = frame.arguments[2] as i32;
                 let buffer = frame.arguments[3];
                 let buffer_size = frame.arguments[4] as i32;
+                if buffer!=0 {crt.msvfw.clear_video_read();}
                 let bytes_output = frame.arguments[5];
                 let samples_output = frame.arguments[6];
                 let Some(stream) = crt.avi.stream(stream_handle) else {
@@ -13566,6 +13567,9 @@ impl GuestCallRegistry {
                     if samples_output != 0 {
                         io.write_u32(samples_output, samples_to_read as u32)
                             .map_err(DispatchError::GuestIo)?;
+                    }
+                    if buffer!=0 && header.stream_type==*b"vids"{
+                        crt.msvfw.record_video_read(buffer,u32::from_le_bytes(header.codec),byte_count as u32);
                     }
                     return Ok(ProviderReturn::U32(0));
                 }
@@ -13680,6 +13684,8 @@ impl GuestCallRegistry {
                 let input_data = frame.arguments[3];
                 let output_format = frame.arguments[4];
                 let output_data = frame.arguments[5];
+                let handler=crt.msvfw.hic(handle).map_or(0,|e|e.codec.handler);
+                let recent_size=crt.msvfw.take_video_read(input_data,handler);
                 let result = match crt
                     .msvfw
                     .ready_to_decompress(handle, input_format, output_format)
@@ -13696,9 +13702,9 @@ impl GuestCallRegistry {
                         } else {
                             // A synthetic or unopened HIC cannot authorize a frame.
                             if crt.msvfw.hic(handle).is_some_and(|e|e.driver_id!=0) {
-                                if let Some((input_size,output_size))=vfw_frame_sizes(io,input_format,output_format) {
+                                if let Some((input_size,output_size))=vfw_frame_sizes(io,input_format,output_format,recent_size) {
                                     return Ok(ProviderReturn::VfwFrame(crate::vfw::VfwFrameCall{
-                                        handle,flags,input_format,input_data,input_size,output_format,output_data,output_size,
+                                        handle,flags,input_format,input_data,input_size,input_size_override:recent_size.is_some(),output_format,output_data,output_size,
                                     }));
                                 }
                                 crate::vfw::ICERR_BADPARAM
@@ -15534,9 +15540,9 @@ pub fn register_bootstrap_msvfw32(registry: &mut GuestCallRegistry) -> Result<()
             ImportIdentity::new("MSVFW32.dll", ImportSymbol::Name(name.into())),
             ProviderRegistration {
                 address: GuestFunctionAddress(address),
-                convention: CallingConvention::Stdcall {
-                    argument_count: arguments,
-                },
+                // Retail 0x464432 explicitly adds ESP,24 after ICDecompress.
+                convention: if name=="ICDecompress"{CallingConvention::Cdecl{argument_count:arguments}}
+                    else{CallingConvention::Stdcall{argument_count:arguments}},
                 implementation,
             },
         )?;
@@ -15580,11 +15586,11 @@ fn validate_vfw_bitmap_header(
 
 // Restrict frame calls to explicitly sized compressed input and unpacked
 // RGB/bitfield output. Never infer compressed length from width*height.
-fn vfw_frame_sizes(io:&dyn GuestIo,input:u32,output:u32)->Option<(u32,u32)>{
+fn vfw_frame_sizes(io:&dyn GuestIo,input:u32,output:u32,recent_size:Option<u32>)->Option<(u32,u32)>{
     let src=io.read_bytes_view(input,40).ok()?;
     let dst=io.read_bytes_view(output,40).ok()?;
     let u32at=|b:&[u8],i:usize|u32::from_le_bytes(b[i..i+4].try_into().unwrap());
-    let src_size=u32at(&src,20);
+    let src_size=recent_size.unwrap_or_else(||u32at(&src,20));
     let w=u32at(&dst,4) as i32;
     let h=(u32at(&dst,8) as i32).checked_abs()?;
     let bits=u16::from_le_bytes(dst[14..16].try_into().unwrap()) as u32;
@@ -25712,17 +25718,18 @@ mod injected_command_tests {
         let mut output=msvfw_test_header(40,320,240,1,24);
         io.write_bytes(0x100,&input).unwrap();
         io.write_bytes(0x200,&output).unwrap();
-        assert_eq!(vfw_frame_sizes(&io,0x100,0x200),None);
+        assert_eq!(vfw_frame_sizes(&io,0x100,0x200,None),None);
+        assert_eq!(vfw_frame_sizes(&io,0x100,0x200,Some(23)),Some((23,230400)));
         input[20..24].copy_from_slice(&64u32.to_le_bytes());
         io.write_bytes(0x100,&input).unwrap();
-        assert_eq!(vfw_frame_sizes(&io,0x100,0x200),Some((64,230400)));
+        assert_eq!(vfw_frame_sizes(&io,0x100,0x200,None),Some((64,230400)));
         output[20..24].copy_from_slice(&32u32.to_le_bytes());
         io.write_bytes(0x200,&output).unwrap();
-        assert_eq!(vfw_frame_sizes(&io,0x100,0x200),None);
+        assert_eq!(vfw_frame_sizes(&io,0x100,0x200,None),None);
         output[20..24].copy_from_slice(&0u32.to_le_bytes());
         output[8..12].copy_from_slice(&i32::MIN.to_le_bytes());
         io.write_bytes(0x200,&output).unwrap();
-        assert_eq!(vfw_frame_sizes(&io,0x100,0x200),None);
+        assert_eq!(vfw_frame_sizes(&io,0x100,0x200,None),None);
     }
 
     #[test]
@@ -25745,6 +25752,7 @@ mod injected_command_tests {
         let locate_target = registry.target_address(&locate_id).unwrap();
         let send_target = registry.target_address(&send_id).unwrap();
         let decompress_target = registry.target_address(&decompress_id).unwrap();
+        assert_eq!(registry.registration(&decompress_id).unwrap().convention,CallingConvention::Cdecl{argument_count:6});
         let close_target = registry.target_address(&close_id).unwrap();
         let mut crt = CrtState::default();
         let mut io = DdrawTestIo::new(0x1000);

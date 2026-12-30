@@ -105,6 +105,7 @@ pub struct VfwFrameCall {
     pub input_format:u32,
     pub input_data:u32,
     pub input_size:u32,
+    pub input_size_override:bool,
     pub output_format:u32,
     pub output_data:u32,
     pub output_size:u32,
@@ -150,6 +151,7 @@ pub struct VfwState {
     handles: BTreeMap<u32, VfwHandle>,
     next_handle: u32,
     attached_modules: BTreeSet<u32>,
+    last_video_read:Option<(u32,u32,u32)>,
 }
 
 impl Default for VfwState {
@@ -159,6 +161,7 @@ impl Default for VfwState {
             handles: BTreeMap::new(),
             next_handle: FIRST_HIC_HANDLE,
             attached_modules: BTreeSet::new(),
+            last_video_read:None,
         }
     }
 }
@@ -260,6 +263,15 @@ impl VfwState {
     pub fn release_hic(&mut self, handle: u32) -> bool {
         if self.handles.get(&handle).is_some_and(|e|e.in_flight.is_some()||e.lifecycle_busy||e.driver_id!=0) { return false; }
         self.handles.remove(&handle).is_some()
+    }
+
+    pub fn clear_video_read(&mut self){self.last_video_read=None;}
+    pub fn record_video_read(&mut self,buffer:u32,handler:u32,bytes:u32){
+        self.last_video_read=(buffer!=0&&bytes!=0).then_some((buffer,handler,bytes));
+    }
+    pub fn take_video_read(&mut self,buffer:u32,handler:u32)->Option<u32>{
+        let (b,h,len)=self.last_video_read.take()?;
+        (b==buffer&&h==handler).then_some(len)
     }
 
     pub fn mark_module_attached(&mut self,module:u32){
@@ -511,6 +523,18 @@ mod tests {
     use super::*;
 
     const FOURCC_VIDS: u32 = fourcc(b"vids");
+
+    #[test]
+    fn video_read_length_is_single_use_and_matches_handler_and_buffer(){
+        let mut s=VfwState::default();
+        s.record_video_read(0x100,FOURCC_IV50,37);
+        assert_eq!(s.take_video_read(0x100,FOURCC_IV50),Some(37));
+        assert_eq!(s.take_video_read(0x100,FOURCC_IV50),None);
+        s.record_video_read(0x100,FOURCC_IV50,37);
+        assert_eq!(s.take_video_read(0x200,FOURCC_IV50),None);
+        s.record_video_read(0x100,FOURCC_IV50,37);s.clear_video_read();
+        assert_eq!(s.take_video_read(0x100,FOURCC_IV50),None);
+    }
 
     #[test]
     fn codec_registration_validates_driverproc_and_bounds_registry() {
