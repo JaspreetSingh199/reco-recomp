@@ -3484,7 +3484,7 @@ recoil_sensor_objective:
     push ebx
     push esi
     push edi
-    sub esp,16
+    sub esp,228
     mov esi,ecx
     mov edi,edx
     mov eax,[ebp+16]
@@ -3534,7 +3534,76 @@ recoil_sensor_objective_scale:
 recoil_sensor_objective_bind:
     .long 0x00413d30
     call eax
-    add esp,16
+    mov [ebp-32],eax
+    test eax,eax
+    jz .Lso_return
+    lea edx,[ebp-28]
+    cmp edx,[ebp-16]
+    jne .Lso_return
+    cmp dword ptr [ebp+20],0
+    jne .Lso_return
+    cmp dword ptr [ebp+24],0
+    jne .Lso_return
+    call .Lsl_owned
+    jc .Lso_return
+    cmp eax,[ebp-32]
+    jne .Lso_return
+    cmp word ptr [eax+4],15
+    jne .Lso_return
+    movzx eax,word ptr [eax+6]
+    cmp eax,1
+    jb .Lso_return
+    cmp eax,118
+    ja .Lso_return
+    cmp dword ptr [edi+0x18],0
+    jl .Lso_return
+    mov edx,[ebp-24]
+    cmp edx,[edi+0x18]
+    jne .Lso_return
+    call .Lsl_round
+    add eax,[edi+0x18]
+    .byte 0x3d
+    .global recoil_sensor_tab_height
+recoil_sensor_tab_height:
+    .long 480
+    ja .Lso_return
+    mov eax,386
+    call .Lsl_round
+    add eax,[0x004e6ac8]
+    .byte 0x3d
+    .global recoil_sensor_tab_width
+recoil_sensor_tab_width:
+    .long 640
+    ja .Lso_return
+    mov eax,[edi+0x14]
+    add eax,15
+    cmp eax,[0x004e6ac8]
+    jne .Lso_return
+    mov eax,15
+    call .Lsl_round
+    mov edx,[0x004e6ac8]
+    sub edx,eax
+    js .Lso_return
+    mov [ebp-36],edx
+    lea ecx,[ebp-240]
+    mov dword ptr [ecx],1
+    mov eax,[ebp-32]
+    mov [ecx+0xbc],eax
+    .byte 0xb8
+    .global recoil_sensor_tab_group
+recoil_sensor_tab_group:
+    .long 0
+    call eax
+    test eax,eax
+    jz .Lso_return
+    push dword ptr [edi+0x18]
+    push dword ptr [ebp-36]
+    mov ecx,edi
+    mov eax,[edi]
+    call dword ptr [eax+0xc]
+.Lso_return:
+    mov eax,[ebp-32]
+    add esp,228
     pop edi
     pop esi
     pop ebx
@@ -3876,6 +3945,60 @@ recoil_ol_target_width:
     stc
     ret
 recoil_objective_layout_end:
+    .popsection
+"#);
+
+
+    // The objective primitive's animation recomputes horizontal edges
+    // from the tab position every time it moves. Adjust those edges only
+    // for the exact scaled crop dimensions published by the binder.
+    core::arch::global_asm!(r#"
+    .pushsection .text.recoil_objective_motion,"ax",@progbits
+    .global recoil_objective_motion_start
+    .global recoil_objective_motion_end
+recoil_objective_motion_start:
+    .byte 0xb8
+    .global recoil_objective_motion_original
+recoil_objective_motion_original:
+    .long 0
+    call eax
+    .byte 0x81,0x3d
+    .long 0x004e6838
+    .global recoil_objective_motion_width
+recoil_objective_motion_width:
+    .long 6
+    jne .Lom_done
+    .byte 0x81,0x3d
+    .long 0x004e6834
+    .global recoil_objective_motion_height
+recoil_objective_motion_height:
+    .long 43
+    jne .Lom_done
+    .byte 0x68
+    .global recoil_objective_motion_left_delta
+recoil_objective_motion_left_delta:
+    .long 0
+    fld dword ptr [0x004e6730]
+    fiadd dword ptr [esp]
+    fstp dword ptr [0x004e6730]
+    fld dword ptr [0x004e673c]
+    fiadd dword ptr [esp]
+    fstp dword ptr [0x004e673c]
+    add esp,4
+    .byte 0x68
+    .global recoil_objective_motion_right_delta
+recoil_objective_motion_right_delta:
+    .long 0
+    fld dword ptr [0x004e6748]
+    fiadd dword ptr [esp]
+    fstp dword ptr [0x004e6748]
+    fld dword ptr [0x004e6754]
+    fiadd dword ptr [esp]
+    fstp dword ptr [0x004e6754]
+    add esp,4
+.Lom_done:
+    ret
+recoil_objective_motion_end:
     .popsection
 "#);
 
@@ -5088,6 +5211,7 @@ recoil_timer_layout_end:
                 static recoil_sensor_layout_group:u8;static recoil_sensor_layout_edges:u8;
                 static recoil_sensor_layout_bind:u8;static recoil_sensor_objective_scale:u8;
                 static recoil_sensor_objective_bind:u8;
+                static recoil_sensor_tab_height:u8;static recoil_sensor_tab_width:u8;static recoil_sensor_tab_group:u8;
             }
             if !(101..=300).contains(&scale)||width==0||height==0||group==0||edges==0||binders.contains(&0){return Err("sensor layout parameters".into());}
             let start=core::ptr::addr_of!(recoil_sensor_layout_start) as usize;
@@ -5100,7 +5224,9 @@ recoil_timer_layout_end:
                 (core::ptr::addr_of!(recoil_sensor_layout_width),width),(core::ptr::addr_of!(recoil_sensor_layout_height),height),
                 (core::ptr::addr_of!(recoil_sensor_layout_group),group),(core::ptr::addr_of!(recoil_sensor_layout_edges),edges),
                 (core::ptr::addr_of!(recoil_sensor_layout_bind),binders[0]),(core::ptr::addr_of!(recoil_sensor_objective_scale),scale),
-                (core::ptr::addr_of!(recoil_sensor_objective_bind),binders[1])]{
+                (core::ptr::addr_of!(recoil_sensor_objective_bind),binders[1]),
+                (core::ptr::addr_of!(recoil_sensor_tab_height),height),(core::ptr::addr_of!(recoil_sensor_tab_width),width),
+                (core::ptr::addr_of!(recoil_sensor_tab_group),group)]{
                 let off=(symbol as usize).checked_sub(start).ok_or("sensor layout operand")?;
                 code.get_mut(off..off+4).ok_or("sensor layout operand bounds")?.copy_from_slice(&value.to_le_bytes());
             }
@@ -5219,6 +5345,50 @@ recoil_timer_layout_end:
                 let mut patch=[0xe8,0,0,0,0];patch[1..].copy_from_slice(&thunk.wrapping_add(entry).wrapping_sub(site+5).to_le_bytes());
                 unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,5);}
             }
+            if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
+            Ok(())
+        }
+
+        fn objective_motion_code(scale:u32,original:u32)->Result<Vec<u8>,String>{
+            unsafe extern "C" {
+                static recoil_objective_motion_start:u8;static recoil_objective_motion_end:u8;
+                static recoil_objective_motion_original:u8;static recoil_objective_motion_width:u8;
+                static recoil_objective_motion_height:u8;static recoil_objective_motion_left_delta:u8;
+                static recoil_objective_motion_right_delta:u8;
+            }
+            if !(101..=300).contains(&scale)||original==0{return Err("objective motion parameters".into());}
+            let start=core::ptr::addr_of!(recoil_objective_motion_start) as usize;
+            let len=(core::ptr::addr_of!(recoil_objective_motion_end) as usize).checked_sub(start).ok_or("objective motion bounds")?;
+            if len==0||len>4096{return Err("objective motion length".into());}
+            let mut code=unsafe{std::slice::from_raw_parts(start as *const u8,len)}.to_vec();
+            let r=|n:u32|(n*scale+50)/100;
+            for (symbol,value) in [(core::ptr::addr_of!(recoil_objective_motion_original),original),
+                (core::ptr::addr_of!(recoil_objective_motion_width),r(11)-r(5)),
+                (core::ptr::addr_of!(recoil_objective_motion_height),r(49)-r(6)),
+                (core::ptr::addr_of!(recoil_objective_motion_left_delta),r(5)-5),
+                (core::ptr::addr_of!(recoil_objective_motion_right_delta),r(12)-12)]{
+                let off=(symbol as usize).checked_sub(start).ok_or("objective motion operand")?;
+                code.get_mut(off..off+4).ok_or("objective motion operand bounds")?.copy_from_slice(&value.to_le_bytes());
+            }
+            Ok(code)
+        }
+        pub(crate) fn install_objective_motion_scale(&mut self,scale:u32,width:u32,height:u32)->Result<(),String>{
+            if !Self::menu_canvas_fits(scale,width,height){return Ok(());}
+            let site=0x004118b0u32;
+            let expected=[0x51,0xa1,0x7c,0x65,0x4e,0];
+            let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("objective motion image missing")?;
+            let off=(site-base) as usize;
+            if off+6>*len||off%4096>4090||pages[off/4096]!=5||
+                unsafe{std::slice::from_raw_parts(site as *const u8,6)}!=expected.as_slice(){
+                return Err("objective motion signature mismatch".into());
+            }
+            // The original prefix contains no relative instruction.
+            let original=self.map_thunks(&[0x51,0xa1,0x7c,0x65,0x4e,0,0x68,0xb6,0x18,0x41,0,0xc3])?;
+            let thunk=self.map_thunks(&Self::objective_motion_code(scale,original)?)?;
+            let page=(site&!4095) as *mut c_void;
+            if unsafe{mprotect(page,4096,3)}!=0{return Err("objective motion protection failed".into());}
+            let mut patch=[0xe9,0,0,0,0,0x90];patch[1..5].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
+            unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,6);}
             if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
             Ok(())
         }
@@ -6831,6 +7001,63 @@ recoil_timer_layout_end:
         assert_eq!(run(ptr),ptr+0xcc);
         assert_eq!(button[0xcc/4] as i32,-5);
         assert_eq!(button[0xd4/4],23);
+    }
+
+    #[test]
+    fn objective_tab_art_and_moving_primitive_keep_scaled_anchor(){
+        use std::cell::Cell;
+        thread_local!{static ACCEPT:Cell<bool>=const{Cell::new(false)};}
+        extern "fastcall" fn group(p:u32)->u32{
+            if !ACCEPT.with(|v|v.get()){return 0;}
+            unsafe{
+                let p=p as *const u32;assert_eq!(*p,1);
+                let h=*p.add(0xbc/4) as *mut u32;*h.add(1)=0x006e001e;
+            }
+            1
+        }
+        extern "fastcall" fn noop()->u32{1}
+        extern "fastcall" fn tab(_node:u32,target:u32,_x:i32,_y:i32,root:u32,_image:u32,_r:u32)->u32{
+            unsafe{
+                let p=root as *const u32;let o=target as *mut u32;
+                *o.add(5)=*p+119;*o.add(6)=*p.add(1);*o.add(0x3c/4)
+            }
+        }
+        extern "thiscall" fn position(p:u32,x:u32,y:u32){unsafe{*(p as *mut u32).add(5)=x;*(p as *mut u32).add(6)=y;}}
+        extern "fastcall" fn original_motion(){
+            unsafe{for (a,v) in [(0x004e6730u32,105f32),(0x004e673c,105f32),
+                (0x004e6748,112f32),(0x004e6754,112f32)]{*(a as *mut f32)=v;}}
+        }
+        let mut m=LiveMemory::default();
+        m.map_image(0x004e6000,&[0;4096],&[3]).unwrap();
+        let mut page=[0u8;4096];page[0x434..0x438].copy_from_slice(&(position as *const () as u32).to_le_bytes());
+        m.map_image(0x004d3000,&page,&[1]).unwrap();
+        let mut header=[0u32;14];header[1]=0x0037000f;
+        let obj=0x004e657c as *mut u32;
+        unsafe{
+            *obj=0x004d3428;*obj.add(0x34/4)=1;*obj.add(0x3c/4)=header.as_mut_ptr() as u32;
+            *(0x004e6ac4 as *mut u32)=844;*(0x004e6ac8 as *mut u32)=268;
+        }
+        let (code,entry)=LiveMemory::sensor_layout_code(200,1920,1080,group as *const () as u32,
+            noop as *const () as u32,[noop as *const () as u32,tab as *const () as u32]).unwrap();
+        let thunk=m.map_thunks(&code).unwrap();
+        let run:extern "fastcall" fn(u32,u32,i32,i32,u32,u32,u32)->u32=unsafe{std::mem::transmute(thunk+entry)};
+        let mut cfg=[0u32;10];cfg[5]=119;let node=[4,cfg.as_ptr() as u32];let root=[0u32,844];
+        let invoke=||run(node.as_ptr() as u32,obj as u32,0,0,root.as_ptr() as u32,0,0);
+        assert_eq!(invoke(),header.as_mut_ptr() as u32);
+        assert_eq!(unsafe{*obj.add(5)},253);assert_eq!(header[1],0x0037000f);
+        ACCEPT.with(|v|v.set(true));
+        assert_eq!(invoke(),header.as_mut_ptr() as u32);
+        assert_eq!(unsafe{*obj.add(5)},238);assert_eq!(header[1],0x006e001e);
+        assert_eq!(root,[0,844]);
+        let code=LiveMemory::objective_motion_code(200,original_motion as *const () as u32).unwrap();
+        let run:extern "fastcall" fn()=unsafe{std::mem::transmute(m.map_thunks(&code).unwrap())};
+        unsafe{
+            *(0x004e6838 as *mut u32)=6;*(0x004e6834 as *mut u32)=43;run();
+            assert_eq!(*(0x004e6730 as *const f32),105.);assert_eq!(*(0x004e6754 as *const f32),112.);
+            *(0x004e6838 as *mut u32)=12;*(0x004e6834 as *mut u32)=86;run();
+            assert_eq!(*(0x004e6730 as *const f32),110.);assert_eq!(*(0x004e673c as *const f32),110.);
+            assert_eq!(*(0x004e6748 as *const f32),124.);assert_eq!(*(0x004e6754 as *const f32),124.);
+        }
     }
 
     #[test]
