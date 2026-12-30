@@ -1148,8 +1148,18 @@ impl ObjectRegistry {
         self.release(viewport)?;
         Ok(())
     }
-    pub fn set_current_viewport(&mut self, device: u32, viewport: u32) -> Result<(),String> {
-        if self.device_mut(device)?.scene.is_some() { return Err("viewport change during scene unsupported".into()); }
+    pub fn set_current_viewport(&mut self, crt:&CrtState,device: u32, viewport: u32) -> Result<(),String> {
+        // Submitted TL draws already own their clip rectangle. A valid
+        // selection change does not reinterpret earlier queued commands.
+        // Before selecting during a scene, reject unset/out-of-bounds or
+        // unrepresentable depth ranges without changing the old selection.
+        if self.device_mut(device)?.scene.is_some() {
+            let v=self.viewport_parameters(viewport)?;
+            let target=self.target(device)?;
+            let surface=crt.ddraw.surfaces.get(&target).ok_or("released render target")?;
+            v.validate_target(surface.width,surface.height)?;
+            if v.min_z!=0.0 || v.max_z!=1.0 {return Err("nondefault viewport depth range unsupported".into());}
+        }
         match &mut self.objects.get_mut(&device).ok_or("unknown device")?.payload {
             ObjectPayload::Device { viewports, current, .. } if viewports.contains(&viewport) => {
                 *current = Some(viewport); Ok(())
@@ -1607,6 +1617,9 @@ impl GuestAdapter {
                 }).collect();
                 if devices.len()!=1 { return Ok(0x80004001); }
                 let device_id=devices[0];
+                // Validate the selected viewport against its actual target
+                // before queuing any clear (including a depth-only clear).
+                self.registry.scene_transfer_rect(crt,device_id)?;
                 let depth_preservable={
                     let device=match &self.registry.objects.get(&device_id).ok_or("unknown D3D device")?.payload {
                         ObjectPayload::Device { device,.. }=>device,
@@ -1678,7 +1691,7 @@ impl GuestAdapter {
                 match slot {
                     6 => self.registry.attach_viewport(id,viewport)?,
                     7 => self.registry.detach_viewport(id,viewport)?,
-                    _ => self.registry.set_current_viewport(id,viewport)?,
+                    _ => self.registry.set_current_viewport(crt,id,viewport)?,
                 }
                 self.prune(io);
                 Ok(0)
@@ -2798,7 +2811,7 @@ mod tests {
             clip:[-1.0,1.0,2.0,2.0],min_z:0.0,max_z:1.0};
         adapter.registry.set_viewport_parameters(viewport,params).unwrap();
         adapter.registry.attach_viewport(device_id,viewport).unwrap();
-        adapter.registry.set_current_viewport(device_id,viewport).unwrap();
+        adapter.registry.set_current_viewport(&crt,device_id,viewport).unwrap();
         let vp_ptr=0x10000;
         adapter.pointers.insert(vp_ptr,viewport);
         let address=0x4000+12*4;
@@ -3517,6 +3530,47 @@ mod tests {
         let before = dst;
         assert!(copy_packed_rows(&source[..9],6,&mut dst,8,4,2).is_err());
         assert_eq!(dst,before);
+    }
+
+    #[test]
+    fn active_viewport_switch_preserves_submitted_clip_and_clear_order() {
+        let mut crt=CrtState::default();
+        crt.ddraw.surfaces.insert(1,test_rgb565_surface(32,16,64,0x100));
+        let mut io=Memory(RefCell::new(vec![0;0x2000]));
+        let mut registry=ObjectRegistry::default();
+        let root=registry.create_root().unwrap();
+        let device=registry.create_device(&crt,root,1).unwrap();
+        let a=registry.create_viewport(root).unwrap();
+        let b=registry.create_viewport(root).unwrap();
+        let invalid=registry.create_viewport(root).unwrap();
+        let p=ViewportParameters{x:0,y:0,width:12,height:16,clip:[-1.0,1.0,2.0,2.0],min_z:0.0,max_z:1.0};
+        for (id,v) in [(a,p),(b,ViewportParameters{x:20,..p}),(invalid,ViewportParameters{x:24,..p})] {
+            registry.set_viewport_parameters(id,v).unwrap();
+            registry.attach_viewport(device,id).unwrap();
+        }
+        registry.set_current_viewport(&crt,device,a).unwrap();
+        let left=registry.scene_transfer_rect(&crt,device).unwrap();
+        registry.invoke_device_input(&io,&crt,10,&[device]).unwrap();
+        assert_eq!(registry.device_mut(device).unwrap().queue_viewport_clear(left,3,0xff000000,false),0);
+        for (i,word) in [1.0f32.to_bits(),1.0f32.to_bits(),0.5f32.to_bits(),1.0f32.to_bits(),0xffffffff,0,0,0].into_iter().enumerate(){
+            io.write_bytes(0x1800+i as u32*4,&word.to_le_bytes()).unwrap();
+        }
+        let args=[device,1,D3DVT_TLVERTEX,0x1800,1,0];
+        registry.invoke_device_input(&io,&crt,29,&args).unwrap();
+        assert!(registry.set_current_viewport(&crt,device,invalid).is_err());
+        assert_eq!(registry.current_viewport(device).unwrap(),a);
+        registry.set_current_viewport(&crt,device,b).unwrap();
+        let right=registry.scene_transfer_rect(&crt,device).unwrap();
+        assert_eq!(registry.device_mut(device).unwrap().queue_viewport_clear(right,2,0,false),0);
+        registry.invoke_device_input(&io,&crt,29,&args).unwrap();
+        let d=registry.device_mut(device).unwrap();
+        let scene=d.end_scene().unwrap();
+        assert_eq!(scene.len(),3);
+        assert_eq!(scene[0].clip,Some(left));
+        assert_eq!((scene[1].clip,scene[1].clear),(Some(right),Some((2,0))));
+        assert_eq!(scene[2].clip,Some(right));
+        assert_eq!(scene_draw_region(&scene,right,Some(left)).unwrap(),
+            (TransferRect{x:0,y:0,width:32,height:16},true));
     }
 
     #[test]
