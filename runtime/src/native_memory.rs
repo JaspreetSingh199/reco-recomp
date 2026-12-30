@@ -8615,6 +8615,7 @@ enum NativeBoundaryResult {
     Window(crate::dispatch::WindowCreation),
     Exit(u32),
     Exception{record:[u32;20],context:Vec<u8>,chain:Vec<(u32,u32)>},
+    Unwind{teb:u32,target:u32,record_ptr:u32,context:Vec<u8>,chain:Vec<(u32,u32)>,value:u32},
     Sleep(u32),
     Join(u32,u32),
     Acquire(u32),
@@ -8787,6 +8788,13 @@ impl NativeDispatch {
         }
         let code=if r.implementation==crate::dispatch::InternalProvider::KernelRaiseException && dispatcher==bridge_address(){
             emit_exception_thunk(id,bridge::exception_address())?
+        }else if r.implementation==crate::dispatch::InternalProvider::KernelRtlUnwind && dispatcher==bridge_address(){
+            let mut code=emit_exception_thunk(id,bridge::exception_address())?;
+            // POPAD restores EAX, so publish the actual unwind return value
+            // in its saved slot before restoring the remaining registers.
+            let tail=code.len()-7;
+            code.splice(tail..tail,[0x89,0x45,0x1c]);
+            code
         }else{emit_provider_thunk(id,dispatcher,r.convention)?};
         self.bindings.insert(id,identity);
         Ok(code)
@@ -9093,6 +9101,7 @@ impl NativeDispatch {
             | crate::dispatch::InternalProvider::KernelGlobalSize
             | crate::dispatch::InternalProvider::KernelGlobalHandle
             | crate::dispatch::InternalProvider::KernelRaiseException
+            | crate::dispatch::InternalProvider::KernelRtlUnwind
             | crate::dispatch::InternalProvider::KernelGlobalReAlloc
             | crate::dispatch::InternalProvider::UserGetCursorPos
             | crate::dispatch::InternalProvider::UserSetCursorPos
@@ -9326,6 +9335,18 @@ impl NativeDispatch {
             p=next;
         }
         Ok(frames)
+    }
+    // The supplied x86 CRT calls with TargetIp equal to the stdcall
+    // continuation. Other context transfers and exit unwind are not supported.
+    fn seh_unwind_prefix(&self,teb:u32,target:u32)->Result<Vec<(u32,u32)>,String>{
+        if target==0||target==u32::MAX{return Err("native exit unwind unsupported".into());}
+        let mut chain=self.seh_chain(teb)?;
+        let index=chain.iter().position(|&(frame,_)|frame==target).ok_or("unwind target absent from SEH chain")?;
+        chain.truncate(index);
+        if chain.iter().any(|&(_,handler)|!self.memory.is_executable(handler)){
+            return Err("native unwind handler not executable".into());
+        }
+        Ok(chain)
     }
     fn cpp_exception_types(&self,info:u32)->Result<Vec<String>,String>{
         let read=|p:u32,o:u32|self.memory.read_u32(p.checked_add(o).ok_or("metadata overflow")?);
@@ -9869,6 +9890,19 @@ impl NativeDispatch {
                 }
             }
             result
+        }else if r.implementation==crate::dispatch::InternalProvider::KernelRtlUnwind {
+            if self.seh_search_active{return Err("unwind during native SEH search unsupported".into());}
+            let target=frame.arguments[0];
+            if frame.arguments[1]!=frame.return_address{return Err("native unwind context transfer unsupported".into());}
+            let teb=self.active_teb.ok_or("native unwind requires active TEB")?;
+            let chain=self.seh_unwind_prefix(teb,target)?;
+            let saved=saved.ok_or("native unwind requires captured registers")?;
+            let (cs,ss):(u16,u16);
+            unsafe{std::arch::asm!("mov {cs:x}, cs","mov {ss:x}, ss",cs=out(reg) cs,ss=out(reg) ss,options(nomem,nostack,preserves_flags));}
+            let mut context=native_exception_context(saved,frame.return_address,stack,cs,ss)?;
+            let value=frame.arguments[3];
+            context[176..180].copy_from_slice(&value.to_le_bytes());
+            return Ok(NativeBoundaryResult::Unwind{teb,target,record_ptr:frame.arguments[2],context,chain,value});
         }else if r.implementation==crate::dispatch::InternalProvider::KernelRaiseException {
             let record=self.exception_record(frame.arguments[0],frame.arguments[1],frame.return_address,frame.arguments[2],frame.arguments[3])?;
             eprintln!("NATIVE_EXCEPTION record={:08x?} esp={:08x} ecx={:08x}",record,stack,ecx);
@@ -11126,6 +11160,93 @@ mod bridge {
         for ptr in [record_ptr,context_ptr,dispatcher_ptr]{d.memory.free(ptr)?;}
         result
     }
+    // Targeted x86 unwind with the caller's original stack/context preserved.
+    // The registration at target remains installed; only completed frames are
+    // unlinked, and nested/collided unwind or unexpected context is fail-closed.
+    unsafe fn unwind_exception(p:*mut NativeDispatch,teb:u32,target:u32,record_ptr:u32,context:Vec<u8>,chain:Vec<(u32,u32)>,value:u32)->Result<u32,String>{
+        let scratch={
+            let d=unsafe{&mut *p};
+            if d.seh_search_active||d.active_teb!=Some(teb){return Err("native unwind no longer active".into());}
+            d.memory.allocate(80+716+4)?
+        };
+        let result=(||{
+            let r=if record_ptr==0{scratch}else{record_ptr};
+            let c=scratch+80;
+            let dc=c+716;
+            {
+                let d=unsafe{&mut *p};
+                if record_ptr==0{
+                    let mut record=[0u8;80];
+                    record[..4].copy_from_slice(&0xc0000027u32.to_le_bytes()); // STATUS_UNWIND
+                    record[12..16].copy_from_slice(&context[184..188]);
+                    d.memory.write_bytes(r,&record)?;
+                }else{
+                    d.memory.read_bytes(r,80)?;
+                }
+                let flags=d.memory.read_u32(r+4)?;
+                if flags&!1!=0||d.memory.read_u32(r+16)? > 15{return Err("unsupported unwind exception record".into());}
+                d.memory.write_u32(r+4,flags|2)?; // EXCEPTION_UNWINDING
+                d.memory.write_bytes(c,&context)?;
+                d.seh_search_active=true;
+            }
+            for (i,&(frame,handler)) in chain.iter().enumerate(){
+                let next=chain.get(i+1).map_or(target,|&(f,_)|f);
+                {
+                    let d=unsafe{&mut *p};
+                    if d.memory.read_u32(teb)?!=frame||d.memory.read_u32(frame)?!=next||
+                        d.memory.read_u32(frame+4)?!=handler||!d.memory.is_executable(handler){
+                        return Err("SEH chain changed during unwind".into());
+                    }
+                    d.memory.write_u32(dc,0)?;
+                }
+                let f:extern "C" fn(u32,u32,u32,u32)->u32=unsafe{std::mem::transmute(handler)};
+                let disposition=f(r,frame,c,dc);
+                let d=unsafe{&mut *p};
+                if disposition!=1||d.active_teb!=Some(teb)||d.memory.read_u32(teb)?!=frame||
+                    d.memory.read_u32(frame)?!=next||d.memory.read_bytes(c,context.len())?!=context{
+                    return Err("native collided/nested or modified-context unwind unsupported".into());
+                }
+                d.memory.write_u32(teb,next)?;
+            }
+            if unsafe{(&*p).memory.read_u32(teb)?}!=target{return Err("native unwind target not reached".into());}
+            Ok(value)
+        })();
+        let d=unsafe{&mut *p};
+        d.seh_search_active=false;
+        d.memory.free(scratch)?;
+        result
+    }
+    #[cfg(test)]
+    #[test]
+    fn native_targeted_unwind_calls_handlers_and_preserves_target(){
+        let mut d=NativeDispatch::new(crate::dispatch::GuestCallRegistry::new());
+        // cdecl handler returns ContinueSearch only if EXCEPTION_UNWINDING
+        // is present in the live exception record.
+        let handler=d.memory.map_thunks(&[0x8b,0x44,0x24,0x04,0xf7,0x40,0x04,2,0,0,0,
+            0x0f,0x95,0xc0,0x0f,0xb6,0xc0,0xc3]).unwrap();
+        let teb=d.memory.allocate(4096).unwrap();
+        let stack=d.memory.allocate(4096).unwrap();
+        d.active_teb=Some(teb);
+        d.memory.write_u32(teb,stack).unwrap();
+        d.memory.write_u32(teb+4,stack+4096).unwrap();
+        d.memory.write_u32(teb+8,stack).unwrap();
+        for (i,next) in [(0,stack+8),(8,stack+16),(16,u32::MAX)]{
+            d.memory.write_u32(stack+i,next).unwrap();
+            d.memory.write_u32(stack+i+4,handler).unwrap();
+        }
+        assert!(d.seh_unwind_prefix(teb,stack+24).is_err());
+        assert!(d.seh_unwind_prefix(teb,0).is_err());
+        let chain=d.seh_unwind_prefix(teb,stack+16).unwrap();
+        assert_eq!(chain.len(),2);
+        let record=d.memory.allocate(80).unwrap();
+        d.memory.write_bytes(record,&[0;80]).unwrap();
+        let p=&mut d as *mut NativeDispatch;
+        assert_eq!(unsafe{unwind_exception(p,teb,stack+16,record,vec![0;716],chain,77)}.unwrap(),77);
+        assert_eq!(d.memory.read_u32(teb).unwrap(),stack+16);
+        assert_eq!(d.memory.read_u32(record+4).unwrap(),2);
+        assert!(!d.seh_search_active);
+        assert!(d.seh_unwind_prefix(teb,stack+16).unwrap().is_empty());
+    }
     // Stackful, single-host-thread cooperative fibers. An ordinary i386 C ABI
     // call saves the nonvolatile integer registers; the suspended guest and host
     // frames remain on that fiber's own stack. Preserve x87/SSE state as well.
@@ -11354,6 +11475,7 @@ mod bridge {
                 NativeBoundaryResult::VfwFrame(frame)=>unsafe{frame_vfw(p,frame)},
                 NativeBoundaryResult::Window(window)=>unsafe{finish_window(p,window)},
                 NativeBoundaryResult::Exception{record,context,chain}=>unsafe{search_exception(p,record,context,chain)},
+                NativeBoundaryResult::Unwind{teb,target,record_ptr,context,chain,value}=>unsafe{unwind_exception(p,teb,target,record_ptr,context,chain,value)},
                 NativeBoundaryResult::Sleep(ms)=>{
                     unsafe{wait(p,NativeWait::Sleep(std::time::Instant::now()+std::time::Duration::from_millis(ms.into())),true)}?;
                     Ok(0)

@@ -116,6 +116,7 @@ pub enum InternalProvider {
     KernelGlobalSize,
     KernelGlobalHandle,
     KernelRaiseException,
+    KernelRtlUnwind,
     KernelHeapCreate,
     KernelHeapDestroy,
     KernelHeapAlloc,
@@ -8372,6 +8373,9 @@ impl GuestCallRegistry {
                     .map_err(DispatchError::GuestIo)?;
                 Ok(ProviderReturn::U32(1))
             }
+            InternalProvider::KernelRtlUnwind => {
+                return Err(DispatchError::GuestIo("RtlUnwind requires native SEH boundary".into()));
+            }
             InternalProvider::KernelRaiseException => {
                 return Err(DispatchError::InvalidArgument {provider:"KERNEL32.dll!RaiseException",argument:0,value:frame.arguments[0]});
             }
@@ -16545,6 +16549,7 @@ pub fn register_bootstrap_kernel32(registry: &mut GuestCallRegistry) -> Result<(
             4usize,
             InternalProvider::KernelRaiseException,
         ),
+        ("RtlUnwind",0x7ffe_0e60u32,4usize,InternalProvider::KernelRtlUnwind),
         (
             "GlobalHandle",
             0x7ffe_3000u32,
