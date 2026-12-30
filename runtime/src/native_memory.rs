@@ -8958,6 +8958,7 @@ impl NativeDispatch {
             | crate::dispatch::InternalProvider::KernelHeapReAlloc
             | crate::dispatch::InternalProvider::KernelHeapFree
             | crate::dispatch::InternalProvider::KernelGetVersion
+            | crate::dispatch::InternalProvider::KernelGetSystemInfo
             | crate::dispatch::InternalProvider::KernelGetOEMCP
             | crate::dispatch::InternalProvider::KernelGetACP
             | crate::dispatch::InternalProvider::KernelGetCPInfo

@@ -146,6 +146,7 @@ pub enum InternalProvider {
     KernelLocalReAlloc,
     KernelGlobalReAlloc,
     KernelGetVersion,
+    KernelGetSystemInfo,
     KernelGetCPInfo,
     KernelGetOEMCP,
     KernelGetProcessVersion,
@@ -8392,6 +8393,16 @@ impl GuestCallRegistry {
                 // Compatibility profile: Windows 2000 (5.0, build 2195).
                 Ok(ProviderReturn::U32(0x0893_0005))
             }
+            InternalProvider::KernelGetSystemInfo => {
+                // NT-compatible 32-bit guest profile, not the host's 64-bit
+                // address space or host CPU count. One cooperative guest CPU;
+                // allocator granularity matches the existing VirtualAlloc model.
+                let out=frame.arguments[0];
+                let words=[0u32,VIRTUAL_PAGE_SIZE,0x00010000,0x7ffeffff,1,1,586,VIRTUAL_ALLOCATION_GRANULARITY,6];
+                let data:Vec<u8>=words.into_iter().flat_map(u32::to_le_bytes).collect();
+                io.write_bytes(out,&data).map_err(DispatchError::GuestIo)?;
+                Ok(ProviderReturn::Void)
+            }
             InternalProvider::KernelGetOEMCP => Ok(ProviderReturn::U32(437)),
             InternalProvider::KernelGetCPInfo => {
                 let code_page = frame.arguments[0];
@@ -13309,9 +13320,12 @@ impl GuestCallRegistry {
                         frame.arguments[2]
                     );
                 }
-                // The retail path uses MCI for optional CD-audio control. No
-                // host MCI device is exposed; report the normal invalid-device
-                // result so the guest's own error path can disable CD audio.
+                // MCI_OPEN addresses device zero, not an already opened ID.
+                // No real CD audio transport is exposed. Distinguish unavailable
+                // device from a subsequent command on an invalid handle.
+                if command==0x0803 && device==0 {
+                    return Ok(ProviderReturn::U32(MCIERR_DEVICE_NOT_INSTALLED));
+                }
                 Ok(ProviderReturn::U32(MCIERR_INVALID_DEVICE_ID))
             }
             InternalProvider::WinmmMciGetErrorStringA => {
@@ -16353,6 +16367,12 @@ pub fn register_bootstrap_kernel32(registry: &mut GuestCallRegistry) -> Result<(
             InternalProvider::KernelGetVersion,
         ),
         (
+            "GetSystemInfo",
+            0x7ffe_0b00u32,
+            1usize,
+            InternalProvider::KernelGetSystemInfo,
+        ),
+        (
             "GetCPInfo",
             0x7ffe_03f8u32,
             2usize,
@@ -19128,6 +19148,21 @@ mod tests {
     }
 
     #[test]
+    fn codec_get_system_info_returns_exact_win32_layout(){
+        let mut registry=GuestCallRegistry::new();
+        register_bootstrap_kernel32(&mut registry).unwrap();
+        let id=ImportIdentity::new("kernel32.dll",ImportSymbol::Name("GetSystemInfo".into()));
+        let target=registry.target_address(&id).unwrap();
+        let mut io=DdrawTestIo::new(0x1000);
+        io.write_bytes(0x100,&[0xaa;40]).unwrap();
+        let frame=GuestCallFrame{return_address:0,ecx:0,argument_base:0,arguments:vec![0x100]};
+        assert_eq!(registry.invoke_with_io(&id,target,&frame,&mut CrtState::default(),&mut io).unwrap(),ProviderReturn::Void);
+        let words:Vec<u32>=io.read_bytes(0x100,36).unwrap().chunks_exact(4).map(|c|u32::from_le_bytes(c.try_into().unwrap())).collect();
+        assert_eq!(words,[0,4096,0x10000,0x7ffeffff,1,1,586,65536,6]);
+        assert_eq!(io.read_u32(0x124).unwrap(),0xaaaaaaaa);
+    }
+
+    #[test]
     fn winmm_optional_audio_devices_fail_without_trapping_guest_startup() {
         let mut registry = GuestCallRegistry::new();
         register_bootstrap_winmm(&mut registry).unwrap();
@@ -19146,6 +19181,9 @@ mod tests {
                 .unwrap(),
             ProviderReturn::U32(257)
         );
+        let open=GuestCallFrame{arguments:vec![0,0x0803,0x2000,0x100],..frame};
+        assert_eq!(registry.invoke(&identity,target,&open,&mut CrtState::default()).unwrap(),
+            ProviderReturn::U32(MCIERR_DEVICE_NOT_INSTALLED));
 
         let error_string =
             ImportIdentity::new("WINMM.dll", ImportSymbol::Name("mciGetErrorStringA".into()));
