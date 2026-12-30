@@ -16164,6 +16164,42 @@ fn validate_vfw_bitmap_header(
 
 // Restrict frame calls to explicitly sized compressed input and unpacked
 // RGB/bitfield output. Never infer compressed length from width*height.
+// The verified retail PCM refill calls omit both output counts, then
+// advance by the entire locked segment. A short read must not replay old
+// ring-buffer bytes. This special consumer path is never used for generic
+// AVIStreamRead calls or compressed/non-PCM audio.
+pub(crate) fn retail_movie_pcm_read(crt:&mut CrtState,io:&mut dyn GuestIo,args:&[u32])->Option<u32>{
+    if args.len()!=7||args[5]!=0||args[6]!=0||args[3]==0||args[2]==0||args[2]>i32::MAX as u32{return None;}
+    let stream=crt.avi.stream(args[0])?;
+    let header=stream.header()?;
+    let format=stream.format_bytes()?;
+    if header.stream_type!=*b"auds"||format.len()<16{return None;}
+    let word=|at|u16::from_le_bytes([format[at],format[at+1]]);
+    let(channels,bits,align)=(u32::from(word(2)),u32::from(word(14)),u32::from(word(12)));
+    if word(0)!=1||!matches!(channels,1|2)||!matches!(bits,8|16)||
+        align!=channels*(bits/8)||align!=header.sample_size{return None;}
+    let start=args[1];
+    if start>i32::MAX as u32||start<header.start{return None;}
+    let size=args[2].checked_mul(align)?;
+    if size!=args[4]||size>64*1024*1024{return None;}
+    let relative=u64::from(start-header.start);
+    let declared=u64::from(header.length);
+    let units=match stream.stream_byte_len(){Some(n)=>n/u64::from(align),None=>return Some(AVIERR_NODATA)};
+    let copy_units=declared.min(units).saturating_sub(relative).min(u64::from(args[2]));
+    let copy_len=(copy_units*u64::from(align)) as usize;
+    let offset=relative*u64::from(align);
+    let Some(data)=stream.stream_bytes(offset,copy_len) else{return Some(AVIERR_NODATA);};
+    let silence=if bits==8{0x80}else{0};
+    let result=io.update_bytes(args[3],size as usize,&mut |out|{
+        out[..copy_len].copy_from_slice(&data);
+        out[copy_len..].fill(silence);
+        Ok(())
+    });
+    // Keep the generic conservative one-shot video-token invalidation.
+    crt.msvfw.clear_video_read();
+    Some(if result.is_ok(){0}else{AVIERR_BADPARAM})
+}
+
 fn vfw_frame_sizes(io:&dyn GuestIo,input:u32,output:u32,recent_size:Option<u32>)->Option<(u32,u32)>{
     let src=io.read_bytes_view(input,40).ok()?;
     let dst=io.read_bytes_view(output,40).ok()?;
@@ -17934,6 +17970,7 @@ mod tests {
         audio_format[4..8].copy_from_slice(&22_050u32.to_le_bytes());
         audio_format[8..12].copy_from_slice(&88_200u32.to_le_bytes());
         audio_format[12..14].copy_from_slice(&4u16.to_le_bytes());
+        audio_format[14..16].copy_from_slice(&16u16.to_le_bytes());
         audio_format[16..18].copy_from_slice(&4u16.to_le_bytes());
         audio_format[18..22].copy_from_slice(&[0x11, 0x22, 0x33, 0x44]);
         audio_format
@@ -19526,6 +19563,18 @@ mod tests {
         assert_eq!(io.read_u32(0x340).unwrap(),0);
         assert_eq!(io.read_u32(0x344).unwrap(),0);
         assert_eq!(io.read_bytes(0x400,sentinel.len()).unwrap(),sentinel);
+
+        // Retail's count-less ring-buffer refill pads only the unread
+        // tail with format-correct silence, including after end of stream.
+        io.write_bytes(0x400,&sentinel).unwrap();
+        assert_eq!(retail_movie_pcm_read(&mut state,&mut io,&[audio_handle,8,3,0x400,12,0,0]),Some(0));
+        assert_eq!(io.read_bytes(0x400,12).unwrap(),[0xb4,0xb5,0xb6,0xb7,0,0,0,0,0,0,0,0]);
+        assert_eq!(io.read_bytes(0x40c,sentinel.len()-12).unwrap().as_slice(),&sentinel[12..]);
+        io.write_bytes(0x400,&sentinel).unwrap();
+        assert_eq!(retail_movie_pcm_read(&mut state,&mut io,&[audio_handle,20,2,0x400,8,0,0]),Some(0));
+        assert_eq!(io.read_bytes(0x400,8).unwrap(),[0;8]);
+        assert_eq!(retail_movie_pcm_read(&mut state,&mut io,&[audio_handle,5,2,0x400,8,0x340,0]),None);
+        assert_eq!(retail_movie_pcm_read(&mut state,&mut io,&[video_handle,2,1,0x400,4,0,0]),None);
 
         for handle in [video_handle, audio_handle] {
             let release = avi_test_release_frame(handle);

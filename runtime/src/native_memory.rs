@@ -9895,6 +9895,17 @@ impl NativeDispatch {
         caller==0x00463f15 && self.crt.main_module_base==0x00400000
             && self.memory.read_bytes(0x00463f09,12).is_ok_and(|b|b==[0x68,0x76,0x69,0x64,0x73,0x50,0x56,0xe8,0xb1,0x24,0x06,0x00])
     }
+    fn is_retail_movie_pcm_read(&self,caller:u32)->bool{
+        if self.crt.main_module_base!=0x00400000{return false;}
+        let expected=match caller{
+            0x0046429f=>[0xe8,0x2d,0x21,0x06,0,0x85,0xc0],
+            0x0046433f=>[0xe8,0x8d,0x20,0x06,0,0x85,0xc0],
+            0x004645a6=>[0xe8,0x26,0x1e,0x06,0,0x85,0xc0],
+            0x00464608=>[0xe8,0xc4,0x1d,0x06,0,0x85,0xc0],
+            _=>return false,
+        };
+        self.memory.read_bytes(caller-5,7).is_ok_and(|b|b==expected)
+    }
     pub(crate) fn invoke(&mut self,id:u32,stack:u32,ecx:u32)->Result<u32,String>{
         match self.invoke_boundary(id,stack,ecx)?{
             NativeBoundaryResult::Value(value)=>Ok(value),
@@ -10274,7 +10285,13 @@ impl NativeDispatch {
                 self.memory.write_bytes(output,&ticks.to_le_bytes())?;
                 Ok(ProviderReturn::U32(1))
             }
-         }else if r.implementation==crate::dispatch::InternalProvider::UserCreateDialogParamA&&!self.memory.is_executable(frame.arguments[3]){
+         }else if r.implementation==crate::dispatch::InternalProvider::AvifilAviStreamRead&&self.is_retail_movie_pcm_read(frame.return_address){
+            if let Some(value)=crate::dispatch::retail_movie_pcm_read(&mut self.crt,&mut self.memory,&frame.arguments){
+                Ok(ProviderReturn::U32(value))
+            }else{
+                self.registry.invoke_with_io(&identity,target,&frame,&mut self.crt,&mut self.memory)
+            }
+        }else if r.implementation==crate::dispatch::InternalProvider::UserCreateDialogParamA&&!self.memory.is_executable(frame.arguments[3]){
             self.crt.last_error=87;
             Ok(ProviderReturn::U32(0))
         }else if r.implementation==crate::dispatch::InternalProvider::KernelVirtualAlloc && frame.arguments[3]!=4{
@@ -10415,6 +10432,20 @@ impl NativeDispatch {
         }
     }
 }
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn retail_movie_pcm_guard_matches_only_verified_call(){
+    let mut d=NativeDispatch::new(crate::dispatch::GuestCallRegistry::new());
+    let mut page=[0u8;4096];
+    page[0x29a..0x2a1].copy_from_slice(&[0xe8,0x2d,0x21,0x06,0,0x85,0xc0]);
+    d.memory.map_image(0x00464000,&page,&[5]).unwrap();
+    assert!(!d.is_retail_movie_pcm_read(0x0046429f));
+    d.crt.main_module_base=0x00400000;
+    assert!(d.is_retail_movie_pcm_read(0x0046429f));
+    assert!(!d.is_retail_movie_pcm_read(0x004642a0));
+    assert!(!d.is_retail_movie_pcm_read(0x0046433f));
+}
+
 #[cfg(all(test,target_os="linux",target_arch="x86"))]
 #[test]
 fn retail_movie_open_guard_matches_only_verified_call(){
