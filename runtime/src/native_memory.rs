@@ -575,7 +575,7 @@ recoil_ui_group_start:
     push ebx
     push esi
     push edi
-    sub esp, 272
+    sub esp, 720
     mov [ebp-16], ecx
     .byte 0xb8
     .global recoil_ui_group_count
@@ -594,26 +594,26 @@ recoil_ui_group_anchor:
     mov [ebp-28], eax
     xor ebx, ebx
     // Anchor zero is the bounded leaf-button transaction: the caller
-    // supplies a compact list of one to four independently owned headers.
+    // supplies a bounded compact list of independently owned headers.
     test eax,eax
     jnz .Lgroup_anchored
     mov ecx,[ebp-16]
     mov eax,[ecx]
     cmp eax,1
     jb .Lgroup_fail
-    cmp eax,4
+    cmp eax,[ebp-20]
     ja .Lgroup_fail
     mov [ebp-20],eax
     jmp .Lgroup_prepare
 .Lgroup_anchored:
     // The retail layout adds screen-size deltas to 640x480 coordinates.
     // Scale displacement from the original anchor, not its absolute position.
-    mov dword ptr [ebp-280], 320
-    mov dword ptr [ebp-284], 0
+    mov dword ptr [ebp-728], 320
+    mov dword ptr [ebp-732], 0
     cmp dword ptr [ebp-20], 3
     jne .Lgroup_anchor_ready
-    mov dword ptr [ebp-280], 640
-    mov dword ptr [ebp-284], 480
+    mov dword ptr [ebp-728], 640
+    mov dword ptr [ebp-732], 480
 .Lgroup_anchor_ready:
     // Bound signed anchor offsets before multiplying; round symmetrically.
     mov edi, [ebp-16]
@@ -623,7 +623,7 @@ recoil_ui_group_anchor:
     jl .Lgroup_fail
     cmp eax, 4096
     jg .Lgroup_fail
-    sub eax, [ebp-280]
+    sub eax, [ebp-728]
     imul eax, [ebp-24]
     test eax, eax
     js .Lgroup_xneg
@@ -635,14 +635,14 @@ recoil_ui_group_anchor:
     cdq
     mov ecx, 100
     idiv ecx
-    add eax, [ebp-280]
-    mov [ebp-272], eax
+    add eax, [ebp-728]
+    mov [ebp-720], eax
     mov eax, [edi+4]
     cmp eax, -4096
     jl .Lgroup_fail
     cmp eax, 4096
     jg .Lgroup_fail
-    sub eax, [ebp-284]
+    sub eax, [ebp-732]
     imul eax, [ebp-24]
     test eax, eax
     js .Lgroup_yneg
@@ -653,15 +653,17 @@ recoil_ui_group_anchor:
 .Lgroup_ydiv:
     cdq
     idiv ecx
-    add eax, [ebp-284]
-    mov [ebp-276], eax
+    add eax, [ebp-732]
+    mov [ebp-724], eax
 .Lgroup_prepare:
-    lea esi, [ebp-256]
+    lea esi, [ebp-704]
     mov eax, ebx
     shl eax, 5
     add esi, eax
     mov edi, [ebp-16]
     lea edi, [edi+ebx*4+0xbc]
+    cmp dword ptr [ebp-28],0
+    je .Lgroup_field
     cmp ebx, 5
     jb .Lgroup_field
     add edi, 8
@@ -683,7 +685,7 @@ recoil_ui_group_anchor:
     jz .Lgroup_fail
     mov [esi+4], edx
     // Reject shared headers/backing allocations. The owner will free each.
-    lea ecx, [ebp-256]
+    lea ecx, [ebp-704]
 .Lgroup_alias:
     cmp ecx, esi
     je .Lgroup_dims
@@ -750,24 +752,24 @@ recoil_ui_group_malloc:
     je .Lgroup_fail
     mov [esi+8], eax
     mov edi, eax
-    mov dword ptr [ebp-260], 0
+    mov dword ptr [ebp-708], 0
 .Lgroup_row:
-    mov eax, [ebp-260]
+    mov eax, [ebp-708]
     imul eax, [esi+16]
     xor edx, edx
     div dword ptr [esi+24]
     imul eax, [esi+12]
     imul eax, [esi+28]
     add eax, [esi+4]
-    mov [ebp-268], eax
-    mov dword ptr [ebp-264], 0
+    mov [ebp-716], eax
+    mov dword ptr [ebp-712], 0
 .Lgroup_col:
-    mov eax, [ebp-264]
+    mov eax, [ebp-712]
     imul eax, [esi+12]
     xor edx, edx
     div dword ptr [esi+20]
     imul eax, [esi+28]
-    add eax, [ebp-268]
+    add eax, [ebp-716]
     mov dl, [eax]
     mov [edi], dl
     inc edi
@@ -777,12 +779,12 @@ recoil_ui_group_malloc:
     mov [edi], dl
     inc edi
 .Lgroup_next:
-    inc dword ptr [ebp-264]
-    mov eax, [ebp-264]
+    inc dword ptr [ebp-712]
+    mov eax, [ebp-712]
     cmp eax, [esi+20]
     jb .Lgroup_col
-    inc dword ptr [ebp-260]
-    mov eax, [ebp-260]
+    inc dword ptr [ebp-708]
+    mov eax, [ebp-708]
     cmp eax, [esi+24]
     jb .Lgroup_row
     inc ebx
@@ -791,7 +793,7 @@ recoil_ui_group_malloc:
 
     // All allocations succeeded. Publish all headers and anchor offsets
     // before releasing any old pixel storage.
-    lea esi, [ebp-256]
+    lea esi, [ebp-704]
     mov ecx, ebx
 .Lgroup_publish:
     mov edi, [esi]
@@ -811,9 +813,9 @@ recoil_ui_group_malloc:
     je .Lgroup_no_anchor_publish
     mov edi, [ebp-16]
     add edi, [ebp-28]
-    mov eax, [ebp-272]
+    mov eax, [ebp-720]
     mov [edi], eax
-    mov eax, [ebp-276]
+    mov eax, [ebp-724]
     mov [edi+4], eax
 .Lgroup_no_anchor_publish:
     mov edi, 4
@@ -838,7 +840,7 @@ recoil_ui_group_layout_original:
     dec ebx
     mov eax, ebx
     shl eax, 5
-    lea esi, [ebp-256]
+    lea esi, [ebp-704]
     add esi, eax
     push dword ptr [esi+edi]
     .byte 0xff,0x15
@@ -862,7 +864,7 @@ recoil_ui_group_free:
 .Lgroup_layout_tail:
     mov ecx, [ebp-16]
     mov eax, [ebp-20]
-    add esp, 272
+    add esp, 720
     pop edi
     pop esi
     pop ebx
@@ -885,7 +887,7 @@ recoil_menu_button_start:
     push ebx
     push esi
     push edi
-    sub esp,676
+    sub esp,948
     mov esi,ecx
     mov eax,[esi]
     mov dword ptr [ebp-32],0
@@ -963,14 +965,12 @@ recoil_menu_button_start:
     jb .Lbutton_tail
     cmp edx,20
     ja .Lbutton_tail
-    // Text cycles and resolution-preview image cycles are distinct.
-    // Only the former can reuse the single rollover image transaction.
+    // Each choice may own text, a preview image, or both.
     xor edx,edx
 .Lbutton_cycle_preflight:
-    cmp dword ptr [esi+edx*4+0x168],0
-    je .Lbutton_tail
-    cmp dword ptr [esi+edx*4+0x1b8],0
-    jne .Lbutton_tail
+    mov ecx,[esi+edx*4+0x168]
+    or ecx,[esi+edx*4+0x1b8]
+    jz .Lbutton_tail
     inc edx
     cmp edx,[esi+0x150]
     jb .Lbutton_cycle_preflight
@@ -1247,7 +1247,13 @@ recoil_menu_button_height:
     mov edi,[ebp-288]
     mov edi,[edi]
     test edi,edi
-    jz .Lbutton_tail
+    jnz .Lbutton_label_present
+    cmp dword ptr [ebp-284],0x168
+    jne .Lbutton_tail
+    cmp dword ptr [ebp-32],4
+    jne .Lbutton_tail
+    jmp .Lbutton_label_advance
+.Lbutton_label_present:
     cmp dword ptr [edi],0x004cd388
     jne .Lbutton_tail
     cmp dword ptr [edi+0x278],0
@@ -1342,6 +1348,7 @@ recoil_menu_button_height:
     cmp eax,[ebp-28]
     ja .Lbutton_tail
     inc dword ptr [ebp-276]
+.Lbutton_label_advance:
     add dword ptr [ebp-288],4
     mov eax,[ebp-288]
     cmp eax,[ebp-292]
@@ -1428,7 +1435,7 @@ recoil_menu_button_height:
 .Lbutton_collect_states:
     // Temporary compact pointer array for the shared allocation transaction:
     // count at +0, pointers from +0xbc. No retail object fields repurposed.
-    lea edi,[ebp-272]
+    lea edi,[ebp-960]
     mov dword ptr [edi],0
     xor ebx,ebx
 .Lbutton_state:
@@ -1453,6 +1460,8 @@ recoil_menu_button_height:
     inc ebx
     cmp ebx,4
     jb .Lbutton_state
+    cmp dword ptr [ebp-32],4
+    je .Lbutton_preview_start
     cmp dword ptr [ebp-32],2
     jne .Lbutton_allocate
     // Preserve the same normalized progress on a matched fill pair.
@@ -1467,6 +1476,121 @@ recoil_menu_button_height:
     jne .Lbutton_tail
     mov [edi+0xc0],eax
     mov dword ptr [edi],2
+    jmp .Lbutton_allocate
+.Lbutton_preview_start:
+    // Preview objects have independently owned images, possibly placed
+    // outside the parent rollover. Preflight the absolute canvas bounds
+    // and add every image to the same allocation transaction.
+    mov dword ptr [ebp-60],0
+.Lbutton_preview_next:
+    mov eax,[ebp-60]
+    cmp eax,[esi+0x150]
+    jae .Lbutton_preview_done
+    mov edi,[esi+eax*4+0x1b8]
+    test edi,edi
+    jz .Lbutton_preview_advance
+    cmp dword ptr [edi],0x004d3428
+    jne .Lbutton_tail
+    cmp dword ptr [edi+0x34],1
+    jne .Lbutton_tail
+    cmp dword ptr [edi+0x38],0
+    jne .Lbutton_tail
+    cmp dword ptr [edi+0x48],0
+    jne .Lbutton_tail
+    cmp dword ptr [edi+0x1c],0
+    jne .Lbutton_tail
+    mov eax,[edi+0x3c]
+    test eax,eax
+    jz .Lbutton_tail
+    mov [ebp-64],eax
+    mov ecx,[ebp-276]
+    cmp ecx,32
+    jae .Lbutton_tail
+    lea edx,[ebp-688]
+.Lbutton_preview_unique:
+    test ecx,ecx
+    jz .Lbutton_preview_record
+    cmp [edx],edi
+    je .Lbutton_tail
+    add edx,12
+    dec ecx
+    jmp .Lbutton_preview_unique
+.Lbutton_preview_record:
+    mov [edx],edi
+    mov [ebp-296],edx
+    mov ecx,[edi+0x14]
+    mov edx,[edi+0x18]
+    cmp ecx,-4096
+    jl .Lbutton_tail
+    cmp ecx,4096
+    jg .Lbutton_tail
+    cmp edx,-4096
+    jl .Lbutton_tail
+    cmp edx,4096
+    jg .Lbutton_tail
+    .byte 0xb8
+    .global recoil_menu_preview_layout
+recoil_menu_preview_layout:
+    .long 0
+    call eax
+    mov ecx,[ebp-296]
+    mov [ecx+4],eax
+    mov [ecx+8],edx
+    or eax,edx
+    js .Lbutton_tail
+    mov edi,[ebp-64]
+    movzx eax,word ptr [edi+4]
+    test eax,eax
+    jz .Lbutton_tail
+    cmp eax,4096
+    ja .Lbutton_tail
+    imul eax,[ebp-280]
+    add eax,50
+    xor edx,edx
+    mov ecx,100
+    div ecx
+    cmp eax,4096
+    ja .Lbutton_tail
+    mov edx,[ebp-296]
+    add eax,[edx+4]
+    jc .Lbutton_tail
+    .byte 0x3d
+    .global recoil_menu_preview_width
+recoil_menu_preview_width:
+    .long 640
+    ja .Lbutton_tail
+    movzx eax,word ptr [edi+6]
+    test eax,eax
+    jz .Lbutton_tail
+    cmp eax,4096
+    ja .Lbutton_tail
+    imul eax,[ebp-280]
+    add eax,50
+    xor edx,edx
+    div ecx
+    cmp eax,4096
+    ja .Lbutton_tail
+    mov edx,[ebp-296]
+    add eax,[edx+8]
+    jc .Lbutton_tail
+    .byte 0x3d
+    .global recoil_menu_preview_height
+recoil_menu_preview_height:
+    .long 480
+    ja .Lbutton_tail
+    lea edi,[ebp-960]
+    mov ecx,[edi]
+    cmp ecx,21
+    jae .Lbutton_tail
+    mov eax,[ebp-64]
+    mov [edi+ecx*4+0xbc],eax
+    inc dword ptr [edi]
+    inc dword ptr [ebp-276]
+.Lbutton_preview_advance:
+    inc dword ptr [ebp-60]
+    jmp .Lbutton_preview_next
+.Lbutton_preview_done:
+    lea edi,[ebp-960]
 .Lbutton_allocate:
     mov ecx,edi
     .byte 0xb8
@@ -1541,7 +1665,7 @@ recoil_menu_button_group:
 .Lbutton_tail:
     mov ecx,esi
     mov eax,[esi]
-    add esp,676
+    add esp,948
     pop edi
     pop esi
     pop ebx
@@ -4300,7 +4424,7 @@ recoil_timer_layout_end:
             }
             if !(101..=300).contains(&scale) ||
                 !(matches!((count,anchor),(3,0xd8)|(7,0x388)) && !layouts.contains(&0) ||
-                  (count,anchor)==(4,0) && layouts==[0,0]) {
+                  matches!((count,anchor),(4,0)|(21,0)) && layouts==[0,0]) {
                 return Err("unsupported UI group configuration".into());
             }
             let start=core::ptr::addr_of!(recoil_ui_group_start) as usize;
@@ -4594,6 +4718,7 @@ recoil_timer_layout_end:
                 static recoil_menu_button_start:u8;static recoil_menu_button_end:u8;
                 static recoil_menu_button_scale:u8;static recoil_menu_button_width:u8;
                 static recoil_menu_button_height:u8;static recoil_menu_button_group:u8;static recoil_menu_button_layout:u8;
+                static recoil_menu_preview_layout:u8;static recoil_menu_preview_width:u8;static recoil_menu_preview_height:u8;
             }
             if !(101..=300).contains(&scale)||width==0||height==0||group==0{return Err("menu button parameters".into());}
             let start=core::ptr::addr_of!(recoil_menu_button_start) as usize;
@@ -4605,7 +4730,9 @@ recoil_timer_layout_end:
                 (core::ptr::addr_of!(recoil_menu_button_width),width),
                 (core::ptr::addr_of!(recoil_menu_button_height),height),
                 (core::ptr::addr_of!(recoil_menu_button_group),group),
-                (core::ptr::addr_of!(recoil_menu_button_layout),layout)]{
+                (core::ptr::addr_of!(recoil_menu_button_layout),layout),
+                (core::ptr::addr_of!(recoil_menu_preview_layout),layout),(core::ptr::addr_of!(recoil_menu_preview_width),width),
+                (core::ptr::addr_of!(recoil_menu_preview_height),height)]{
                 let off=(symbol as usize).checked_sub(start).ok_or("menu button operand")?;
                 code.get_mut(off..off.checked_add(4).ok_or("menu button operand overflow")?).ok_or("menu button operand bounds")?.copy_from_slice(&value.to_le_bytes());
             }
@@ -4621,7 +4748,7 @@ recoil_timer_layout_end:
                 unsafe{std::slice::from_raw_parts(site as *const u8,6)}!=expected.as_slice(){
                 return Err("menu button postbind signature mismatch".into());
             }
-            let group=self.map_thunks(&Self::ui_group_code(scale,4,0,[0,0],None)?)?;
+            let group=self.map_thunks(&Self::ui_group_code(scale,21,0,[0,0],None)?)?;
             let layout=self.map_thunks(&Self::menu_layout_code(scale,width,height)?)?;
             let thunk=self.map_thunks(&Self::menu_button_code(scale,width,height,group,layout)?)?;
             let mut patch=[0xe8,0,0,0,0,0x90];
@@ -6360,6 +6487,56 @@ recoil_timer_layout_end:
         obj[0xe0/4]=1; // Mixed bitmap states belong to the bitmap transaction.
         run(obj.as_mut_ptr() as u32);
         assert_eq!(&a[0x14/4..0x1c/4],&[240,260]);
+    }
+
+    #[test]
+    fn resolution_cycle_previews_commit_all_owned_images_and_positions(){
+        use std::cell::RefCell;
+        thread_local!{static BUFS:RefCell<Vec<u32>>=const{RefCell::new(Vec::new())};}
+        extern "C" fn alloc(_:u32)->u32{BUFS.with(|v|v.borrow_mut().pop().unwrap_or(0))}
+        extern "C" fn free(_:u32){}
+        extern "fastcall" fn refresh(_:u32){}
+        extern "fastcall" fn init(_:u32)->u32{7}
+        extern "thiscall" fn position(p:u32,x:u32,y:u32){unsafe{*(p as *mut u32).add(5)=x;*(p as *mut u32).add(6)=y;}}
+        let mut m=LiveMemory::default();let mut page=[0u8;4096];
+        for (off,val) in [(0xc,0x004b3dd0u32),(0x20,refresh as *const () as u32),
+            (0x2c,0x004b5350),(0x78,0x004b5740),(0x7c,0x004b82e0),(0x80,init as *const () as u32)]{
+            page[0x640+off..0x644+off].copy_from_slice(&val.to_le_bytes());
+        }
+        m.map_image(0x004cd000,&page,&[1]).unwrap();
+        let mut page=[0u8;4096];page[0x434..0x438].copy_from_slice(&(position as *const () as u32).to_le_bytes());
+        m.map_image(0x004d3000,&page,&[1]).unwrap();
+        let malloc=alloc as *const () as u32;let release=free as *const () as u32;
+        let group=m.map_thunks(&LiveMemory::ui_group_code(200,21,0,[0,0],
+            Some([&malloc as *const u32 as u32,&release as *const u32 as u32])).unwrap()).unwrap();
+        let layout=m.map_thunks(&LiveMemory::menu_layout_code(200,1920,1080).unwrap()).unwrap();
+        let code=LiveMemory::menu_button_code(200,1920,1080,group,layout).unwrap();
+        let run:extern "fastcall" fn(u32)->u32=unsafe{std::mem::transmute(m.map_thunks(&code).unwrap())};
+        let old:Vec<Vec<u8>>=(0..7).map(|i|vec![i as u8+1;if i==0{50*20}else{3*2}]).collect();
+        let mut new:Vec<Vec<u8>>=old.iter().map(|v|vec![0;v.len()*4]).collect();
+        let mut hdr=[[0u32;14];7];let mut children=[[0u32;0xbc/4];6];
+        let mut obj=[0u32;0x208/4];obj[0]=0x004cd640;obj[5]=205;obj[6]=560;obj[0xbc/4]=205;obj[0xc0/4]=560;
+        obj[0xe4/4]=hdr[0].as_mut_ptr() as u32;obj[0x150/4]=6;obj[0x14c/4]=3;
+        for (i,h) in hdr.iter_mut().enumerate(){
+            let (w,hgt)=if i==0{(50,20)}else{(3,2)};
+            h[0]=w*hgt;h[1]=w|(hgt<<16);h[2]=0x2000;h[4]=old[i].as_ptr() as u32;h[13]=w;
+            if i>0{
+                let c=&mut children[i-1];c[0]=0x004d3428;c[5]=20;c[6]=540;c[0x34/4]=1;c[0x3c/4]=h.as_mut_ptr() as u32;
+                obj[0x1b8/4+i-1]=c.as_mut_ptr() as u32;
+            }
+        }
+        let before=obj;let original=hdr;let originals=children;
+        BUFS.with(|v|*v.borrow_mut()=new.iter_mut().take(5).rev().map(|p|p.as_mut_ptr() as u32).collect());
+        assert_eq!(run(obj.as_mut_ptr() as u32),7);
+        assert_eq!(obj,before);assert_eq!(hdr,original);assert_eq!(children,originals);
+        BUFS.with(|v|*v.borrow_mut()=new.iter_mut().rev().map(|p|p.as_mut_ptr() as u32).collect());
+        assert_eq!(run(obj.as_mut_ptr() as u32),7);
+        assert_eq!(&obj[0xcc/4..0xdc/4],&[410,580,510,620]);assert_eq!(obj[0x14c/4],3);
+        for (i,c) in children.iter().enumerate(){
+            assert_eq!(&c[5..7],&[40,540]);assert_eq!(c[0x3c/4],hdr[i+1].as_ptr() as u32);
+            assert_eq!(hdr[i+1][1],0x00040006);
+        }
+        for (i,n) in new.iter().enumerate(){assert!(n.iter().all(|&v|v==i as u8+1));}
     }
 
     #[test]
