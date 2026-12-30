@@ -1216,7 +1216,13 @@ fn parse_dialog_template(bytes:&[u8],modal:bool)->Option<HiddenDialogTemplate>{
         let(class,_)=r.field()?;
         let class=match class?{0x80=>"button",0x81=>"edit",0x82=>"static",0x83=>"listbox",0x84=>"scrollbar",0x85=>"combobox",_=>return None};
         let(ordinal,text)=r.field()?;
-        if modal&&(ordinal.is_some()||!matches!(class,"button"|"static")||class=="button"&&!matches!(style&0xf,0|1)||class=="static"&&!matches!(style&0x1f,0|1|2)){return None;}
+        if modal&&(ordinal.is_some()||match class {
+            "button"=>!matches!(style&0xf,0|1|3|7),
+            "static"=>!matches!(style&0x1f,0|1|2),
+            "combobox"=>style&3!=2||style&0x100!=0,
+            "edit"=>style&0x2000==0||style&0x4!=0, // single-line ES_NUMBER
+            _=>true,
+        }){return None;}
         let text=ordinal.map_or(text,|v|format!("#{v}"));
         if r.word()?!=0{return None;}
         controls.push(HiddenDialogControl{style,ex_style,rect,id,class:class.into(),text});
@@ -1296,6 +1302,38 @@ pub(crate) fn finish_modal_dialog(crt:&mut CrtState){
     if modal.parent!=0&&crt.window_proc.contains_key(&modal.parent){crt.window_enabled.insert(modal.parent,modal.parent_enabled);}
     crt.focused_window=if crt.window_proc.contains_key(&modal.focus){modal.focus}else{0};
     crt.foreground_window=if crt.window_proc.contains_key(&modal.foreground){modal.foreground}else{0};
+}
+// Modal control updates share the exact state queried by SendMessageA,
+// IsDlgButtonChecked and GetDlgItemInt. Programmatic changes do not emit
+// notifications; the host event loop sends WM_COMMAND for user actions.
+pub(crate) fn modal_combo_select(crt:&mut CrtState,hwnd:u32,index:usize)->bool{
+    let Some(text)=crt.window_combo_items.get(&hwnd).and_then(|v|v.get(index)).cloned() else{return false;};
+    let changed=crt.window_combo_selection.insert(hwnd,index)!=Some(index);
+    crt.window_text.insert(hwnd,text);changed
+}
+pub(crate) fn modal_numeric_key(crt:&mut CrtState,hwnd:u32,key:i32)->bool{
+    let text=crt.window_text.entry(hwnd).or_default();
+    if !text.is_ascii(){return false;}
+    let len=text.len();
+    let (a,b)=crt.window_edit_selection.get(&hwnd).copied().unwrap_or((len,len));
+    let (mut a,mut b)=(a.min(len),b.min(len));
+    if a>b{std::mem::swap(&mut a,&mut b);}
+    let digit=match key {30..=38=>Some((b'1'+(key-30) as u8) as char),39|98=>Some('0'),
+        89..=97=>Some((b'1'+(key-89) as u8) as char),_=>None};
+    if let Some(ch)=digit{
+        if len-(b-a)>=10{return false;}
+        text.replace_range(a..b,&ch.to_string());a+=1;
+    }else if key==42{
+        if a==b{a=a.saturating_sub(1);}
+        text.replace_range(a..b,"");
+    }else if key==76{
+        if a==b{b=(b+1).min(len);}
+        text.replace_range(a..b,"");
+    }else{
+        let caret=match key{80=>a.saturating_sub(usize::from(a==b)),79=>(b+usize::from(a==b)).min(len),74=>0,77=>len,_=>return false};
+        crt.window_edit_selection.insert(hwnd,(caret,caret));return false;
+    }
+    crt.window_edit_selection.insert(hwnd,(a,a));true
 }
 fn destroy_window_state(crt:&mut CrtState,hwnd:u32){
     crt.window_proc.remove(&hwnd);
@@ -20080,12 +20118,20 @@ mod tests {
         assert!(!crt.window_proc.contains_key(&modal));
         assert!(!crt.window_proc.contains_key(&(modal+4)));
         assert!(crt.modal_dialog.is_none());
-        // Unsupported edit controls must fail before any HWND is published.
+        // Unsupported nonnumeric edit controls must fail before any HWND is published.
         bytes[44..46].copy_from_slice(&0x81u16.to_le_bytes());
         io.write_bytes(base+0x300,&bytes).unwrap();
         let count=crt.window_proc.len();
         assert!(begin_modal_dialog(&mut crt,&io,&frame.arguments).is_err());
         assert_eq!(crt.window_proc.len(),count);
+        bytes[24..28].copy_from_slice(&0x50812080u32.to_le_bytes());
+        assert!(parse_dialog_template(&bytes,true).is_some());
+        bytes[24..28].copy_from_slice(&0x50210002u32.to_le_bytes());
+        bytes[44..46].copy_from_slice(&0x85u16.to_le_bytes());
+        assert!(parse_dialog_template(&bytes,true).is_some());
+        bytes[44..46].copy_from_slice(&0x80u16.to_le_bytes());
+        bytes[24..28].copy_from_slice(&0x50010003u32.to_le_bytes());
+        assert!(parse_dialog_template(&bytes,true).is_some());
     }
     #[test]
     fn codec_locale_and_dialog_controls_use_guest_state(){
@@ -20158,6 +20204,15 @@ mod tests {
         assert_eq!(call(21,0xb1,0,u32::MAX),ProviderReturn::U32(0));
         assert_eq!(crt.window_text[&20],"Second");
         assert_eq!(crt.window_edit_selection[&21],(0,4));
+        assert!(modal_numeric_key(&mut crt,21,32));
+        assert_eq!(crt.window_text[&21],"3");
+        assert!(modal_numeric_key(&mut crt,21,39));
+        assert_eq!(crt.window_text[&21],"30");
+        assert!(modal_numeric_key(&mut crt,21,42));
+        assert_eq!(crt.window_text[&21],"3");
+        assert!(modal_combo_select(&mut crt,20,0));
+        assert!(!modal_combo_select(&mut crt,20,9));
+        assert_eq!(crt.window_text[&20],"First");
         destroy_window_state(&mut crt,20);
         assert!(!crt.window_combo_items.contains_key(&20));
         assert!(!crt.window_combo_selection.contains_key(&20));

@@ -362,6 +362,7 @@ pub struct Window {
     pointer: (i32, i32),
     modal_active:bool,
     modal_pressed:Option<u32>,
+    modal_combo:Option<u32>,
     width: u32,
     height: u32,
 }
@@ -399,6 +400,7 @@ impl Window {
             pointer: (0, 0),
             modal_active:false,
             modal_pressed:None,
+            modal_combo:None,
             width: 640,
             height: 480,
         })
@@ -410,7 +412,7 @@ impl Window {
     pub(crate) fn modal_step(&mut self,crt:&mut CrtState)->Result<Option<(u32,u32,u32)>,String>{
         let hwnd=crt.modal_dialog.as_ref().ok_or("missing modal dialog")?.hwnd;
         if !self.modal_active{
-            self.modal_active=true;self.modal_pressed=None;
+            self.modal_active=true;self.modal_pressed=None;self.modal_combo=None;
             self.capture(false);self.grabbed=false;self.opened.clear();
             if let Some(live)=crt.live.as_mut(){live.release(crt.time_origin.elapsed().as_millis() as u32);}
         }
@@ -424,11 +426,15 @@ impl Window {
         for (&child,&parent) in &crt.window_parent{
             if parent!=hwnd||!crt.window_visible.get(&child).copied().unwrap_or(false){continue;}
             let Some(&(x,y,r,b))=crt.window_rect.get(&child) else{continue;};
-            let rect=Rect{x:origin.0+x*scale,y:origin.1+y*scale,w:(r-x)*scale,h:(b-y)*scale};
-            let button=crt.window_class.get(&child).is_some_and(|s|s=="button");
+            let class=crt.window_class.get(&child).map(String::as_str).unwrap_or("");
+            let style=crt.window_style.get(&child).copied().unwrap_or(0);
+            // 0 static, 1 push, 2 auto checkbox, 3 group box, 4 combo,
+            // 5 numeric edit. The combo template height includes its list.
+            let kind=match class{"button"=>match style&0xf{3=>2,7=>3,_=>1},"combobox"=>4,"edit"=>5,_=>0};
+            let rect=Rect{x:origin.0+x*scale,y:origin.1+y*scale,w:(r-x)*scale,h:if kind==4{18*scale}else{(b-y)*scale}};
             let enabled=crt.window_enabled.get(&child).copied().unwrap_or(true);
             let id=crt.window_id.get(&child).copied().unwrap_or(0);
-            controls.push((child,id,rect,button,enabled));
+            controls.push((child,id,rect,kind,enabled));
         }
         let mut pixels=vec![0u8;(W*H*4) as usize];
         fn fill(pixels:&mut [u8],rect:&Rect,shade:u8){
@@ -456,22 +462,62 @@ impl Window {
         let title=Rect{x:panel.x,y:panel.y-20,w:panel.w,h:20};
         fill(&mut pixels,&title,65);
         if let Some(text)=crt.window_text.get(&hwnd){label(&mut pixels,&title,text,1,255,1);}
-        for &(child,_,ref rect,button,enabled) in &controls{
+        // Group outlines behind the interactive controls.
+        for &(child,_,rect,kind,_) in &controls{
+            if kind!=3{continue;}
+            fill(&mut pixels,&rect,120);
+            fill(&mut pixels,&Rect{x:rect.x+1,y:rect.y+1,w:rect.w-2,h:rect.h-2},205);
+            if let Some(text)=crt.window_text.get(&child){label(&mut pixels,&Rect{x:rect.x+4,y:rect.y-5*scale,w:rect.w-8,h:10*scale},text,0,0,scale);}
+        }
+        for &(child,_,rect,kind,enabled) in &controls{
+            if kind==3{continue;}
             let style=crt.window_style.get(&child).copied().unwrap_or(0);
-            if button{
-                fill(&mut pixels,rect,if crt.focused_window==child{40}else{100});
-                fill(&mut pixels,&Rect{x:rect.x+1,y:rect.y+1,w:rect.w-2,h:rect.h-2},if self.modal_pressed==Some(child){190}else{235});
+            let mut text_rect=rect;
+            if matches!(kind,1|4|5){
+                fill(&mut pixels,&rect,if crt.focused_window==child{40}else{100});
+                fill(&mut pixels,&Rect{x:rect.x+1,y:rect.y+1,w:rect.w-2,h:rect.h-2},if !enabled{205}else if self.modal_pressed==Some(child){190}else{245});
+                if kind!=1{text_rect.x+=3;text_rect.w-=6;}
+                if kind==4{
+                    let arrow=Rect{x:rect.x+rect.w-14*scale,y:rect.y+1,w:13*scale,h:rect.h-2};
+                    fill(&mut pixels,&arrow,180);label(&mut pixels,&arrow,"V",1,0,scale);
+                    text_rect.w-=14*scale;
+                }
+            }else if kind==2{
+                let size=10*scale;
+                let check=Rect{x:rect.x,y:rect.y+(rect.h-size)/2,w:size,h:size};
+                fill(&mut pixels,&check,80);
+                fill(&mut pixels,&Rect{x:check.x+1,y:check.y+1,w:size-2,h:size-2},245);
+                if crt.window_button_checks.get(&child).copied().unwrap_or(0)!=0{label(&mut pixels,&check,"X",1,0,scale);}
+                text_rect.x+=size+3;text_rect.w-=size+3;
             }
             if let Some(text)=crt.window_text.get(&child){
-                label(&mut pixels,rect,text,if button{1}else{style&0x1f},if enabled{0}else{120},scale);
+                label(&mut pixels,&text_rect,text,if kind==1{1}else if kind==0{style&0x1f}else{0},if enabled{0}else{120},scale);
             }
+        }
+        let mut dropdown=Vec::new();
+        if let Some(child)=self.modal_combo{
+            if let Some(c)=controls.iter().find(|c|c.0==child&&c.3==4&&c.4){
+                if let Some(items)=crt.window_combo_items.get(&child){
+                    let row_h=16*scale;
+                    let count=items.len().min(12);
+                    let selected=crt.window_combo_selection.get(&child).copied().unwrap_or(0);
+                    let first=selected.saturating_sub(count.saturating_sub(1)).min(items.len().saturating_sub(count));
+                    let top=(c.2.y+c.2.h).min(H-row_h*count as i32);
+                    for (row,index) in (first..first+count).enumerate(){
+                        let rect=Rect{x:c.2.x,y:top+row as i32*row_h,w:c.2.w,h:row_h};
+                        fill(&mut pixels,&rect,if index==selected{155}else{245});
+                        label(&mut pixels,&rect,&items[index],0,0,scale);
+                        dropdown.push((child,c.1,index,rect));
+                    }
+                }
+            }else{self.modal_combo=None;}
         }
         self.width=W as u32;self.height=H as u32;
         if unsafe{recoil_window_present(pixels.as_ptr().cast(),W,H)}<0{return Err(window_error("Could not present modal dialog"));}
         let mut event=[0;5];
         loop{
             let kind=unsafe{recoil_window_poll(event.as_mut_ptr())};
-            let command=|child,id|Some((0x111,id,child));
+            let command=|child,id,notification:u32|Some((0x111,id|(notification<<16),child));
             match kind{
                 0=>{crt.audio.set_window_focus(self.focused);crt.audio.pump();return Ok(None);}
                 1=>{
@@ -479,30 +525,72 @@ impl Window {
                     dispatch::push_guest_message(crt,0,0x12,0,0);
                     return Ok(Some((0x10,0,0)));
                 }
-                2=>{self.focused=false;self.modal_pressed=None;},
+                2=>{self.focused=false;self.modal_pressed=None;self.modal_combo=None;},
                 3=>self.focused=true,
                 4 if self.focused&&event[1]!=0&&event[2]==0=>{
-                    let buttons:Vec<_>=controls.iter().filter(|c|c.3&&c.4).collect();
-                    if event[0]==43&&!buttons.is_empty(){
-                        let next=buttons.iter().position(|c|c.0==crt.focused_window).map_or(0,|i|(i+1)%buttons.len());
-                        crt.focused_window=buttons[next].0;
-                    }else if event[0]==40||event[0]==44{
-                        if let Some(c)=buttons.iter().find(|c|c.0==crt.focused_window).or_else(||buttons.iter().find(|c|c.1==1)){return Ok(command(c.0,c.1));}
+                    let focusable:Vec<_>=controls.iter().filter(|c|matches!(c.3,1|2|4|5)&&c.4).collect();
+                    let current=focusable.iter().find(|c|c.0==crt.focused_window).copied();
+                    if event[0]==43&&!focusable.is_empty(){
+                        let next=focusable.iter().position(|c|c.0==crt.focused_window).map_or(0,|i|(i+1)%focusable.len());
+                        crt.focused_window=focusable[next].0;self.modal_combo=None;
+                        if focusable[next].3==5{
+                            let h=focusable[next].0;let len=crt.window_text.get(&h).map_or(0,|s|s.len());
+                            crt.window_edit_selection.insert(h,(0,len));
+                        }
                     }else if event[0]==41{
-                        if let Some(c)=buttons.iter().find(|c|c.1==2){return Ok(command(c.0,c.1));}
+                        if self.modal_combo.take().is_some(){return Ok(None);}
+                        if let Some(c)=focusable.iter().find(|c|c.1==2&&c.3==1){return Ok(command(c.0,c.1,0));}
                         return Ok(Some((0x10,0,0)));
+                    }else if let Some(c)=current{
+                        if c.3==4&&matches!(event[0],79|80|81|82){
+                            let len=crt.window_combo_items.get(&c.0).map_or(0,|v|v.len());
+                            if len>0{
+                                let old=crt.window_combo_selection.get(&c.0).copied();
+                                let next=if matches!(event[0],79|81){old.map_or(0,|i|(i+1).min(len-1))}else{old.map_or(0,|i|i.saturating_sub(1))};
+                                if dispatch::modal_combo_select(crt,c.0,next){return Ok(command(c.0,c.1,1));}
+                            }
+                        }else if c.3==4&&matches!(event[0],40|44){
+                            self.modal_combo=if self.modal_combo==Some(c.0){None}else{Some(c.0)};return Ok(None);
+                        }else if c.3==2&&event[0]==44{
+                            let checked=crt.window_button_checks.entry(c.0).or_default();*checked=u32::from(*checked==0);
+                            return Ok(command(c.0,c.1,0));
+                        }else if c.3==1&&matches!(event[0],40|44){
+                            return Ok(command(c.0,c.1,0));
+                        }else if c.3==5&&event[0]!=40{
+                            if dispatch::modal_numeric_key(crt,c.0,event[0]){return Ok(command(c.0,c.1,0x300));}
+                        }else if event[0]==40{
+                            if let Some(ok)=focusable.iter().find(|c|c.1==1&&c.3==1){return Ok(command(ok.0,ok.1,0));}
+                        }
+                    }else if event[0]==40{
+                        if let Some(c)=focusable.iter().find(|c|c.1==1&&c.3==1){return Ok(command(c.0,c.1,0));}
                     }
+                    return Ok(None);
                 }
                 6 if self.focused&&event[2]==1=>{
                     let(mut x,mut y)=(event[0],event[1]);
                     let valid=unsafe{recoil_window_logical_coords(&mut x,&mut y,W,H)}!=0;
-                    let hit=controls.iter().find(|c|valid&&c.3&&c.4&&c.2.contains(x,y));
+                    if self.modal_combo.is_some()&&event[3]==0{
+                        self.modal_combo=None;
+                        if let Some(&(child,id,index,_))=dropdown.iter().find(|c|valid&&c.3.contains(x,y)){
+                            if dispatch::modal_combo_select(crt,child,index){return Ok(command(child,id,1));}
+                            return Ok(None);
+                        }
+                    }
+                    let hit=controls.iter().find(|c|valid&&matches!(c.3,1|2|4|5)&&c.4&&c.2.contains(x,y));
                     if event[3]!=0{
                         self.modal_pressed=hit.map(|c|c.0);
                         if let Some(c)=hit{crt.focused_window=c.0;}
                     }else{
                         let pressed=self.modal_pressed.take();
-                        if let Some(c)=hit.filter(|c|Some(c.0)==pressed){return Ok(command(c.0,c.1));}
+                        if let Some(c)=hit.filter(|c|Some(c.0)==pressed){
+                            match c.3{
+                                1=>return Ok(command(c.0,c.1,0)),
+                                2=>{let checked=crt.window_button_checks.entry(c.0).or_default();*checked=u32::from(*checked==0);return Ok(command(c.0,c.1,0));}
+                                4=>{self.modal_combo=Some(c.0);return Ok(None);}
+                                5=>{let len=crt.window_text.get(&c.0).map_or(0,|s|s.len());crt.window_edit_selection.insert(c.0,(0,len));return Ok(None);}
+                                _=>{}
+                            }
+                        }
                     }
                 }
                 _=>{}
@@ -510,7 +598,7 @@ impl Window {
         }
     }
     pub(crate) fn modal_finished(&mut self){
-        self.modal_active=false;self.modal_pressed=None;
+        self.modal_active=false;self.modal_pressed=None;self.modal_combo=None;
         self.last_primary_present=None;self.frontend_drawn=false;
     }
     fn capture(&mut self, enabled: bool) {
