@@ -154,6 +154,7 @@ pub struct VfwState {
     handles: BTreeMap<u32, VfwHandle>,
     next_handle: u32,
     attached_modules: BTreeSet<u32>,
+    quarantined_modules: BTreeSet<u32>,
     last_video_read:Option<(u32,u32,u32)>,
 }
 
@@ -164,6 +165,7 @@ impl Default for VfwState {
             handles: BTreeMap::new(),
             next_handle: FIRST_HIC_HANDLE,
             attached_modules: BTreeSet::new(),
+            quarantined_modules: BTreeSet::new(),
             last_video_read:None,
         }
     }
@@ -233,6 +235,7 @@ impl VfwState {
             return None;
         }
         let codec = *self.codecs.get(&(stream_type, handler))?;
+        if self.quarantined_modules.contains(&codec.module_base) { return None; }
         if self.handles.len() >= MAX_OPEN_HIC
             || self.handles.contains_key(&self.next_handle)
         {
@@ -280,17 +283,23 @@ impl VfwState {
 
     pub fn codec_available(&self,stream:u32,handler:u32)->bool{
         self.codec(stream,handler).is_some_and(|codec|self.attached_modules.contains(&codec.module_base)
+            && !self.quarantined_modules.contains(&codec.module_base)
             && !self.handles.values().any(|e|e.codec.module_base==codec.module_base&&(e.lifecycle_busy||e.driver_id!=0)))
     }
 
     pub fn mark_module_attached(&mut self,module:u32){
         if self.codecs.values().any(|c|c.module_base==module){self.attached_modules.insert(module);}
     }
+    /// A failed native lifecycle callback can leave module-global state unknown.
+    /// Do not admit this module again within the same guest process.
+    pub fn quarantine_module(&mut self,module:u32){
+        self.quarantined_modules.insert(module);
+    }
     // A single live or opening HIC per module prevents overlapping global
     // driver load/enable/free operations, including reentrant provider calls.
     pub fn reserve_open(&mut self,handle:u32)->Result<VfwHandle,VfwError>{
         let e=self.hic(handle).ok_or(VfwError::InvalidHandle)?;
-        if e.state!=VfwHandleState::Located||!self.attached_modules.contains(&e.codec.module_base)||e.lifecycle_busy||e.driver_id!=0||e.in_flight.is_some()
+        if e.state!=VfwHandleState::Located||!self.attached_modules.contains(&e.codec.module_base)||self.quarantined_modules.contains(&e.codec.module_base)||e.lifecycle_busy||e.driver_id!=0||e.in_flight.is_some()
             ||self.handles.iter().any(|(&other,v)|other!=handle&&v.codec.module_base==e.codec.module_base&&(v.lifecycle_busy||v.driver_id!=0)){
             return Err(VfwError::InvalidState);
         }
@@ -310,7 +319,7 @@ impl VfwState {
     }
     pub fn reserve_close(&mut self,handle:u32)->Result<VfwHandle,VfwError>{
         let e=self.handles.get_mut(&handle).ok_or(VfwError::InvalidHandle)?;
-        if e.lifecycle_busy||e.in_flight.is_some()||e.driver_id==0||matches!(e.state,VfwHandleState::Decompressing|VfwHandleState::Quarantined){return Err(VfwError::InvalidState);}
+        if self.quarantined_modules.contains(&e.codec.module_base)||e.lifecycle_busy||e.in_flight.is_some()||e.driver_id==0||matches!(e.state,VfwHandleState::Decompressing|VfwHandleState::Quarantined){return Err(VfwError::InvalidState);}
         e.lifecycle_busy=true;Ok(e.clone())
     }
     pub fn finish_close(&mut self,handle:u32,ended:bool,closed:bool)->Result<(),VfwError>{
@@ -394,6 +403,7 @@ impl VfwState {
     /// before dispatching or committing it.
     pub fn validate_driver_call(&self, call: &VfwDriverCall) -> Result<(), VfwError> {
         let entry = self.handles.get(&call.handle).ok_or(VfwError::InvalidHandle)?;
+        if self.quarantined_modules.contains(&entry.codec.module_base) { return Err(VfwError::InvalidState); }
         if entry.codec.driver_proc != call.driver_proc || entry.driver_id != call.driver_id {
             return Err(VfwError::InvalidCodec);
         }
@@ -488,7 +498,7 @@ impl VfwState {
         output_format: u32,
     ) -> Result<(), VfwError> {
         let entry = self.hic(handle).ok_or(VfwError::InvalidHandle)?;
-        if entry.state != VfwHandleState::DecompressInitialized {
+        if self.quarantined_modules.contains(&entry.codec.module_base)||entry.state != VfwHandleState::DecompressInitialized {
             return Err(VfwError::InvalidState);
         }
         if input_format != entry.input_format || output_format != entry.output_format {
@@ -758,6 +768,20 @@ mod tests {
             .locate(FOURCC_VIDC, FOURCC_IV50, ICMODE_DECOMPRESS, 0x100, 0x200)
             .is_some());
         assert_eq!(state.active_hic(), MAX_OPEN_HIC);
+    }
+
+    #[test]
+    fn module_quarantine_rejects_existing_and_future_locate_requests() {
+        let mut state=VfwState::default();
+        state.register_codec(FOURCC_VIDC,FOURCC_IV50,0x10002000,0x10000000,|_|true).unwrap();
+        state.mark_module_attached(0x10000000);
+        let h=state.locate(FOURCC_VIDC,FOURCC_IV50,ICMODE_DECOMPRESS,0x100,0x200).unwrap();
+        state.quarantine_module(0x10000000);
+        state.mark_module_attached(0x10000000);
+        assert!(!state.codec_available(FOURCC_VIDC,FOURCC_IV50));
+        assert!(state.reserve_open(h).is_err());
+        assert!(state.release_hic(h));
+        assert!(state.locate(FOURCC_VIDC,FOURCC_IV50,ICMODE_DECOMPRESS,0x100,0x200).is_none());
     }
 
     #[test]

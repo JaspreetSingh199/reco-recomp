@@ -10497,16 +10497,18 @@ mod bridge {
         let success=matches!(&opened,Ok(true))&&free.is_ok();
         // If rollback close fails, retain the undisclosed instance as a
         // quarantine: never FREE a live driver or admit another HIC.
-        let mut quarantined=false;
-        if !success{
+        let mut module_fault=opened.is_err();
+        let mut quarantined=module_fault&&id!=0;
+        if !success&&!module_fault{
             if id!=0{quarantined=!matches!(unsafe{vfw_message(p,target,id,DRV_CLOSE,0,0)},Ok(1));}
             if !quarantined{
-                if enabled{let _=unsafe{vfw_message(p,target,0,DRV_DISABLE,0,0)};}
-                if loaded{let _=unsafe{vfw_message(p,target,0,DRV_FREE,0,0)};}
+                if enabled{module_fault=unsafe{vfw_message(p,target,0,DRV_DISABLE,0,0)}.is_err();}
+                if loaded&&!module_fault{module_fault=unsafe{vfw_message(p,target,0,DRV_FREE,0,0)}.is_err();}
             }
         }
         unsafe{
             let state=&mut (&mut *p).crt.msvfw;
+            if module_fault{state.quarantine_module(entry.codec.module_base);}
             if quarantined{state.quarantine_open(handle,id)}else{state.finish_open(handle,if success{id}else{0})}
         }.map_err(|e|format!("VFW open completion: {e:?}"))?;
         free?;opened?;Ok(if success{handle}else{0})
@@ -10518,15 +10520,30 @@ mod bridge {
             Ok(entry)=>entry,Err(_)=>return Ok(ICERR_NOTREADY)
         };
         let(target,id)=(entry.codec.driver_proc,entry.driver_id);
-        let ended=entry.state==VfwHandleState::DecompressInitialized&&matches!(unsafe{vfw_message(p,target,id,ICM_DECOMPRESS_END,0,0)},Ok(ICERR_OK));
+        let ended=if entry.state==VfwHandleState::DecompressInitialized{
+            match unsafe{vfw_message(p,target,id,ICM_DECOMPRESS_END,0,0)}{
+                Ok(result)=>result==ICERR_OK,
+                Err(error)=>{
+                    let state=unsafe{&mut (&mut *p).crt.msvfw};
+                    state.quarantine_module(entry.codec.module_base);
+                    state.finish_close(handle,false,false).map_err(|e|format!("VFW close completion: {e:?}"))?;
+                    return Err(error);
+                }
+            }
+        }else{false};
         let closed=unsafe{vfw_message(p,target,id,DRV_CLOSE,0,0)};
         let success=matches!(&closed,Ok(1));
+        let mut shutdown=Ok(0);
         if success{
-            let _=unsafe{vfw_message(p,target,0,DRV_DISABLE,0,0)};
-            let _=unsafe{vfw_message(p,target,0,DRV_FREE,0,0)};
+            shutdown=unsafe{vfw_message(p,target,0,DRV_DISABLE,0,0)};
+            if shutdown.is_ok(){shutdown=unsafe{vfw_message(p,target,0,DRV_FREE,0,0)};}
         }
-        unsafe{(&mut *p).crt.msvfw.finish_close(handle,ended,success)}.map_err(|e|format!("VFW close completion: {e:?}"))?;
-        closed?;Ok(if success{ICERR_OK}else{ICERR_UNSUPPORTED})
+        unsafe{
+            let state=&mut (&mut *p).crt.msvfw;
+            if closed.is_err()||shutdown.is_err(){state.quarantine_module(entry.codec.module_base);}
+            state.finish_close(handle,ended,success)
+        }.map_err(|e|format!("VFW close completion: {e:?}"))?;
+        closed?;shutdown?;Ok(if success{ICERR_OK}else{ICERR_UNSUPPORTED})
     }
 
     #[cfg(test)]
