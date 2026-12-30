@@ -15,7 +15,7 @@ function usage
     echo '  --native-probe: experimental i686 startup without a window; no SDL2 required'
     echo '  --fps N: cap native frame completion and window refresh (default 60; 0 uncapped)'
     echo '  --audio / --no-audio: DirectSound PCM output (default on)'
-    echo '  --codec FILE FOURCC: opt in to a legitimately supplied local 32-bit VFW codec (experimental)'
+    echo '  --codec FILE FOURCC: opt in to a legitimately supplied local 32-bit VFW codec (repeatable, experimental)'
     echo '  --settings: show preferences; --configure OPTIONS: save preferences without launching' 
     echo '  --volume 0..100: host master volume; --resolution: host window size, not guest resolution'
     echo '  --font auto|liberation-sans|bitmap; --auto-capture|--no-auto-capture; --reset-settings'
@@ -54,8 +54,8 @@ set -l fps_seen ''
 set -l font auto
 set -l auto_capture 1
 set -l reset_settings ''
-set -l codec_path ''
-set -l codec_spec ''
+set -l codec_paths
+set -l codec_specs
 if test (count $argv) -eq 1; and test "$argv[1]" = --reset-settings
     set reset_settings 1
     set configure 1
@@ -146,12 +146,13 @@ while test (count $argv) -gt 0
         case --no-auto-capture
             set auto_capture 0
         case --codec
-            test -z "$codec_path"; or fail 'Only one codec module can be selected per launch.'
             test (count $argv) -ge 2; or fail '--codec requires a DLL path and FourCC.'
             test -f "$argv[1]"; or fail 'Supply an existing local codec DLL.'
             string match -qr '^[A-Za-z0-9]{4}$' -- "$argv[2]"; or fail 'Codec FourCC must have four ASCII letters or digits.'
-            set codec_path (path resolve "$argv[1]")
-            set codec_spec (string join : (path basename "$codec_path") vidc "$argv[2]")
+            set -l selected_codec (path resolve "$argv[1]")
+            contains -- "$selected_codec" $codec_paths; and fail 'Duplicate codec path.'
+            set -a codec_paths "$selected_codec"
+            set -a codec_specs (string join : (path basename "$selected_codec") vidc "$argv[2]")
             set -e argv[1..2]
         case --fps --volume --resolution --render-resolution --font
             test (count $argv) -gt 0; or fail "$arg requires a value."
@@ -384,9 +385,9 @@ if set -q RECOIL_FILE_TRACE
     set -a native_env RECOIL_FILE_TRACE=1
 end
 set -l codec_args
-if test -n "$codec_path"
-    set -a native_env "RECOIL_MSVFW_CODEC=$codec_spec"
-    set -a codec_args "$codec_path"
+if test (count $codec_paths) -gt 0
+    set -a native_env "RECOIL_MSVFW_CODEC="(string join , $codec_specs)
+    set -a codec_args $codec_paths
 end
 env $clean_env $renderer_env $native_env RECOIL_RUNTIME_FS="$state/guest-fs" RUST_BACKTRACE=1 "$binary" native-bind-live --probe-game "$files[1]" "$files[2]" "$files[3]" $codec_args >>"$logfile" 2>&1
 set -l result $status

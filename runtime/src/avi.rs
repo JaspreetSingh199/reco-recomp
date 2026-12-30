@@ -327,20 +327,20 @@ impl AviStreamHandle {
         self.file.bytes.get(start..end)
     }
 
-    /// Bounded decode start for retail IV50 seeking. Sequential playback
+    /// Bounded decode start for retail IV50/Cinepak seeking. Sequential playback
     /// needs no reset; a backward/large seek restarts at an indexed keyframe
     /// (or the beginning of a stream without an index).
     pub fn movie_replay_start(&self,target:usize,previous:Option<usize>)->Option<(usize,bool)>{
         const MAX_REPLAY:usize=256;
         let header=self.header()?;
-        if header.stream_type!=*b"vids"||header.codec!=*b"IV50"||target>=header.length as usize{return None;}
+        if header.stream_type!=*b"vids"||!matches!(&header.codec,b"IV50"|b"cvid")||target>=header.length as usize{return None;}
         if let Some(last)=previous{
             if target>last&&target-last<=MAX_REPLAY&&self.variable_sample_bytes(target).is_some(){return Some((last+1,false));}
         }
         let mut keyframe=0;
         let mut found=false;
         for (index,sample) in self.file.samples.iter().filter(|s|s.stream_index as usize==self.stream_index).enumerate().take(target+1){
-            if sample.is_keyframe(){keyframe=index;}
+            if sample.is_keyframe()&&sample.size!=0{keyframe=index;}
             if index==target{found=true;}
         }
         if !found||target-keyframe>=MAX_REPLAY{return None;}

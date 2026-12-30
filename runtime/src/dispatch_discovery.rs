@@ -14216,7 +14216,7 @@ impl GuestCallRegistry {
                             .map_err(DispatchError::GuestIo)?;
                     }
                     if buffer!=0 && header.stream_type==*b"vids"{
-                        let origin=(header.codec==*b"IV50" && frame.return_address==0x004643e2 &&
+                        let origin=(matches!(&header.codec,b"IV50"|b"cvid") && frame.return_address==0x004643e2 &&
                             io.read_bytes(0x004643dd,7).is_ok_and(|b|b==[0xe8,0xea,0x1f,0x06,0,0x85,0xc0]))
                             .then_some(crate::vfw::VideoReadOrigin{stream:stream_handle,index:relative_index});
                         crt.msvfw.record_video_read_at(buffer,u32::from_le_bytes(header.codec),byte_count as u32,origin);

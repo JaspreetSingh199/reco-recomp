@@ -291,26 +291,61 @@ fn parse_native_forwarder(value:&str)->Result<(String,crate::pe::Symbol),String>
 }
 
 #[cfg(all(target_os="linux",target_arch="x86",feature="discovery-dispatch"))]
-fn explicit_msvfw_codec_from_env()->Result<Option<(String,u32,u32)>,String>{
-    let Some(value)=std::env::var_os("RECOIL_MSVFW_CODEC")else{return Ok(None);};
-    let value=value.into_string().map_err(|_|"invalid RECOIL_MSVFW_CODEC encoding")?;
-    let mut fields=value.split(':');
-    let module=fields.next().filter(|module|!module.is_empty() && !module.contains(['/','\\']))
-        .ok_or("RECOIL_MSVFW_CODEC requires an explicit supplied module filename")?;
+fn explicit_msvfw_codec_from_env()->Result<Vec<(String,u32,u32)>,String>{
+    let Some(value)=std::env::var_os("RECOIL_MSVFW_CODEC")else{return Ok(Vec::new());};
+    parse_explicit_msvfw_codecs(&value.into_string().map_err(|_|"invalid RECOIL_MSVFW_CODEC encoding")?)
+}
+#[cfg(all(target_os="linux",target_arch="x86",feature="discovery-dispatch"))]
+fn parse_explicit_msvfw_codecs(value:&str)->Result<Vec<(String,u32,u32)>,String>{
+    let mut result=Vec::new();
+    let mut modules=std::collections::BTreeSet::new();
+    let mut handlers=std::collections::BTreeSet::new();
     let parse_fourcc=|field:&str|->Result<u32,String>{
         let bytes=field.as_bytes();
-        if bytes.len()!=4{return Err("RECOIL_MSVFW_CODEC requires 4-character FourCC fields".into());}
-        Ok(u32::from_le_bytes([bytes[0],bytes[1],bytes[2],bytes[3]]))
+        if bytes.len()!=4||!bytes.iter().all(u8::is_ascii_alphanumeric){return Err("codec FourCC must contain four ASCII letters/digits".into());}
+        Ok(u32::from_le_bytes(bytes.try_into().unwrap()))
     };
-    let stream_type=parse_fourcc(fields.next().ok_or("RECOIL_MSVFW_CODEC missing stream type FourCC")?)?;
-    let handler=parse_fourcc(fields.next().ok_or("RECOIL_MSVFW_CODEC missing handler FourCC")?)?;
-    if fields.next().is_some(){return Err("RECOIL_MSVFW_CODEC has extra fields".into());}
-    Ok(Some((module.to_ascii_lowercase(),stream_type,handler)))
+    for spec in value.split(','){
+        let mut fields=spec.split(':');
+        let module=fields.next().filter(|module|!module.is_empty()&&!module.contains(['/','\\'])&&module.to_ascii_lowercase().ends_with(".dll"))
+            .ok_or("RECOIL_MSVFW_CODEC requires explicit supplied module filenames")?.to_ascii_lowercase();
+        let stream=parse_fourcc(fields.next().ok_or("missing stream FourCC")?)?;
+        let handler=parse_fourcc(fields.next().ok_or("missing handler FourCC")?)?;
+        if fields.next().is_some()||stream!=crate::vfw::FOURCC_VIDC||!modules.insert(module.clone())||!handlers.insert((stream,handler))||result.len()>=8{
+            return Err("invalid or duplicate explicit codec registration".into());
+        }
+        result.push((module,stream,handler));
+    }
+    Ok(result)
+}
+// Keep all non-codec images fixed; only explicitly requested conflicting
+// codecs may be relocated via the existing PE32 HIGHLOW implementation.
+#[cfg(all(target_os="linux",target_arch="x86",feature="discovery-dispatch"))]
+fn native_codec_base_plan(images:&std::collections::BTreeMap<String,(u32,u32)>,codecs:&[(String,u32,u32)])->Result<std::collections::BTreeMap<String,u32>,String>{
+    let mut result=std::collections::BTreeMap::new();
+    let mut ranges=Vec::<(u32,u32)>::new();
+    let fits=|base:u32,size:u32,ranges:&[(u32,u32)]|->bool{
+        base!=0&&base%4096==0&&size!=0&&base.checked_add(size).is_some_and(|end|ranges.iter().all(|&(lo,hi)|end<=lo||base>=hi))
+    };
+    for (name,&(base,size)) in images{
+        if codecs.iter().any(|(module,_,_)|module==name){continue;}
+        if !fits(base,size,&ranges){return Err(format!("fixed native image {name} overlaps another image"));}
+        result.insert(name.clone(),base);ranges.push((base,base+size));
+    }
+    for (name,_,_) in codecs{
+        let &(preferred,size)=images.get(name).ok_or("explicit codec module must be supplied")?;
+        let base=if fits(preferred,size,&ranges){preferred}else{
+            (0x6000_0000u32..0x6f00_0000).step_by(0x10000).find(|&base|fits(base,size,&ranges)&&base.checked_add(size).is_some_and(|end|end<=0x6f00_0000))
+                .ok_or("no bounded native codec relocation range")?
+        };
+        result.insert(name.clone(),base);ranges.push((base,base+size));
+    }
+    Ok(result)
 }
 
 #[cfg(all(target_os="linux",target_arch="x86",feature="discovery-dispatch"))]
 fn resolve_native_export(sources:&std::collections::BTreeMap<String,Vec<u8>>,
-    d:&mut crate::native_memory::NativeDispatch,module:&str,symbol:&crate::pe::Symbol)->Result<Option<u32>,String>{
+    bases:&std::collections::BTreeMap<String,u32>,d:&mut crate::native_memory::NativeDispatch,module:&str,symbol:&crate::pe::Symbol)->Result<Option<u32>,String>{
     use crate::pe::{Symbol,ExportResolution};
     let mut module=module.to_ascii_lowercase();
     let mut symbol=symbol.clone();
@@ -332,7 +367,7 @@ fn resolve_native_export(sources:&std::collections::BTreeMap<String,Vec<u8>>,
             }
             _=>{
                 if !native_export_is_direct(&entry,pe.size_image){return Ok(None);}
-                return Ok(pe.image_base.checked_add(entry.rva));
+                return Ok(bases.get(&module).and_then(|base|base.checked_add(entry.rva)));
             }
         }
     }
@@ -465,10 +500,20 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
         eprintln!("FRONTEND retail image verified={verified}");
     }
     let guest_main=format!("C:\\{main_name}");
+    let explicit_codecs=explicit_msvfw_codec_from_env()?;
+    if explicit_codecs.iter().any(|(name,_,_)|name==&main_name.to_ascii_lowercase()){return Err("main game cannot be registered as codec".into());}
+    let image_layout=sources.iter().map(|(name,data)|{let pe=Pe::parse(data)?;Ok((name.clone(),(pe.image_base,pe.size_image)))}).collect::<Result<std::collections::BTreeMap<_,_>,String>>()?;
+    let mapped_bases=native_codec_base_plan(&image_layout,&explicit_codecs)?;
     d.prepare_com_thunks()?;
     for (name,data) in &sources{
         let pe=Pe::parse(data)?;
-        let image=MappedImage::from_pe(&pe)?;
+        let mut image=MappedImage::from_pe(&pe)?;
+        let mapped=mapped_bases[name];
+        if mapped!=pe.image_base{
+            let (rva,size)=pe.directories.get(5).copied().unwrap_or((0,0));
+            image.relocate_to(mapped,rva,size)?;
+            eprintln!("NATIVE_CODEC_RELOCATED module={name} preferred={:#x} mapped={mapped:#x}",pe.image_base);
+        }
         d.memory.map_image(image.preferred_base,image.bytes(),&plan(&image)?)?;
         let path=paths.iter().find(|p|std::path::Path::new(p).file_name().and_then(|n|n.to_str()).is_some_and(|n|n.eq_ignore_ascii_case(name))).ok_or("missing module path")?;
         let guest_path=if path==&paths[0]{guest_main.clone()}else{format!("C:\\{name}")};
@@ -489,19 +534,20 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
         d.memory.install_difficulty_archive_lookup()?;
         eprintln!("NATIVE_DIFFICULTY_ARCHIVE_LOOKUP enabled");
     }
-    let explicit_codec=explicit_msvfw_codec_from_env()?;
-    if let Some((ref module,stream_type,handler))=explicit_codec{
+    for (module,stream_type,handler) in &explicit_codecs{
         if !sources.contains_key(module){
             return Err("RECOIL_MSVFW_CODEC module must be explicitly supplied".into());
         }
-        d.register_msvfw_codec_export(module,"DriverProc",stream_type,handler)?;
+        d.register_msvfw_codec_export(module,"DriverProc",*stream_type,*handler)?;
+        println!("NATIVE_MSVFW_CODEC module={module} stream={stream_type:#010x} handler={handler:#010x} execution=deferred");
+    }
+    if !explicit_codecs.is_empty(){
         // Exact original image only, on explicit user-supplied codec runs.
         #[cfg(feature="interactive")]
         if sprite_verified{
             d.memory.install_movie_error_guards()?;
             eprintln!("NATIVE_MSVFW_ERROR_GUARDS enabled");
         }
-        println!("NATIVE_MSVFW_CODEC module={module} stream={stream_type:#010x} handler={handler:#010x} execution=deferred");
     }
     let mut hud_scale=100;
     let mut hud_height=480;
@@ -567,15 +613,15 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
         let pe=Pe::parse(data)?;
         for (symbol,_) in pe.export_names()?{
             if matches!(pe.export_named_entry(&symbol)?.resolution,ExportResolution::Forwarder(_)){
-                if let Some(address)=resolve_native_export(&sources,&mut d,name,&Symbol::Name(symbol.clone()))?{
-                    d.register_export(pe.image_base,symbol,address);
+                if let Some(address)=resolve_native_export(&sources,&mapped_bases,&mut d,name,&Symbol::Name(symbol.clone()))?{
+                    d.register_export(mapped_bases[name],symbol,address);
                 }
             }
         }
         for (ordinal,_) in pe.export_ordinals()?{
             if matches!(pe.export_entry(ordinal)?.resolution,ExportResolution::Forwarder(_)){
-                if let Some(address)=resolve_native_export(&sources,&mut d,name,&Symbol::Ordinal(ordinal))?{
-                    d.register_export(pe.image_base,format!("\0#{ordinal}"),address);
+                if let Some(address)=resolve_native_export(&sources,&mapped_bases,&mut d,name,&Symbol::Ordinal(ordinal))?{
+                    d.register_export(mapped_bases[name],format!("\0#{ordinal}"),address);
                 }
             }
         }
@@ -591,11 +637,11 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
             let module=sources.get(&dll.name.to_ascii_lowercase()).map(|b|Pe::parse(b)).transpose()?;
             for (i,symbol) in dll.symbols.iter().enumerate(){
                 let rva=dll.first_thunk_rva.checked_add(u32::try_from(i).map_err(|_|"IAT index overflow")?.checked_mul(4).ok_or("IAT overflow")?).ok_or("IAT overflow")?;
-                let slot=pe.image_base.checked_add(rva).ok_or("IAT address overflow")?;
-                image.validate_loader_fixup_va(slot,4)?;
+                let slot=mapped_bases[name].checked_add(rva).ok_or("IAT address overflow")?;
+                image.validate_loader_fixup_va(pe.image_base.checked_add(rva).ok_or("preferred IAT address overflow")?,4)?;
                 if slot%4!=0 || !seen.insert(slot){return Err("invalid or duplicate IAT slot".into());}
                 let target=if module.is_some(){
-                    resolve_native_export(&sources,&mut d,&dll.name,symbol)?
+                    resolve_native_export(&sources,&mapped_bases,&mut d,&dll.name,symbol)?
                 }else{None};
                 if let Some(target)=target{
                     d.memory.patch_iat(slot,target)?;
@@ -616,8 +662,8 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
         }
     }
     for (dll,count) in missing_modules{println!("NATIVE_MISSING_MODULE dll={dll} slots={count}");}
-    if let Some((ref module,_,_))=explicit_codec{
-        let mut pending=vec![module.clone()];
+    if !explicit_codecs.is_empty(){
+        let mut pending=explicit_codecs.iter().map(|(module,_,_)|module.clone()).collect::<Vec<_>>();
         let mut visited=std::collections::BTreeSet::new();
         while let Some(name)=pending.pop(){
             if !visited.insert(name.clone()){continue;}
@@ -645,7 +691,8 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
         for name in native_attach_order(&graph,&main_key)?{
             let pe=Pe::parse(&sources[&name])?;
             if pe.entry_rva!=0{
-                entries.push((pe.image_base,pe.image_base.checked_add(pe.entry_rva).ok_or("DLL entry overflow")?));
+                let base=mapped_bases[&name];
+                entries.push((base,base.checked_add(pe.entry_rva).ok_or("DLL entry overflow")?));
             }
         }
         let entry=main_pe.image_base.checked_add(main_pe.entry_rva).ok_or("game entry overflow")?;
@@ -681,6 +728,25 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
     d.prepare_process(main_pe.image_base,&paths[0])?;
     println!("NATIVE_LIVE_BIND direct={direct} provider={provider} pending={pending} execution=disabled");
     Ok(())
+}
+
+#[cfg(all(test,target_os="linux",target_arch="x86",feature="discovery-dispatch"))]
+#[test]
+fn native_image_explicit_codecs_plan_only_relocates_conflicts(){
+    let codecs=parse_explicit_msvfw_codecs("Ir50_32.dll:vidc:IV50,iccvid.dll:vidc:cvid").unwrap();
+    assert_eq!(codecs[0].0,"ir50_32.dll");assert_eq!(codecs.len(),2);
+    assert!(parse_explicit_msvfw_codecs("x.dll:vidc:IV50,y.dll:vidc:IV50").is_err());
+    assert!(parse_explicit_msvfw_codecs("a/x.dll:vidc:IV50").is_err());
+    let images=std::collections::BTreeMap::from([
+        ("game.exe".to_owned(),(0x00400000,0x00400000)),
+        ("ir50_32.dll".to_owned(),(0x10000000,0xbe000)),
+        ("iccvid.dll".to_owned(),(0x10000000,0x24000)),
+        ("fixed.dll".to_owned(),(0x60000000,0x20000)),
+    ]);
+    let bases=native_codec_base_plan(&images,&codecs).unwrap();
+    assert_eq!(bases["game.exe"],0x00400000);assert_eq!(bases["ir50_32.dll"],0x10000000);
+    assert_eq!(bases["iccvid.dll"],0x60020000);assert_eq!(bases["fixed.dll"],0x60000000);
+    assert!(native_codec_base_plan(&images,&[]).is_err());
 }
 
 #[cfg(all(test,target_os="linux",target_arch="x86",feature="discovery-dispatch"))]
