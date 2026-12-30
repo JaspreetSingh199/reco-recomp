@@ -190,6 +190,163 @@ impl AviSample {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnedAviStream {
+    pub header: AviStreamHeader,
+    /// Complete `strf` payload, including codec-specific bytes.
+    pub format_bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnedAviFile {
+    pub main_header: AviMainHeader,
+    pub streams: Vec<OwnedAviStream>,
+    pub samples: Vec<AviSample>,
+    bytes: Vec<u8>,
+}
+
+impl OwnedAviFile {
+    /// Validate and take ownership of the complete AVI bytes.
+    pub fn parse(bytes: Vec<u8>) -> Result<Self, AviError> {
+        let main_header = parse_main_header(&bytes)?;
+        let streams = parse_streams(&bytes)?
+            .into_iter()
+            .map(|stream| {
+                let format_bytes = match stream.format {
+                    StreamFormat::Video(format) => format.raw.to_vec(),
+                    StreamFormat::Audio(format) => format.raw.to_vec(),
+                    StreamFormat::Other(raw) => raw.to_vec(),
+                };
+                OwnedAviStream {
+                    header: stream.header,
+                    format_bytes,
+                }
+            })
+            .collect();
+        let samples = parse_samples(&bytes)?;
+        Ok(Self {
+            main_header,
+            streams,
+            samples,
+            bytes,
+        })
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// Select the first stream, or the zero-based index among streams of a type.
+    pub fn select_stream(&self, stream_type: [u8; 4], index: u32) -> Option<usize> {
+        if stream_type == [0; 4] {
+            return (!self.streams.is_empty()).then_some(0);
+        }
+        let index = usize::try_from(index).ok()?;
+        self.streams
+            .iter()
+            .enumerate()
+            .filter(|(_, stream)| stream.header.stream_type == stream_type)
+            .nth(index)
+            .map(|(stream_index, _)| stream_index)
+    }
+}
+
+#[derive(Debug)]
+pub struct AviStreamHandle {
+    file: OwnedAviFile,
+    stream_index: usize,
+    references: u32,
+}
+
+impl AviStreamHandle {
+    pub fn file(&self) -> &OwnedAviFile {
+        &self.file
+    }
+
+    pub fn stream_index(&self) -> usize {
+        self.stream_index
+    }
+
+    pub fn references(&self) -> u32 {
+        self.references
+    }
+}
+
+const FIRST_AVI_STREAM_HANDLE: u32 = 0x7500_0000;
+const MAX_OPEN_AVI_STREAMS: usize = 1024;
+
+/// Owned AVI file/stream lifetime storage held in the shared compatibility state.
+#[derive(Debug)]
+pub struct AviState {
+    streams: BTreeMap<u32, AviStreamHandle>,
+    next_handle: u32,
+}
+
+impl Default for AviState {
+    fn default() -> Self {
+        Self {
+            streams: BTreeMap::new(),
+            next_handle: FIRST_AVI_STREAM_HANDLE,
+        }
+    }
+}
+
+impl AviState {
+    pub fn open_stream(
+        &mut self,
+        file: OwnedAviFile,
+        stream_index: usize,
+    ) -> Option<u32> {
+        if self.streams.len() >= MAX_OPEN_AVI_STREAMS
+            || stream_index >= file.streams.len()
+            || self.streams.contains_key(&self.next_handle)
+        {
+            return None;
+        }
+        let handle = self.next_handle;
+        self.next_handle = handle.checked_add(4)?;
+        self.streams.insert(
+            handle,
+            AviStreamHandle {
+                file,
+                stream_index,
+                references: 1,
+            },
+        );
+        Some(handle)
+    }
+
+    pub fn stream(&self, handle: u32) -> Option<&AviStreamHandle> {
+        self.streams.get(&handle)
+    }
+
+    pub fn retain_stream(&mut self, handle: u32) -> Option<u32> {
+        let entry = self.streams.get_mut(&handle)?;
+        entry.references = entry.references.checked_add(1)?;
+        Some(entry.references)
+    }
+
+    pub fn release_stream(&mut self, handle: u32) -> u32 {
+        let Some(entry) = self.streams.get_mut(&handle) else {
+            return 0;
+        };
+        entry.references = entry.references.saturating_sub(1);
+        let references = entry.references;
+        if references == 0 {
+            self.streams.remove(&handle);
+        }
+        references
+    }
+
+    pub fn active_streams(&self) -> usize {
+        self.streams.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.streams.is_empty()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RiffChunk<'a> {
     pub id: [u8; 4],
@@ -1740,5 +1897,48 @@ mod tests {
             ])),
             Err(AviError::AmbiguousIndexOffset)
         );
+    }
+
+    #[test]
+    fn avi_owned_file_and_stream_state_manage_lifecycle() {
+        let fixture = avi_from_chunks(&[
+            hdrl_list_chunk(&standard_video_audio_strls()),
+            movi_list_chunk(&[
+                sample_chunk(b"00dc", b"V0"),
+                sample_chunk(b"01wb", b"A0"),
+            ]),
+        ]);
+        let file = OwnedAviFile::parse(fixture.clone()).unwrap();
+        assert_eq!(file.bytes(), fixture.as_slice());
+        assert_eq!(file.main_header.stream_count, 2);
+        assert_eq!(file.streams.len(), 2);
+        assert_eq!(file.streams[0].header.stream_type, *b"vids");
+        assert_eq!(file.streams[0].format_bytes.len(), 40);
+        assert_eq!(file.streams[1].header.stream_type, *b"auds");
+        assert_eq!(file.streams[1].format_bytes.len(), 18);
+        assert_eq!(file.samples.len(), 2);
+        assert_eq!(file.select_stream(*b"vids", 0), Some(0));
+        assert_eq!(file.select_stream(*b"auds", 0), Some(1));
+        assert_eq!(file.select_stream(*b"auds", 1), None);
+        assert_eq!(file.select_stream([0; 4], 99), Some(0));
+
+        let mut state = AviState::default();
+        let video = state.open_stream(file.clone(), 0).unwrap();
+        let audio = state.open_stream(file.clone(), 1).unwrap();
+        assert_ne!(video, audio);
+        assert_eq!(state.active_streams(), 2);
+        assert_eq!(state.open_stream(file, 2), None);
+        assert_eq!(state.stream(video).unwrap().stream_index(), 0);
+        assert_eq!(state.stream(audio).unwrap().stream_index(), 1);
+        assert_eq!(state.retain_stream(audio), Some(2));
+        assert_eq!(state.release_stream(audio), 1);
+        assert_eq!(state.active_streams(), 2);
+        assert_eq!(state.release_stream(audio), 0);
+        assert!(state.stream(audio).is_none());
+        assert_eq!(state.release_stream(video), 0);
+        assert!(state.is_empty());
+        assert_eq!(state.release_stream(video), 0);
+        assert_eq!(state.retain_stream(video), None);
+        assert!(OwnedAviFile::parse(b"RIFF".to_vec()).is_err());
     }
 }
