@@ -8572,6 +8572,13 @@ const NATIVE_GAME_APIS:&[(&str,&str,usize)]=&[
     ("advapi32.dll","RegSetValueExA",6),
     ("kernel32.dll","SetCurrentDirectoryA",1),
     ("kernel32.dll","GetExitCodeThread",2),
+    ("advapi32.dll","RegOpenKeyA",3),
+    ("advapi32.dll","RegCreateKeyA",3),
+    ("advapi32.dll","RegSetValueA",5),
+    ("advapi32.dll","RegQueryValueA",4),
+    ("advapi32.dll","RegDeleteKeyA",2),
+    ("advapi32.dll","RegDeleteValueA",2),
+    ("advapi32.dll","RegEnumKeyExA",8),
 ];
 
 #[cfg(all(target_os="linux",target_arch="x86"))]
@@ -9332,12 +9339,96 @@ impl NativeDispatch {
     }
     fn registry_key(&self,handle:u32)->Option<(u32,String)>{
         if matches!(handle,0x80000000..=0x80000003){Some((handle,String::new()))}
-        else{self.registry_handles.get(&handle).cloned()}
+        else{self.registry_handles.get(&handle).filter(|key|key.1.is_empty()||self.registry_keys.contains_key(*key)).cloned()}
+    }
+    fn registry_child(&self,handle:u32,child:u32)->Result<Option<(u32,String)>,String>{
+        let Some((root,parent))=self.registry_key(handle)else{return Ok(None);};
+        let child=if child==0{String::new()}else{self.bounded_native_string(child)?.to_ascii_lowercase()};
+        let path=child.split('\\').filter(|p|!p.is_empty()).fold(parent,|mut path,part|{
+            if !path.is_empty(){path.push('\\');}path.push_str(part);path
+        });
+        Ok(Some((root,path)))
+    }
+    fn registry_create_path(&mut self,key:&(u32,String)){
+        let mut path=String::new();
+        self.registry_keys.entry((key.0,path.clone())).or_default();
+        for component in key.1.split('\\').filter(|p|!p.is_empty()){
+            if !path.is_empty(){path.push('\\');}
+            path.push_str(component);self.registry_keys.entry((key.0,path.clone())).or_default();
+        }
     }
     fn native_registry(&mut self,name:&str,args:&[u32])->Result<u32,String>{
         match name{
             "RegCloseKey"=>{
                 if self.registry_handles.remove(&args[0]).is_some() || matches!(args[0],0x80000000..=0x80000003){Ok(0)}else{Ok(6)}
+            }
+            "RegOpenKeyA"=>self.native_registry("RegOpenKeyExA",&[args[0],args[1],0,0,args[2]]),
+            "RegCreateKeyA"=>self.native_registry("RegCreateKeyExA",&[args[0],args[1],0,0,0,0,0,args[2],0]),
+            "RegSetValueA"=>{
+                if args[2]!=1||args[3]==0{return Ok(87);}
+                let Some(key)=self.registry_child(args[0],args[1])?else{return Ok(6);};
+                // REG_SZ: the legacy API uses the NUL terminator rather than cbData.
+                let mut bytes=Vec::new();
+                for i in 0..4096u32{
+                    let byte=self.memory.read_bytes(args[3].checked_add(i).ok_or("registry string overflow")?,1)?[0];
+                    bytes.push(byte);if byte==0{break;}
+                }
+                if bytes.last()!=Some(&0){return Ok(87);}
+                self.registry_create_path(&key);
+                self.registry_keys.get_mut(&key).unwrap().insert(String::new(),(1,bytes));
+                Ok(0)
+            }
+            "RegQueryValueA"=>{
+                if args[3]==0{return Ok(87);}
+                let Some(key)=self.registry_child(args[0],args[1])?else{return Ok(6);};
+                if !key.1.is_empty()&&!self.registry_keys.contains_key(&key){return Ok(2);}
+                let mut bytes=match self.registry_keys.get(&key).and_then(|values|values.get("")){
+                    Some((1,bytes))=>bytes.clone(),
+                    Some(_)=>return Ok(13),
+                    None=>vec![0],
+                };
+                if bytes.last()!=Some(&0){bytes.push(0);}
+                let cap=if args[2]!=0{self.memory.read_u32(args[3])?}else{0};
+                self.memory.write_u32(args[3],bytes.len() as u32)?;
+                if args[2]==0{return Ok(0);}
+                if cap<bytes.len() as u32{return Ok(234);}
+                self.memory.write_bytes(args[2],&bytes)?;Ok(0)
+            }
+            "RegDeleteValueA"=>{
+                let Some(key)=self.registry_key(args[0])else{return Ok(6);};
+                let value=if args[1]==0{String::new()}else{self.bounded_native_string(args[1])?.to_ascii_lowercase()};
+                Ok(if self.registry_keys.get_mut(&key).and_then(|values|values.remove(&value)).is_some(){0}else{2})
+            }
+            "RegDeleteKeyA"=>{
+                if args[1]==0{return Ok(87);}
+                let Some(key)=self.registry_child(args[0],args[1])?else{return Ok(6);};
+                if self.registry_key(args[0]).as_ref()==Some(&key){return Ok(87);}
+                let prefix=format!("{}\\",key.1);
+                if self.registry_keys.keys().any(|(root,path)|*root==key.0&&path.starts_with(&prefix)){return Ok(5);}
+                if self.registry_keys.remove(&key).is_none(){return Ok(2);}
+                // Deleted handles must not bind a later recreation of this path.
+                self.registry_handles.retain(|_,open|open!=&key);
+                Ok(0)
+            }
+            "RegEnumKeyExA"=>{
+                if args[2]==0||args[3]==0||args[4]!=0||args[5]!=0&&args[6]==0{return Ok(87);}
+                let Some((root,path))=self.registry_key(args[0])else{return Ok(6);};
+                let prefix=if path.is_empty(){String::new()}else{format!("{path}\\")};
+                let child=self.registry_keys.keys().filter_map(|(r,key)|{
+                    if *r!=root{return None;}
+                    key.strip_prefix(&prefix).filter(|s|!s.is_empty()&&!s.contains('\\'))
+                }).nth(args[1] as usize).map(str::to_owned);
+                let Some(child)=child else{return Ok(259);};
+                let capacity=self.memory.read_u32(args[3])?;
+                if capacity<=child.len() as u32{return Ok(234);}
+                if args[5]!=0&&self.memory.read_u32(args[6])?==0{return Ok(234);}
+                let mut bytes=child.into_bytes();bytes.push(0);
+                self.memory.write_bytes(args[2],&bytes)?;
+                self.memory.write_u32(args[3],bytes.len() as u32-1)?;
+                if args[5]!=0{self.memory.write_bytes(args[5],&[0])?;}
+                if args[6]!=0{self.memory.write_u32(args[6],0)?;}
+                if args[7]!=0{self.memory.write_bytes(args[7],&[0;8])?;}
+                Ok(0)
             }
             "RegOpenKeyExA" | "RegCreateKeyExA"=>{
                 let create=name=="RegCreateKeyExA";
@@ -12394,6 +12485,49 @@ fn native_memory_game_registry_and_event_state(){
     assert_eq!(call(&mut d,8,&[manual,0]),258);
     assert_eq!(call(&mut d,10,&[auto]),1);
     assert_eq!(call(&mut d,8,&[auto,0]),u32::MAX);
+}
+
+
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn native_codec_registry_legacy_default_values_and_delete(){
+    use crate::dispatch::*;
+    use crate::compat::ImportSymbol;
+    let mut registry=GuestCallRegistry::new();
+    register_bootstrap_advapi32(&mut registry).unwrap();
+    register_native_game_providers(&mut registry).unwrap();
+    let mut d=NativeDispatch::new(registry);
+    for (i,name) in ["RegCreateKeyA","RegOpenKeyA","RegSetValueA","RegQueryValueA","RegEnumKeyExA","RegDeleteValueA","RegDeleteKeyA","RegCloseKey"].into_iter().enumerate(){
+        d.bind(i as u32+1,ImportIdentity::new("advapi32.dll",ImportSymbol::Name(name.into())),1).unwrap();
+    }
+    let f=d.memory.allocate(48).unwrap();let key=d.memory.allocate(32).unwrap();
+    let child=d.memory.allocate(32).unwrap();let value=d.memory.allocate(32).unwrap();let out=d.memory.allocate(64).unwrap();
+    d.memory.write_u32(f,1).unwrap();d.memory.write_bytes(key,b"CodecFixture\0").unwrap();
+    d.memory.write_bytes(child,b"Settings\0").unwrap();d.memory.write_bytes(value,b"profile\0").unwrap();
+    let call=|d:&mut NativeDispatch,id:u32,args:&[u32]|{
+        for (i,&v) in args.iter().enumerate(){d.memory.write_u32(f+4+i as u32*4,v).unwrap();}
+        d.invoke(id,f,0).unwrap()
+    };
+    assert_eq!(call(&mut d,1,&[0x80000001,key,out]),0);
+    let parent=d.memory.read_u32(out).unwrap();
+    assert_eq!(call(&mut d,3,&[parent,child,1,value,0]),0);
+    assert_eq!(call(&mut d,2,&[parent,child,out]),0);
+    let handle=d.memory.read_u32(out).unwrap();
+    d.memory.write_u32(out+4,2).unwrap();
+    assert_eq!(call(&mut d,4,&[handle,0,out+16,out+4]),234);
+    assert_eq!(d.memory.read_u32(out+4).unwrap(),8);
+    assert_eq!(call(&mut d,4,&[handle,0,out+16,out+4]),0);
+    assert_eq!(d.memory.read_bytes(out+16,8).unwrap(),b"profile\0");
+    d.memory.write_u32(out+4,32).unwrap();
+    assert_eq!(call(&mut d,5,&[parent,0,out+16,out+4,0,0,0,0]),0);
+    assert_eq!(d.memory.read_bytes(out+16,9).unwrap(),b"settings\0");
+    assert_eq!(call(&mut d,5,&[parent,1,out+16,out+4,0,0,0,0]),259);
+    assert_eq!(call(&mut d,7,&[0x80000001,key]),5);
+    assert_eq!(call(&mut d,6,&[handle,0]),0);
+    assert_eq!(call(&mut d,7,&[parent,child]),0);
+    assert_eq!(call(&mut d,2,&[parent,child,out]),2);
+    assert_eq!(call(&mut d,4,&[handle,0,out+16,out+4]),6);
+    assert_eq!(call(&mut d,7,&[0x80000001,key]),0);
 }
 
 #[cfg(all(test,target_os="linux",target_arch="x86"))]
