@@ -593,6 +593,19 @@ recoil_ui_group_anchor:
     .long 0xd8
     mov [ebp-28], eax
     xor ebx, ebx
+    // Anchor zero is the bounded leaf-button transaction: the caller
+    // supplies a compact list of one to four independently owned headers.
+    test eax,eax
+    jnz .Lgroup_anchored
+    mov ecx,[ebp-16]
+    mov eax,[ecx]
+    cmp eax,1
+    jb .Lgroup_fail
+    cmp eax,4
+    ja .Lgroup_fail
+    mov [ebp-20],eax
+    jmp .Lgroup_prepare
+.Lgroup_anchored:
     // The retail layout adds screen-size deltas to 640x480 coordinates.
     // Scale displacement from the original anchor, not its absolute position.
     mov dword ptr [ebp-280], 320
@@ -794,12 +807,15 @@ recoil_ui_group_malloc:
     add esi, 32
     dec ecx
     jnz .Lgroup_publish
+    cmp dword ptr [ebp-28],0
+    je .Lgroup_no_anchor_publish
     mov edi, [ebp-16]
     add edi, [ebp-28]
     mov eax, [ebp-272]
     mov [edi], eax
     mov eax, [ebp-276]
     mov [edi+4], eax
+.Lgroup_no_anchor_publish:
     mov edi, 4
     // Keep the original and scaled layout entry points separate. The
     // selected target survives allocator callbacks in a local stack slot.
@@ -832,6 +848,18 @@ recoil_ui_group_free:
     add esp, 4
     jmp .Lgroup_release
 .Lgroup_tail:
+    cmp dword ptr [ebp-28],0
+    jne .Lgroup_layout_tail
+    xor eax,eax
+    cmp edi,4
+    sete al
+    add esp,272
+    pop edi
+    pop esi
+    pop ebx
+    pop ebp
+    ret
+.Lgroup_layout_tail:
     mov ecx, [ebp-16]
     mov eax, [ebp-20]
     add esp, 272
@@ -843,6 +871,191 @@ recoil_ui_group_free:
 recoil_ui_group_end:
     .popsection
 "#);
+
+    // A plain retail BUTTONS leaf loads four independently owned bitmap
+    // states in its shared binder. Scale the whole set or none; the same
+    // current-header dimensions feed the draw and dynamic hit rectangle.
+    core::arch::global_asm!(r#"
+    .pushsection .text.recoil_menu_button,"ax",@progbits
+    .global recoil_menu_button_start
+    .global recoil_menu_button_end
+recoil_menu_button_start:
+    push ebp
+    mov ebp,esp
+    push ebx
+    push esi
+    push edi
+    sub esp,228
+    mov esi,ecx
+    mov eax,[esi]
+    cmp dword ptr [eax+0x7c],0x004b59f0
+    jne .Lbutton_tail
+    cmp dword ptr [eax+0x80],0x00404e80
+    jne .Lbutton_tail
+    cmp dword ptr [eax+0x2c],0x004b5350
+    jne .Lbutton_tail
+    cmp dword ptr [eax+0xc],0x004b3dd0
+    jne .Lbutton_tail
+    cmp dword ptr [esi+0x34],1
+    jne .Lbutton_tail
+    cmp dword ptr [esi+0x48],0
+    jne .Lbutton_tail
+    cmp dword ptr [esi+0x38],0
+    jne .Lbutton_tail
+    mov eax,[esi+0x110]
+    cmp eax,[esi+0x114]
+    jne .Lbutton_tail
+    mov eax,[esi+0x120]
+    cmp eax,[esi+0x124]
+    jne .Lbutton_tail
+    mov eax,[esi+0x130]
+    cmp eax,[esi+0x134]
+    jne .Lbutton_tail
+    mov edi,[esi+0x3c]
+    test edi,edi
+    jz .Lbutton_tail
+    cmp edi,[esi+0xdc]
+    jne .Lbutton_tail
+    mov eax,[esi+0x14]
+    or eax,[esi+0x18]
+    js .Lbutton_tail
+    movzx eax,word ptr [edi+4]
+    cmp eax,1
+    jb .Lbutton_tail
+    cmp eax,4096
+    ja .Lbutton_tail
+    mov [ebp-16],eax
+    movzx eax,word ptr [edi+6]
+    cmp eax,1
+    jb .Lbutton_tail
+    cmp eax,4096
+    ja .Lbutton_tail
+    mov [ebp-20],eax
+    // A clip associated with the screen's restore image must be precisely
+    // the original button bounds, otherwise leave its custom layout alone.
+    mov edx,[esi+0x1c]
+    test edx,edx
+    jz .Lbutton_fit
+    mov eax,[esi+0x14]
+    cmp eax,[esi+0x20]
+    jne .Lbutton_tail
+    add eax,[ebp-16]
+    cmp eax,[esi+0x28]
+    jne .Lbutton_tail
+    mov eax,[esi+0x18]
+    cmp eax,[esi+0x24]
+    jne .Lbutton_tail
+    add eax,[ebp-20]
+    cmp eax,[esi+0x2c]
+    jne .Lbutton_tail
+.Lbutton_fit:
+    .byte 0xbb
+    .global recoil_menu_button_scale
+recoil_menu_button_scale:
+    .long 100
+    mov eax,[ebp-16]
+    imul eax,ebx
+    add eax,50
+    xor edx,edx
+    mov ecx,100
+    div ecx
+    cmp eax,4096
+    ja .Lbutton_tail
+    add eax,[esi+0x14]
+    jc .Lbutton_tail
+    .byte 0x3d
+    .global recoil_menu_button_width
+recoil_menu_button_width:
+    .long 640
+    ja .Lbutton_tail
+    mov [ebp-24],eax
+    mov eax,[ebp-20]
+    imul eax,ebx
+    add eax,50
+    xor edx,edx
+    div ecx
+    cmp eax,4096
+    ja .Lbutton_tail
+    add eax,[esi+0x18]
+    jc .Lbutton_tail
+    .byte 0x3d
+    .global recoil_menu_button_height
+recoil_menu_button_height:
+    .long 480
+    ja .Lbutton_tail
+    mov [ebp-28],eax
+    mov edx,[esi+0x1c]
+    test edx,edx
+    jz .Lbutton_collect
+    movsx eax,word ptr [edx+4]
+    test eax,eax
+    jle .Lbutton_tail
+    cmp [ebp-24],eax
+    ja .Lbutton_tail
+    movsx eax,word ptr [edx+6]
+    test eax,eax
+    jle .Lbutton_tail
+    cmp [ebp-28],eax
+    ja .Lbutton_tail
+.Lbutton_collect:
+    // Temporary compact pointer array for the shared allocation transaction:
+    // count at +0, pointers from +0xbc. No retail object fields repurposed.
+    lea edi,[ebp-240]
+    mov dword ptr [edi],0
+    xor ebx,ebx
+.Lbutton_state:
+    lea eax,[esi+ebx*4+0xdc]
+    cmp ebx,3
+    jne .Lbutton_field
+    add eax,12
+.Lbutton_field:
+    mov eax,[eax]
+    test eax,eax
+    jz .Lbutton_next
+    movzx edx,word ptr [eax+4]
+    cmp edx,[ebp-16]
+    jne .Lbutton_tail
+    movzx edx,word ptr [eax+6]
+    cmp edx,[ebp-20]
+    jne .Lbutton_tail
+    mov ecx,[edi]
+    mov [edi+ecx*4+0xbc],eax
+    inc dword ptr [edi]
+.Lbutton_next:
+    inc ebx
+    cmp ebx,4
+    jb .Lbutton_state
+    mov ecx,edi
+    .byte 0xb8
+    .global recoil_menu_button_group
+recoil_menu_button_group:
+    .long 0
+    call eax
+    test eax,eax
+    jz .Lbutton_tail
+    cmp dword ptr [esi+0x1c],0
+    je .Lbutton_refresh
+    mov eax,[ebp-24]
+    mov [esi+0x28],eax
+    mov eax,[ebp-28]
+    mov [esi+0x2c],eax
+.Lbutton_refresh:
+    mov ecx,esi
+    mov eax,[esi]
+    call dword ptr [eax+0x20]
+.Lbutton_tail:
+    mov ecx,esi
+    mov eax,[esi]
+    add esp,228
+    pop edi
+    pop esi
+    pop ebx
+    pop ebp
+    jmp dword ptr [eax+0x80]
+recoil_menu_button_end:
+    .popsection
+"#);
+
     // Explicitly positioned static custom-screen images have independent owned
     // storage. Resize before retail recomputes the image bounds; never alter
     // unpositioned, shared, animated or out-of-canvas images.
@@ -1962,7 +2175,9 @@ recoil_timer_layout_end:
                 static recoil_ui_group_layout_scaled:u8;
                 static recoil_ui_group_malloc:u8; static recoil_ui_group_free:u8;
             }
-            if !(101..=300).contains(&scale) || !matches!((count,anchor),(3,0xd8)|(7,0x388)) || layouts.contains(&0) {
+            if !(101..=300).contains(&scale) ||
+                !(matches!((count,anchor),(3,0xd8)|(7,0x388)) && !layouts.contains(&0) ||
+                  (count,anchor)==(4,0) && layouts==[0,0]) {
                 return Err("unsupported UI group configuration".into());
             }
             let start=core::ptr::addr_of!(recoil_ui_group_start) as usize;
@@ -2172,6 +2387,49 @@ recoil_timer_layout_end:
             if unsafe{mprotect(page,4096,3)}!=0{return Err("menu animation code protection failed".into());}
             unsafe{std::ptr::copy_nonoverlapping(draw_patch.as_ptr(),draw_site as *mut u8,5);
                 std::ptr::copy_nonoverlapping(bounds_patch.as_ptr(),bounds_site as *mut u8,10);}
+            if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
+            Ok(())
+        }
+
+
+        fn menu_button_code(scale:u32,width:u32,height:u32,group:u32)->Result<Vec<u8>,String>{
+            unsafe extern "C" {
+                static recoil_menu_button_start:u8;static recoil_menu_button_end:u8;
+                static recoil_menu_button_scale:u8;static recoil_menu_button_width:u8;
+                static recoil_menu_button_height:u8;static recoil_menu_button_group:u8;
+            }
+            if !(101..=300).contains(&scale)||width==0||height==0||group==0{return Err("menu button parameters".into());}
+            let start=core::ptr::addr_of!(recoil_menu_button_start) as usize;
+            let end=core::ptr::addr_of!(recoil_menu_button_end) as usize;
+            let len=end.checked_sub(start).ok_or("menu button thunk bounds")?;
+            if len==0||len>4096{return Err("menu button thunk size".into());}
+            let mut code=unsafe{std::slice::from_raw_parts(start as *const u8,len)}.to_vec();
+            for (symbol,value) in [(core::ptr::addr_of!(recoil_menu_button_scale),scale),
+                (core::ptr::addr_of!(recoil_menu_button_width),width),
+                (core::ptr::addr_of!(recoil_menu_button_height),height),
+                (core::ptr::addr_of!(recoil_menu_button_group),group)]{
+                let off=(symbol as usize).checked_sub(start).ok_or("menu button operand")?;
+                code.get_mut(off..off.checked_add(4).ok_or("menu button operand overflow")?).ok_or("menu button operand bounds")?.copy_from_slice(&value.to_le_bytes());
+            }
+            Ok(code)
+        }
+        pub(crate) fn install_menu_button_scale(&mut self,scale:u32,width:u32,height:u32)->Result<(),String>{
+            if scale==100{return Ok(());}
+            let site=0x004ba0a6u32;
+            let expected=[0xff,0x90,0x80,0,0,0];
+            let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("menu button image missing")?;
+            let off=(site-base) as usize;
+            if off+6>*len||off%4096>4090||pages[off/4096]!=5||
+                unsafe{std::slice::from_raw_parts(site as *const u8,6)}!=expected.as_slice(){
+                return Err("menu button postbind signature mismatch".into());
+            }
+            let group=self.map_thunks(&Self::ui_group_code(scale,4,0,[0,0],None)?)?;
+            let thunk=self.map_thunks(&Self::menu_button_code(scale,width,height,group)?)?;
+            let mut patch=[0xe8,0,0,0,0,0x90];
+            patch[1..5].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
+            let page=(site&!4095) as *mut c_void;
+            if unsafe{mprotect(page,4096,3)}!=0{return Err("menu button code protection failed".into());}
+            unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,6);}
             if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
             Ok(())
         }
@@ -3259,6 +3517,92 @@ recoil_timer_layout_end:
         object[5]=10;object[6]=20;
         assert_eq!(run(addr,header.as_mut_ptr() as u32,10,20),77);
         FRAME.with(|f|assert_eq!(&f.borrow().4[..6],&[6,6,5,5,4,4]));
+    }
+
+
+    #[test]
+    fn leaf_button_scales_all_bitmap_states_and_restore_bounds_atomically(){
+        use std::cell::{Cell,RefCell};
+        thread_local!{
+            static BUFFERS:RefCell<Vec<u32>>=const{RefCell::new(Vec::new())};
+            static FREED:RefCell<Vec<u32>>=const{RefCell::new(Vec::new())};
+            static REFRESH:Cell<u32>=const{Cell::new(0)};
+        }
+        extern "C" fn alloc(_:u32)->u32{BUFFERS.with(|b|b.borrow_mut().pop().unwrap_or(0))}
+        extern "C" fn release(p:u32){FREED.with(|b|b.borrow_mut().push(p));}
+        extern "fastcall" fn refresh(p:u32){
+            REFRESH.with(|v|v.set(v.get()+1));
+            let o=unsafe{std::slice::from_raw_parts_mut(p as *mut u32,0x14c/4)};
+            let h=unsafe{std::slice::from_raw_parts(o[0x3c/4] as *const u16,4)};
+            o[0xcc/4]=o[0x14/4];o[0xd0/4]=o[0x18/4];
+            o[0xd4/4]=o[0xcc/4]+u32::from(h[2]);
+            o[0xd8/4]=o[0xd0/4]+u32::from(h[3]);
+        }
+        let mut m=LiveMemory::default();
+        // Original +0x80 is a no-op, so the relocated hook must still tail
+        // dispatch there for rejected states and successful transactions.
+        let mut page=vec![0u8;4096];
+        page[0xe80..0xe83].copy_from_slice(&[0x31,0xc0,0xc3]);
+        m.map_image(0x00404000,&page,&[5]).unwrap();
+        let mut vt=[0u32;33];
+        vt[0x7c/4]=0x004b59f0;vt[0x80/4]=0x00404e80;
+        vt[0x2c/4]=0x004b5350;vt[0xc/4]=0x004b3dd0;
+        vt[0x20/4]=refresh as *const () as u32;
+        let malloc=alloc as *const () as u32;
+        let free=release as *const () as u32;
+        let code=LiveMemory::ui_group_code(200,4,0,[0,0],
+            Some([&malloc as *const u32 as u32,&free as *const u32 as u32])).unwrap();
+        let group=m.map_thunks(&code).unwrap();
+        let code=LiveMemory::menu_button_code(200,100,80,group).unwrap();
+        let run:extern "fastcall" fn(u32)->u32=unsafe{std::mem::transmute(m.map_thunks(&code).unwrap())};
+        let mut object=[0u32;0x14c/4];
+        object[0]=vt.as_ptr() as u32;
+        object[0x34/4]=1;
+        object[0x14/4]=10;object[0x18/4]=20;
+        let mut parent=[0u16;28];parent[2]=100;parent[3]=80;
+        object[0x1c/4]=parent.as_ptr() as u32;
+        object[0x20/4]=10;object[0x24/4]=20;object[0x28/4]=12;object[0x2c/4]=21;
+        let old=[[1u8,2],[3,4],[5,6],[7,8]];
+        let mut headers=[[0u32;14];4];
+        let mut new=[[0u8;8];4];
+        for (i,offset) in [0xdc,0xe0,0xe4,0xf4].into_iter().enumerate(){
+            let h=&mut headers[i];
+            h[0]=2;h[1]=0x00010002;h[2]=0x2000;
+            h[4]=old[i].as_ptr() as u32;h[13]=2;
+            object[offset/4]=h.as_mut_ptr() as u32;
+        }
+        object[0x3c/4]=object[0xdc/4];
+        let original=headers;
+        let original_object=object;
+        let first=new[0].as_mut_ptr() as u32;
+        BUFFERS.with(|b|*b.borrow_mut()=vec![first]);
+        assert_eq!(run(object.as_mut_ptr() as u32),0);
+        assert_eq!(headers,original);assert_eq!(object,original_object);
+        FREED.with(|b|assert_eq!(&*b.borrow(),&[first]));
+        REFRESH.with(|v|assert_eq!(v.get(),0));
+        FREED.with(|b|b.borrow_mut().clear());
+        // Unequal state dimensions and a too-small parent are rejected
+        // before allocation. No partially enlarged clickable control.
+        headers[1][1]=0x00010003;
+        run(object.as_mut_ptr() as u32);
+        headers[1]=original[1];
+        parent[2]=13;
+        run(object.as_mut_ptr() as u32);
+        parent[2]=100;
+        assert_eq!(object,original_object);assert_eq!(headers,original);
+        FREED.with(|b|assert!(b.borrow().is_empty()));
+        BUFFERS.with(|b|*b.borrow_mut()=new.iter_mut().rev().map(|p|p.as_mut_ptr() as u32).collect());
+        assert_eq!(run(object.as_mut_ptr() as u32),0);
+        for i in 0..4{
+            assert_eq!(headers[i][1],0x00020004);
+            assert_eq!(headers[i][4],new[i].as_ptr() as u32);
+            assert_eq!(new[i],[old[i][0],old[i][0],old[i][1],old[i][1],old[i][0],old[i][0],old[i][1],old[i][1]]);
+        }
+        assert_eq!(&object[0x20/4..0x30/4],&[10,20,14,22]);
+        assert_eq!(&object[0xcc/4..0xdc/4],&[10,20,14,22]);
+        assert_eq!(object[0x3c/4],original_object[0x3c/4]);
+        REFRESH.with(|v|assert_eq!(v.get(),1));
+        FREED.with(|b|assert_eq!(&*b.borrow(),&[old[3].as_ptr() as u32,old[2].as_ptr() as u32,old[1].as_ptr() as u32,old[0].as_ptr() as u32]));
     }
 
     #[test]
