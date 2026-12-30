@@ -4790,3 +4790,7 @@ env RECOIL_D3D2_DEPTH_PACK=0 cargo test --manifest-path runtime/Cargo.toml --tar
 env RECOIL_UI_SCALE=150 fish runtime/tools/play_recoil.fish --frontend --hardware --fps 60 --render-resolution 1920x1080 --resolution 1920x1080
 ```
 Repeat gameplay for 100/200% UI and legacy 1024x768, software and hardware; inspect NANITE/SENSOR, mission briefing/menu clicks, rear-view, Signal Lost, overlapping depth and performance.
+
+
+### P0 batch 72 — SENSOR coordinate consistency
+Verified retail SENSOR initializer call at 0x4103ff, routine 0x410d10 halves x/y and w/h independently in its reduced-resolution path, while the exclusion rectangle consumer 0x42f3cd halves the endpoints. For odd origins and odd extents the two disagree by one pixel. Install a signature-guarded native wrapper only at extended resolutions; adjust the internal width/height inputs only for that parity case and restore exact full-resolution right/bottom fields after the original routine. Retain original mode, unscaled geometry, projection initialization and CPU/software behavior. Added actual native thunk regression with mock original and full/half bounds; thunk assembled with GNU as --32 only. No compilation/gameplay tests. This fixes a known SENSOR clip mismatch, not full SENSOR DPI scaling. P0 remains 8 Done / 8 Partial pending scope review. Validate `cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu sensor_half_edges_keep_full_rect_and_agree_with_endpoint_clip -- --test-threads=1` and compare sensor map edges.

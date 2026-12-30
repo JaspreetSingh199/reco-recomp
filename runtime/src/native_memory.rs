@@ -1037,6 +1037,90 @@ recoil_nanite_resize:
 recoil_nanite_end:
     .popsection
 "#);
+    // At the verified SENSOR initializer call, the original routine halves
+    // the origin and size independently. For two odd values this loses one
+    // pixel compared with halving both endpoints of the exclusion RECT.
+    // Adjust only the half-resolution path and restore the full-size
+    // published endpoints so software/HUD coordinates remain unchanged.
+    core::arch::global_asm!(r#"
+    .pushsection .text.recoil_sensor_edges,"ax",@progbits
+    .global recoil_sensor_edges_start
+    .global recoil_sensor_edges_end
+recoil_sensor_edges_start:
+    push ebp
+    mov ebp,esp
+    push ebx
+    push esi
+    push edi
+    sub esp,20
+    mov [ebp-16],ecx
+    mov [ebp-20],edx
+    mov esi,[ebp+8]
+    mov edi,[ebp+12]
+    mov dword ptr [ebp-24],0
+    mov dword ptr [ebp-28],0
+    cmp ecx,0
+    jl .Lsensor_call
+    cmp edx,0
+    jl .Lsensor_call
+    cmp esi,1
+    jl .Lsensor_call
+    cmp edi,1
+    jl .Lsensor_call
+    cmp ecx,4096
+    ja .Lsensor_call
+    cmp edx,4096
+    ja .Lsensor_call
+    cmp esi,4096
+    ja .Lsensor_call
+    cmp edi,4096
+    ja .Lsensor_call
+    .byte 0xb8
+    .global recoil_sensor_edges_mode
+recoil_sensor_edges_mode:
+    .long 0x00408380
+    call eax
+    test eax,eax
+    jz .Lsensor_call
+    mov eax,[ebp-16]
+    and eax,esi
+    and eax,1
+    add esi,eax
+    mov [ebp-24],eax
+    mov eax,[ebp-20]
+    and eax,edi
+    and eax,1
+    add edi,eax
+    mov [ebp-28],eax
+.Lsensor_call:
+    push edi
+    push esi
+    mov ecx,[ebp-16]
+    mov edx,[ebp-20]
+    .byte 0xb8
+    .global recoil_sensor_edges_original
+recoil_sensor_edges_original:
+    .long 0x00410d10
+    call eax
+    mov ebx,eax
+    .byte 0xba
+    .global recoil_sensor_edges_rect
+recoil_sensor_edges_rect:
+    .long 0x004e6ab0
+    mov eax,[ebp-24]
+    sub [edx+8],eax
+    mov eax,[ebp-28]
+    sub [edx+12],eax
+    mov eax,ebx
+    add esp,20
+    pop edi
+    pop esi
+    pop ebx
+    pop ebp
+    ret 8
+recoil_sensor_edges_end:
+    .popsection
+"#);
     // SHIELD's three bind calls share one initializer stack frame. Its
     // final local dword is unused until the gauge writes its output RECT.
     // Use that caller-owned slot to carry the committed image DPI between
@@ -1726,6 +1810,43 @@ recoil_timer_layout_end:
             patch[1..].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
             let page=(site&!4095) as *mut c_void;
             if unsafe{mprotect(page,4096,3)}!=0{return Err("nanite code protection failed".into());}
+            unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,5);}
+            if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
+            Ok(())
+        }
+
+        fn sensor_edges_code(overrides:Option<[u32;3]>)->Result<Vec<u8>,String>{
+            unsafe extern "C" {
+                static recoil_sensor_edges_start:u8;static recoil_sensor_edges_end:u8;
+                static recoil_sensor_edges_mode:u8;static recoil_sensor_edges_original:u8;static recoil_sensor_edges_rect:u8;
+            }
+            let start=core::ptr::addr_of!(recoil_sensor_edges_start) as usize;
+            let end=core::ptr::addr_of!(recoil_sensor_edges_end) as usize;
+            let len=end.checked_sub(start).ok_or("sensor edge thunk bounds")?;
+            if len==0||len>4096{return Err("sensor edge thunk size".into());}
+            let mut code=unsafe{std::slice::from_raw_parts(start as *const u8,len)}.to_vec();
+            let values=overrides.unwrap_or([0x00408380,0x00410d10,0x004e6ab0]);
+            for (symbol,value) in [core::ptr::addr_of!(recoil_sensor_edges_mode),core::ptr::addr_of!(recoil_sensor_edges_original),core::ptr::addr_of!(recoil_sensor_edges_rect)].into_iter().zip(values){
+                if value==0{return Err("sensor edge thunk target".into());}
+                let off=(symbol as usize).checked_sub(start).ok_or("sensor edge operand")?;
+                code.get_mut(off..off.checked_add(4).ok_or("sensor edge operand overflow")?).ok_or("sensor edge operand bounds")?.copy_from_slice(&value.to_le_bytes());
+            }
+            Ok(code)
+        }
+        pub(crate) fn install_sensor_half_edges(&mut self)->Result<(),String>{
+            let site=0x004103ffu32;
+            let expected=[0xe8,0x0c,0x09,0,0];
+            let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("sensor image missing")?;
+            let off=(site-base) as usize;
+            if off+5>*len||off%4096>4091||pages[off/4096]!=5||
+                unsafe{std::slice::from_raw_parts(site as *const u8,5)}!=expected.as_slice(){
+                return Err("sensor edge call signature mismatch".into());
+            }
+            let thunk=self.map_thunks(&Self::sensor_edges_code(None)?)?;
+            let mut patch=[0xe8,0,0,0,0];
+            patch[1..].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
+            let page=(site&!4095) as *mut c_void;
+            if unsafe{mprotect(page,4096,3)}!=0{return Err("sensor edge code protection failed".into());}
             unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,5);}
             if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
             Ok(())
@@ -2671,6 +2792,37 @@ recoil_timer_layout_end:
                 assert_eq!(data,before);
             }
         }
+    }
+
+    #[test]
+    fn sensor_half_edges_keep_full_rect_and_agree_with_endpoint_clip(){
+        use std::cell::Cell;
+        thread_local!{
+            static HALF:Cell<u32>=const{Cell::new(0)};
+            static RECT:Cell<*mut i32>=const{Cell::new(std::ptr::null_mut())};
+            static INNER:Cell<[i32;4]>=const{Cell::new([0;4])};
+        }
+        extern "C" fn mode()->u32{HALF.with(|v|v.get())}
+        extern "fastcall" fn original(x:i32,y:i32,w:i32,h:i32)->u32{
+            RECT.with(|v|unsafe{std::slice::from_raw_parts_mut(v.get(),4).copy_from_slice(&[x,y,x+w,y+h]);});
+            INNER.with(|v|v.set([x/2,y/2,x/2+w/2,y/2+h/2]));
+            42
+        }
+        let mut rect=[0i32;4];
+        RECT.with(|v|v.set(rect.as_mut_ptr()));
+        let mut m=LiveMemory::default();
+        let code=LiveMemory::sensor_edges_code(Some([mode as *const () as u32,original as *const () as u32,rect.as_mut_ptr() as u32])).unwrap();
+        let run:extern "fastcall" fn(i32,i32,i32,i32)->u32=unsafe{std::mem::transmute(m.map_thunks(&code).unwrap())};
+        for (x,y,w,h) in [(11,21,13,15),(10,20,13,15),(11,21,12,14),(10,20,12,14)]{
+            HALF.with(|v|v.set(1));
+            assert_eq!(run(x,y,w,h),42);
+            assert_eq!(rect,[x,y,x+w,y+h]);
+            assert_eq!(INNER.with(|v|v.get()),[x/2,y/2,(x+w)/2,(y+h)/2]);
+        }
+        HALF.with(|v|v.set(0));
+        assert_eq!(run(11,21,13,15),42);
+        assert_eq!(rect,[11,21,24,36]);
+        assert_eq!(INNER.with(|v|v.get()),[5,10,11,17]);
     }
 
     #[test]

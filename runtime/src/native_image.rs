@@ -478,6 +478,9 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
         };
         d.memory.install_render_resolution(width,height)?;
         d.memory.install_custom_screen_origin(width,height)?;
+        if width>1024 || height>768 {
+            d.memory.install_sensor_half_edges()?;
+        }
         hud_height=height;
         if let Some(requested) = ui_requested {
             let effective = ui_scale_percent(width, height, requested)?;
