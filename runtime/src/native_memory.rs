@@ -4816,6 +4816,104 @@ recoil_timer_layout_end:
             code.extend([0x68,0xcc,0x3f,0x46,0,0xc3]);
             code
         }
+
+        // Retail's inactive destructor deliberately skips video allocations.
+        // Clean up each partial initialization here, with END only after a
+        // successful ICM_DECOMPRESS_BEGIN. EBP is the controller throughout.
+        fn movie_allocation_cleanup_code(begun:bool)->Vec<u8>{
+            let mut code=Vec::new();
+            if begun {
+                code.extend([0x6a,0,0x6a,0,0x68,0x0e,0x40,0,0,
+                    0xff,0xb5,0xe0,0,0,0,0xff,0x15,0xf4,0xc5,0x4c,0]);
+            }
+            for (field,iat,cdecl) in [
+                (0xe0u32,0x004cc5f8u32,false),(0x10,0x004cc5b4,true),
+                (0xe4,0x004cc5b4,true),(0x44,0x004cc5b4,true),
+                (0x48,0x004cc5b4,true),(0x40,0x004cc01c,false)
+            ]{
+                code.extend([0x8b,0x85]);code.extend(field.to_le_bytes());
+                code.extend([0x85,0xc0,0x74,if cdecl{10}else{7},0x50,0xff,0x15]);
+                code.extend(iat.to_le_bytes());
+                if cdecl{code.extend([0x83,0xc4,4]);}
+                code.extend([0xc7,0x85]);code.extend(field.to_le_bytes());code.extend(0u32.to_le_bytes());
+            }
+            code.extend([0xff,0x15,0x38,0xc0,0x4c,0,0xc7,0x45,0x3c,0,0,0,0,
+                0x68,0xcc,0x3f,0x46,0,0xc3]);
+            code
+        }
+        fn movie_allocation_guard_code(stage:usize,site:u32,original:&[u8])->Vec<u8>{
+            let mut code=Vec::new();
+            let jump=|code:&mut Vec<u8>,addr:u32|{code.push(0x68);code.extend(addr.to_le_bytes());code.push(0xc3);};
+            if stage==0 {
+                // Initialize fields not initialized by the original constructor.
+                code.extend([0x89,0x5d,0x40,0x89,0x9d,0xe0,0,0,0]);
+                code.extend(original);jump(&mut code,site+original.len() as u32);
+                return code;
+            }
+            if stage==3 {return Self::movie_allocation_cleanup_code(false);}
+            // Preserve flags on the original success path. For calloc
+            // failures the two cdecl arguments are still on the stack.
+            code.push(0x9c);
+            let mut failures=Vec::new();
+            if stage==1 {
+                code.extend([0x8b,0x44,0x24,0x14,0x83,0xf8,40,0x72,0]);
+                failures.push(code.len()-1);
+                code.extend([0x3d,0,0,0x10,0,0x77,0]);failures.push(code.len()-1);
+            }else{
+                code.extend([0x85,0xc0,0x74,0]);failures.push(code.len()-1);
+                if stage==2 {
+                    code.extend([0x83,0x7d,0x44,0,0x74,0]);failures.push(code.len()-1);
+                }
+            }
+            code.push(0x9d);code.extend(original);jump(&mut code,site+original.len() as u32);
+            let failure=code.len();
+            for off in failures{code[off]= (failure-off-1) as u8;}
+            code.push(0x9d);
+            if stage==2{
+                // Keep a successful output-header allocation even if input
+                // allocation failed, so cleanup can release either one.
+                code.extend([0x89,0x45,0x48]);
+            }
+            if stage>=4{code.extend([0x83,0xc4,8]);}
+            code.extend(Self::movie_allocation_cleanup_code(stage==5));
+            code
+        }
+        const MOVIE_ALLOCATION_SITES:[(u32,&'static [u8]);6]=[
+            (0x00463efa,&[0x89,0x9d,4,1,0,0]),
+            (0x00463f41,&[0x8b,0x44,0x24,0x10,0x8b,0x3d,0xac,0xc4,0x4c,0]),
+            (0x00463f6c,&[0x89,0x45,0x48,0x8b,0x55,0x44]),
+            (0x00463fc7,&[0xe8,0xca,0x23,6,0]),
+            (0x004640b5,&[0x89,0x85,0xe4,0,0,0,0x8b,0x45,0x48]),
+            (0x0046413f,&[0x89,0x45,0x10,0x8b,0x45,0x48]),
+        ];
+        pub(crate) fn install_movie_allocation_guards(&mut self)->Result<(),String>{
+            for (site,expected) in Self::MOVIE_ALLOCATION_SITES.into_iter().chain([
+                (0x00463fcc,&[0x5f,0x5e,0x5d,0x5b,0x59,0xc3][..]),
+                (0x004640b3,&[0xff,0xd7][..]),
+                (0x0046413d,&[0xff,0xd7][..]),
+                (0x00463d71,&[0x89,0x46,0x44,0x89,0x46,0x48,0x89,0x86,0xe4,0,0,0][..]),
+            ]){
+                let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("movie allocation image missing")?;
+                let off=(site-base) as usize;
+                if off.checked_add(expected.len()).is_none_or(|end|end>*len)||off%4096+expected.len()>4096||
+                   pages[off/4096]!=5||unsafe{std::slice::from_raw_parts(site as *const u8,expected.len())}!=expected{
+                    return Err("movie allocation guard signature mismatch".into());
+                }
+            }
+            let mut thunks=Vec::new();
+            for (stage,(site,original)) in Self::MOVIE_ALLOCATION_SITES.into_iter().enumerate(){
+                thunks.push(self.map_thunks(&Self::movie_allocation_guard_code(stage,site,original))?);
+            }
+            for ((site,original),thunk) in Self::MOVIE_ALLOCATION_SITES.into_iter().zip(thunks){
+                let mut patch=vec![0x90;original.len()];patch[0]=0xe9;
+                patch[1..5].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
+                let page=(site&!4095) as *mut c_void;
+                if unsafe{mprotect(page,4096,3)}!=0{return Err("movie allocation protection change failed".into());}
+                unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,patch.len());}
+                if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
+            }
+            Ok(())
+        }
         // Both retail movie update paths truncate dwRate/dwScale to integer
         // FPS. Use the original stream header fraction, and bypass playback
         // when initialization never published the active video controller.
@@ -6846,6 +6944,40 @@ recoil_timer_layout_end:
         for (site,_) in signatures.into_iter().take(4){
             assert_eq!(memory.read_bytes(site,1).unwrap(),[0xe9]);
         }
+    }
+
+
+    #[test]
+    fn movie_allocation_guards_release_partial_state_and_end_only_after_begin(){
+        let base=0x00463000u32;
+        let mut image=vec![0u8;8192];
+        for (site,bytes) in LiveMemory::MOVIE_ALLOCATION_SITES.into_iter().chain([
+            (0x00463fcc,&[0x5f,0x5e,0x5d,0x5b,0x59,0xc3][..]),
+            (0x004640b3,&[0xff,0xd7][..]),(0x0046413d,&[0xff,0xd7][..]),
+            (0x00463d71,&[0x89,0x46,0x44,0x89,0x46,0x48,0x89,0x86,0xe4,0,0,0][..]),
+        ]){
+            let off=(site-base) as usize;image[off..off+bytes.len()].copy_from_slice(bytes);
+        }
+        for stage in 1..6{
+            let (site,original)=LiveMemory::MOVIE_ALLOCATION_SITES[stage];
+            let code=LiveMemory::movie_allocation_guard_code(stage,site,original);
+            let cleanup=LiveMemory::movie_allocation_cleanup_code(stage==5);
+            assert!(code.ends_with(&cleanup));
+            assert_eq!(cleanup.windows(5).any(|w|w==[0x68,0x0e,0x40,0,0]),stage==5);
+            assert!(cleanup.ends_with(&[0x68,0xcc,0x3f,0x46,0,0xc3]));
+            if stage>=4{assert_eq!(&code[code.len()-cleanup.len()-3..code.len()-cleanup.len()],&[0x83,0xc4,8]);}
+        }
+        {
+            let mut m=LiveMemory::default();
+            let mut bad=image.clone();bad[(0x0046413d-base) as usize]=0;
+            m.map_image(base,&bad,&[5,5]).unwrap();
+            assert!(m.install_movie_allocation_guards().is_err());
+            assert_eq!(m.read_bytes(0x00463efa,6).unwrap().as_slice(),LiveMemory::MOVIE_ALLOCATION_SITES[0].1);
+        }
+        let mut m=LiveMemory::default();
+        m.map_image(base,&image,&[5,5]).unwrap();
+        m.install_movie_allocation_guards().unwrap();
+        for (site,_) in LiveMemory::MOVIE_ALLOCATION_SITES{assert_eq!(m.read_bytes(site,1).unwrap(),[0xe9]);}
     }
 
     #[test]
