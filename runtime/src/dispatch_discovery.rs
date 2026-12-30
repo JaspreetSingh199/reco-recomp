@@ -1427,6 +1427,51 @@ fn read_guest_string_raw(io: &dyn GuestIo, address: u32) -> Result<String, Dispa
     Ok(String::from_utf8_lossy(&read_guest_c_string_bytes(io, address)?).into_owned())
 }
 
+// MESSAGE_RESOURCE_DATA offsets and lengths are confined to the resource
+// directory's reported size, including entries preceding the desired ID.
+fn read_message_table_entry(io:&dyn GuestIo,data:u32,size:u32,id:u32)
+    ->Result<Option<Vec<u8>>,DispatchError>{
+    let invalid=||DispatchError::GuestIo("invalid message resource bounds".into());
+    let addr=|offset:u32,length:u32|->Result<u32,DispatchError>{
+        if offset.checked_add(length).is_none_or(|end|end>size){return Err(invalid());}
+        let p=data.checked_add(offset).ok_or_else(invalid)?;
+        p.checked_add(length).ok_or_else(invalid)?;
+        Ok(p)
+    };
+    let count=io_u32(io,addr(0,4)?)?;
+    if count>65536{return Err(invalid());}
+    let table_end=4+count*12;
+    addr(0,table_end)?;
+    for index in 0..count{
+        let block=addr(4+index*12,12)?;
+        let low=io_u32(io,block)?;
+        let high=io_u32(io,block+4)?;
+        if low>high{return Err(invalid());}
+        if id<low || id>high{continue;}
+        let mut offset=io_u32(io,block+8)?;
+        if offset<table_end{return Err(invalid());}
+        for current in low..=id{
+            let entry=addr(offset,4)?;
+            let length=u32::from(io_u16(io,entry)?);
+            let flags=io_u16(io,entry+2)?;
+            if length<4{return Err(invalid());}
+            addr(offset,length)?;
+            if current==id{
+                let bytes=io.read_bytes(entry+4,(length-4) as usize).map_err(DispatchError::GuestIo)?;
+                if bytes.len()!=(length-4) as usize{return Err(invalid());}
+                let text=if flags&1!=0{
+                    if bytes.len()%2!=0{return Err(invalid());}
+                    bytes.chunks_exact(2).map(|p|u16::from_le_bytes([p[0],p[1]]))
+                        .take_while(|&u|u!=0).map(|u|if u<=0x7f{u as u8}else{b'?'}).collect()
+                }else{bytes.into_iter().take_while(|&b|b!=0).collect()};
+                return Ok(Some(text));
+            }
+            offset=offset.checked_add(length).ok_or_else(invalid)?;
+        }
+    }
+    Ok(None)
+}
+
 fn format_message_inserts(
     text: &[u8], flags: u32,
     mut insert: impl FnMut(u32, &[u8]) -> Result<Vec<u8>, DispatchError>,
@@ -12007,94 +12052,50 @@ impl GuestCallRegistry {
                         "FormatMessageA flags {flags:#x} source {source:#x} unsupported"
                     )));
                 }
-                let Some((data_rva, _)) =
+                let Some((data_rva,size)) =
                     find_pe_resource(io, source, &ResourceKey::Id(11), &ResourceKey::Id(1))?
                 else {
+                    crt.last_error=317; // ERROR_MR_MID_NOT_FOUND
                     return Ok(ProviderReturn::U32(0));
                 };
-                let data = source
-                    .checked_add(data_rva)
-                    .ok_or_else(|| DispatchError::GuestIo("message table overflow".into()))?;
-                let block_count = io_u32(io, data)?;
-                if block_count > 65536 {
-                    return Err(DispatchError::GuestIo("message table too large".into()));
+                let data=source.checked_add(data_rva)
+                    .ok_or_else(||DispatchError::GuestIo("message table overflow".into()))?;
+                let text=match read_message_table_entry(io,data,size,message_id){
+                    Ok(Some(text))=>text,
+                    Ok(None)=>{crt.last_error=317;return Ok(ProviderReturn::U32(0));},
+                    Err(_)=>{crt.last_error=13;return Ok(ProviderReturn::U32(0));},
+                };
+                let bytes = format_message_inserts(&text, flags, |index, spec| {
+            if arguments == 0 {
+                return Err(DispatchError::GuestIo("missing FormatMessage arguments".into()));
+            }
+            let base = if flags & 0x2000 != 0 { arguments } else { io_u32(io, arguments)? };
+            let slot = base.checked_add((index - 1) * 4)
+                .ok_or_else(|| DispatchError::GuestIo("FormatMessage argument overflow".into()))?;
+            let value = io_u32(io, slot)?;
+            if spec.is_empty() || spec == b"s" {
+                if value == 0 { Ok(b"(null)".to_vec()) }
+                else { read_guest_c_string_bytes(io, value) }
+            } else {
+                format_message_number(value, spec)
+            }
+        })?;
+                if buffer_out==0 {
+                    crt.last_error=87;
+                    return Ok(ProviderReturn::U32(0));
                 }
-                let mut entry_va = None;
-                for index in 0..block_count {
-                    let block = data
-                        .checked_add(4 + index * 12)
-                        .ok_or_else(|| DispatchError::GuestIo("message block overflow".into()))?;
-                    let low = io_u32(io, block)?;
-                    let high = io_u32(io, block + 4)?;
-                    if message_id >= low && message_id <= high {
-                        let offset = io_u32(io, block + 8)?;
-                        let mut cursor = data.checked_add(offset).ok_or_else(|| {
-                            DispatchError::GuestIo("message entry overflow".into())
-                        })?;
-                        for id in low..=message_id {
-                            let length = u32::from(io_u16(io, cursor)?) as usize;
-                            let entry_flags = io_u16(io, cursor + 2)?;
-                            if id == message_id {
-                                if length < 4 || length > 65535 {
-                                    return Err(DispatchError::GuestIo(
-                                        "invalid message entry length".into(),
-                                    ));
-                                }
-                                let text_bytes = io
-                                    .read_bytes(cursor + 4, length - 4)
-                                    .map_err(DispatchError::GuestIo)?;
-                                let text = if entry_flags & 1 != 0 {
-                                    text_bytes.chunks_exact(2)
-                                        .map(|p| u16::from_le_bytes([p[0], p[1]]))
-                                        .take_while(|&u| u != 0)
-                                        .map(|u| if u <= 0x7f { u as u8 } else { b'?' })
-                                        .collect::<Vec<_>>()
-                                } else {
-                                    text_bytes.into_iter().take_while(|&b| b != 0).collect()
-                                };
-                                let bytes = format_message_inserts(&text, flags, |index, spec| {
-                                    if arguments == 0 {
-                                        return Err(DispatchError::GuestIo("missing FormatMessage arguments".into()));
-                                    }
-                                    let base = if flags & 0x2000 != 0 { arguments } else { io_u32(io, arguments)? };
-                                    let slot = base.checked_add((index - 1) * 4)
-                                        .ok_or_else(|| DispatchError::GuestIo("FormatMessage argument overflow".into()))?;
-                                    let value = io_u32(io, slot)?;
-                                    if spec.is_empty() || spec == b"s" {
-                                        if value == 0 { Ok(b"(null)".to_vec()) }
-                                        else { read_guest_c_string_bytes(io, value) }
-                                    } else {
-                                        format_message_number(value, spec)
-                                    }
-                                })?;
-                                let bytes = bytes.as_slice();
-                                if flags & 0x100 != 0 {
-                                    if buffer_out==0{
-                                        crt.last_error=87;
-                                        return Ok(ProviderReturn::U32(0));
-                                    }
-                                    publish_format_message_buffer(io,buffer_out,buffer_size,bytes)?;
-                                } else {
-                                    if buffer_out == 0 || buffer_size == 0 {
-                                        return Ok(ProviderReturn::U32(0));
-                                    }
-                                    let copy = bytes.len().min(buffer_size.saturating_sub(1));
-                                    io.write_bytes(buffer_out, &bytes[..copy])
-                                        .map_err(DispatchError::GuestIo)?;
-                                    io.write_bytes(buffer_out + copy as u32, &[0])
-                                        .map_err(DispatchError::GuestIo)?;
-                                }
-                                return Ok(ProviderReturn::U32(bytes.len() as u32));
-                            }
-                            cursor = cursor.checked_add(length as u32).ok_or_else(|| {
-                                DispatchError::GuestIo("message entry overflow".into())
-                            })?;
-                        }
-                        entry_va = Some(cursor);
+                if flags&0x100!=0 {
+                    publish_format_message_buffer(io,buffer_out,buffer_size,&bytes)?;
+                }else{
+                    if buffer_size<=bytes.len(){
+                        crt.last_error=122;
+                        return Ok(ProviderReturn::U32(0));
                     }
+                    let mut terminated=bytes.clone();
+                    terminated.push(0);
+                    io.write_bytes(buffer_out,&terminated).map_err(DispatchError::GuestIo)?;
                 }
-                let _ = entry_va;
-                Ok(ProviderReturn::U32(0))
+                Ok(ProviderReturn::U32(bytes.len() as u32))
             }
             InternalProvider::KernelGetLogicalDriveStringsA => {
                 let size = frame.arguments[0] as usize;
@@ -22827,6 +22828,59 @@ mod injected_command_tests {
         io.write_u32(0x100+140,0x0040_3b0e).unwrap();
         assert_eq!(create(&mut crt,&mut io),(-18,9));
         assert_eq!(io.read_u32(object+0x284).unwrap(),401);
+    }
+
+    #[test]
+    fn signal_lost_message_provider_respects_resource_size_and_missing_entries(){
+        let mut crt=CrtState::default();
+        let mut io=DdrawTestIo::new(0x4000);
+        let base=0x1000u32;
+        // Synthetic PE32 message resource: type 11, name 1, language 0,
+        // two entries including retail briefing ID 0x110.
+        io.write_u32(base+0x3c,0x80).unwrap();
+        io.write_bytes(base+0x98,&0x10bu16.to_le_bytes()).unwrap();
+        io.write_u32(base+0x98+112,0x200).unwrap();
+        let root=base+0x200;
+        for (offset,id,next) in [(0,11,0x80000020),(0x20,1,0x80000040),(0x40,0,0x60)]{
+            io.write_bytes(root+offset+14,&1u16.to_le_bytes()).unwrap();
+            io.write_u32(root+offset+16,id).unwrap();
+            io.write_u32(root+offset+20,next).unwrap();
+        }
+        io.write_u32(root+0x60,0x300).unwrap();
+        let data=base+0x300;
+        let mut resource=Vec::new();
+        for word in [1u32,0x10f,0x110,16]{resource.extend_from_slice(&word.to_le_bytes());}
+        for msg in [&b"Previous\0"[..],&b"Synthetic status\r\n\0"[..]]{
+            resource.extend_from_slice(&((4+msg.len()) as u16).to_le_bytes());
+            resource.extend_from_slice(&0u16.to_le_bytes());
+            resource.extend_from_slice(msg);
+        }
+        io.write_u32(root+0x64,resource.len() as u32).unwrap();
+        io.write_bytes(data,&resource).unwrap();
+        let mut registry=GuestCallRegistry::new();
+        register_bootstrap_kernel32(&mut registry).unwrap();
+        let identity=ImportIdentity::new("KERNEL32.dll",ImportSymbol::Name("FormatMessageA".into()));
+        let target=registry.target_address(&identity).unwrap();
+        let mut frame=GuestCallFrame{return_address:0,ecx:0,argument_base:0,
+            arguments:vec![0x900,base,0x110,0,0x80,256,0]};
+        assert_eq!(registry.invoke_with_io(&identity,target,&frame,&mut crt,&mut io).unwrap(),ProviderReturn::U32(18));
+        let p=io.read_u32(0x80).unwrap();
+        assert_eq!(io.read_bytes(p,19).unwrap(),b"Synthetic status\r\n\0");
+        io.free(p).unwrap();
+        io.write_u32(0x80,0x12345678).unwrap();
+        frame.arguments[2]=0x111;
+        assert_eq!(registry.invoke_with_io(&identity,target,&frame,&mut crt,&mut io).unwrap(),ProviderReturn::U32(0));
+        assert_eq!(crt.last_error,317);
+        frame.arguments[2]=0x110;
+        io.write_u32(root+0x64,resource.len() as u32-1).unwrap();
+        assert_eq!(registry.invoke_with_io(&identity,target,&frame,&mut crt,&mut io).unwrap(),ProviderReturn::U32(0));
+        assert_eq!(crt.last_error,13);
+        assert_eq!(io.read_u32(0x80).unwrap(),0x12345678);
+        assert!(io.allocations.is_empty());
+        // A malformed preceding entry must never be skipped.
+        io.write_u32(root+0x64,resource.len() as u32).unwrap();
+        io.write_bytes(data+16,&2u16.to_le_bytes()).unwrap();
+        assert!(read_message_table_entry(&io,data,resource.len() as u32,0x110).is_err());
     }
 
     #[test]
