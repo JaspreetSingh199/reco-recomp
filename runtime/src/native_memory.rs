@@ -1515,6 +1515,210 @@ recoil_text_button_end:
     .popsection
 "#);
 
+
+    // The shared button binder finishes all four label-state vectors before
+    // the alternate class derives its cached hit rectangle. Move text-only
+    // controls here, not in the later bitmap postbind transaction.
+    core::arch::global_asm!(r#"
+    .pushsection .text.recoil_text_layout,"ax",@progbits
+    .global recoil_text_layout_start
+    .global recoil_text_layout_entry
+    .global recoil_text_layout_end
+recoil_text_layout_start:
+.Ltl_core:
+    push ebp
+    mov ebp,esp
+    push ebx
+    push esi
+    push edi
+    sub esp,416
+    mov esi,ecx
+    mov eax,[esi]
+    cmp dword ptr [eax+0x80],0x00404e80
+    jne .Ltl_done
+    cmp dword ptr [eax+0x7c],0x004b59f0
+    je .Ltl_check
+    cmp dword ptr [eax+0x7c],0x004b8850
+    jne .Ltl_done
+.Ltl_check:
+    // No bitmap, alternate-state bitmap or independently restored area.
+    mov eax,[esi+0x3c]
+    or eax,[esi+0xdc]
+    or eax,[esi+0xe0]
+    or eax,[esi+0xe4]
+    or eax,[esi+0xf4]
+    or eax,[esi+0x1c]
+    jnz .Ltl_done
+    mov dword ptr [ebp-16],0
+    mov dword ptr [ebp-20],0x110
+.Ltl_vector:
+    mov eax,[ebp-20]
+    mov ebx,[esi+eax]
+    mov edx,[esi+eax+4]
+    cmp ebx,edx
+    je .Ltl_next_vector
+    test ebx,ebx
+    jz .Ltl_done
+    cmp edx,[esi+eax+8]
+    ja .Ltl_done
+    sub edx,ebx
+    jbe .Ltl_done
+    test edx,3
+    jnz .Ltl_done
+    cmp edx,128
+    ja .Ltl_done
+    add edx,ebx
+    mov [ebp-24],edx
+.Ltl_label:
+    mov edi,[ebx]
+    test edi,edi
+    jz .Ltl_done
+    cmp dword ptr [edi],0x004cd388
+    jne .Ltl_done
+    cmp dword ptr [edi+0x278],0
+    jne .Ltl_done
+    cmp dword ptr [edi+0x1c],0
+    jne .Ltl_done
+    cmp dword ptr [edi+0x270],0
+    je .Ltl_measure
+    mov ecx,edi
+    mov eax,[edi]
+    call dword ptr [eax+0x90]
+    cmp dword ptr [edi+0x270],0
+    jne .Ltl_done
+.Ltl_measure:
+    mov ecx,[ebp-16]
+    cmp ecx,32
+    jae .Ltl_done
+    lea edx,[ebp-428]
+.Ltl_unique:
+    test ecx,ecx
+    jz .Ltl_record
+    cmp [edx],edi
+    je .Ltl_done
+    add edx,12
+    dec ecx
+    jmp .Ltl_unique
+.Ltl_record:
+    mov [edx],edi
+    mov [ebp-28],edx
+    mov ecx,[edi+0x14]
+    cmp ecx,-4096
+    jl .Ltl_done
+    cmp ecx,4096
+    jg .Ltl_done
+    mov edx,[edi+0x18]
+    cmp edx,-4096
+    jl .Ltl_done
+    cmp edx,4096
+    jg .Ltl_done
+    .byte 0xb8
+    .global recoil_text_layout_coords
+recoil_text_layout_coords:
+    .long 0
+    call eax
+    mov ecx,[ebp-28]
+    mov [ecx+4],eax
+    mov [ecx+8],edx
+    mov ecx,[edi+0x25c]
+    test ecx,ecx
+    jle .Ltl_done
+    mov [ebp-32],ecx
+    cmp dword ptr [edi+0x144],0
+    je .Ltl_left
+    cmp dword ptr [edi+0x144],1
+    jne .Ltl_right
+    shr ecx,1
+    jmp .Ltl_offset
+.Ltl_right:
+    cmp dword ptr [edi+0x144],2
+    jne .Ltl_done
+.Ltl_offset:
+    sub eax,ecx
+    jo .Ltl_done
+.Ltl_left:
+    test eax,eax
+    js .Ltl_done
+    add eax,[ebp-32]
+    jo .Ltl_done
+    .byte 0x3d
+    .global recoil_text_layout_width
+recoil_text_layout_width:
+    .long 640
+    ja .Ltl_done
+    test edx,edx
+    js .Ltl_done
+    mov ecx,[edi+0x260]
+    test ecx,ecx
+    jle .Ltl_done
+    add edx,ecx
+    jo .Ltl_done
+    .byte 0x81,0xfa
+    .global recoil_text_layout_height
+recoil_text_layout_height:
+    .long 480
+    ja .Ltl_done
+    inc dword ptr [ebp-16]
+    add ebx,4
+    cmp ebx,[ebp-24]
+    jb .Ltl_label
+.Ltl_next_vector:
+    add dword ptr [ebp-20],16
+    cmp dword ptr [ebp-20],0x150
+    jb .Ltl_vector
+    // All states must fit before moving any label.
+    lea edi,[ebp-428]
+    mov ebx,[ebp-16]
+.Ltl_publish:
+    test ebx,ebx
+    jz .Ltl_done
+    mov ecx,[edi]
+    mov eax,[ecx]
+    push dword ptr [edi+8]
+    push dword ptr [edi+4]
+    call dword ptr [eax+0xc]
+    add edi,12
+    dec ebx
+    jmp .Ltl_publish
+.Ltl_done:
+    add esp,416
+    pop edi
+    pop esi
+    pop ebx
+    pop ebp
+    ret
+recoil_text_layout_entry:
+    // Stack is still the verified original binder frame. Restrict entry
+    // to the custom-screen binder or its alternate cached-hit subclass.
+    cmp dword ptr [esp+0x40],0x004ba0a2
+    je .Ltl_apply
+    cmp dword ptr [esp+0x40],0x004b8865
+    jne .Ltl_tail
+    // The alternate class may provide an explicit rectangle instead of
+    // measured bounds. Keep that custom layout intact until its offsets
+    // can be transformed together with the label geometry.
+    mov ecx,[esp+0x44]
+    test ecx,ecx
+    jz .Ltl_tail
+    mov edx,0x004e4770
+    mov eax,0x0048cf70
+    call eax
+    test eax,eax
+    jnz .Ltl_tail
+.Ltl_apply:
+    mov ecx,edi
+    call .Ltl_core
+.Ltl_tail:
+    mov ecx,[esp+0x34]
+    pop ebx
+    pop ebp
+    pop edi
+    push 0x004b6fa8
+    ret
+recoil_text_layout_end:
+    .popsection
+"#);
+
     // Shared left-anchored 640x480 custom-screen layout. The original
     // vertical origin centers the logical canvas; scale around the same
     // center rather than multiplying the display-relative margin.
@@ -3062,7 +3266,7 @@ recoil_timer_layout_end:
                 unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,patch.len());}
             }
             for page in pages{if unsafe{mprotect(page as *mut c_void,4096,5)}!=0{std::process::abort();}}
-            Ok(())
+            self.install_text_only_layout(scale,width,height)
         }
 
         fn menu_button_code(scale:u32,width:u32,height:u32,group:u32,layout:u32)->Result<Vec<u8>,String>{
@@ -3154,6 +3358,48 @@ recoil_timer_layout_end:
                 unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,6);}
             }
             for page in pages{if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}}
+            Ok(())
+        }
+
+        fn text_layout_code(width:u32,height:u32,layout:u32)->Result<(Vec<u8>,u32),String>{
+            unsafe extern "C" {
+                static recoil_text_layout_start:u8;static recoil_text_layout_end:u8;
+                static recoil_text_layout_entry:u8;static recoil_text_layout_coords:u8;
+                static recoil_text_layout_width:u8;static recoil_text_layout_height:u8;
+            }
+            if width==0||height==0||layout==0{return Err("text layout parameters".into());}
+            let start=core::ptr::addr_of!(recoil_text_layout_start) as usize;
+            let end=core::ptr::addr_of!(recoil_text_layout_end) as usize;
+            let len=end.checked_sub(start).ok_or("text layout thunk bounds")?;
+            let entry=(core::ptr::addr_of!(recoil_text_layout_entry) as usize).checked_sub(start).ok_or("text layout entry")?;
+            if len==0||len>4096||entry>=len{return Err("text layout thunk size".into());}
+            let mut code=unsafe{std::slice::from_raw_parts(start as *const u8,len)}.to_vec();
+            for (symbol,value) in [(core::ptr::addr_of!(recoil_text_layout_coords),layout),
+                (core::ptr::addr_of!(recoil_text_layout_width),width),(core::ptr::addr_of!(recoil_text_layout_height),height)]{
+                let off=(symbol as usize).checked_sub(start).ok_or("text layout operand")?;
+                code.get_mut(off..off+4).ok_or("text layout operand bounds")?.copy_from_slice(&value.to_le_bytes());
+            }
+            Ok((code,entry as u32))
+        }
+        fn install_text_only_layout(&mut self,scale:u32,width:u32,height:u32)->Result<(),String>{
+            if !Self::menu_canvas_fits(scale,width,height){return Ok(());}
+            let site=0x004b6fa1u32;
+            let expected=[0x8b,0x4c,0x24,0x34,0x5b,0x5d,0x5f];
+            let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("text layout image missing")?;
+            let off=(site-base) as usize;
+            if off+7>*len||off%4096>4089||pages[off/4096]!=5||
+                unsafe{std::slice::from_raw_parts(site as *const u8,7)}!=expected.as_slice(){
+                return Err("text layout binder signature mismatch".into());
+            }
+            let layout=self.map_thunks(&Self::menu_layout_code(scale,width,height)?)?;
+            let (code,entry)=Self::text_layout_code(width,height,layout)?;
+            let thunk=self.map_thunks(&code)?;
+            let mut patch=[0xe9,0,0,0,0,0x90,0x90];
+            patch[1..5].copy_from_slice(&thunk.wrapping_add(entry).wrapping_sub(site+5).to_le_bytes());
+            let page=(site&!4095) as *mut c_void;
+            if unsafe{mprotect(page,4096,3)}!=0{return Err("text layout code protection failed".into());}
+            unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,7);}
+            if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
             Ok(())
         }
 
@@ -4479,6 +4725,41 @@ recoil_timer_layout_end:
         assert_eq!(&label[0x14/4..0x1c/4],&[12,20]);
         assert_eq!(&object[0xcc/4..0xdc/4],&[10,20,14,22]);
         REFRESH.with(|v|assert_eq!(v.get(),6));
+    }
+
+    #[test]
+    fn text_only_menu_labels_share_canvas_and_commit_all_states(){
+        extern "thiscall" fn set_position(p:u32,x:i32,y:i32){
+            let o=unsafe{std::slice::from_raw_parts_mut(p as *mut i32,0x2c0/4)};
+            o[0x14/4]=x;o[0x18/4]=y;
+        }
+        let mut m=LiveMemory::default();
+        let mut page=vec![0u8;4096];
+        page[0x388+0xc..0x388+0x10].copy_from_slice(&(set_position as *const () as u32).to_le_bytes());
+        m.map_image(0x004cd000,&page,&[1]).unwrap();
+        let mut vt=[0u32;33];vt[0x7c/4]=0x004b59f0;vt[0x80/4]=0x00404e80;
+        let mut obj=[0u32;0x17c/4];obj[0]=vt.as_ptr() as u32;
+        let mut a=[0u32;0x2c0/4];a[0]=0x004cd388;a[0x14/4]=120;a[0x18/4]=400;
+        a[0x25c/4]=30;a[0x260/4]=12;a[0x144/4]=2;
+        let mut b=a;b[0x14/4]=150;b[0x18/4]=420;b[0x144/4]=1;b[0x25c/4]=31;
+        let va=[a.as_mut_ptr() as u32];let vb=[b.as_mut_ptr() as u32];
+        for (off,ptr) in [(0x110,va.as_ptr() as u32),(0x140,vb.as_ptr() as u32)]{
+            obj[off/4]=ptr;obj[off/4+1]=ptr+4;obj[off/4+2]=ptr+4;
+        }
+        let layout=m.map_thunks(&LiveMemory::menu_layout_code(200,1920,1080).unwrap()).unwrap();
+        let (code,_)=LiveMemory::text_layout_code(1920,1080,layout).unwrap();
+        let run:extern "fastcall" fn(u32)=unsafe{std::mem::transmute(m.map_thunks(&code).unwrap())};
+        b[0x25c/4]=1000;
+        run(obj.as_mut_ptr() as u32);
+        assert_eq!(&a[0x14/4..0x1c/4],&[120,400]);
+        assert_eq!(&b[0x14/4..0x1c/4],&[150,420]);
+        b[0x25c/4]=31;
+        run(obj.as_mut_ptr() as u32);
+        assert_eq!(&a[0x14/4..0x1c/4],&[240,260]);
+        assert_eq!(&b[0x14/4..0x1c/4],&[300,300]);
+        obj[0xe0/4]=1; // Mixed bitmap states belong to the bitmap transaction.
+        run(obj.as_mut_ptr() as u32);
+        assert_eq!(&a[0x14/4..0x1c/4],&[240,260]);
     }
 
     #[test]
