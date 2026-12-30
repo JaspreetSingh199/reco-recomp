@@ -843,6 +843,200 @@ recoil_ui_group_free:
 recoil_ui_group_end:
     .popsection
 "#);
+    // NANITE has three visual objects sharing exactly one owned image.
+    // Perform the original binding first, then resize the owner once and
+    // transform measured child positions and the root RECT together.
+    core::arch::global_asm!(r#"
+    .pushsection .text.recoil_nanite,"ax",@progbits
+    .global recoil_nanite_start
+    .global recoil_nanite_end
+recoil_nanite_start:
+    push ebp
+    mov ebp, esp
+    push ebx
+    push esi
+    push edi
+    sub esp, 68
+    mov [ebp-16], ecx
+    push dword ptr [ebp+8]
+    .byte 0xb8
+    .global recoil_nanite_init
+recoil_nanite_init:
+    .long 0x0040f2e0
+    call eax
+    mov [ebp-20], eax
+    mov esi, [ebp-16]
+    cmp dword ptr [esi], 0x004ce870
+    jne .Lnanite_done
+    cmp dword ptr [esi+0x1c], 0
+    jne .Lnanite_done
+    lea edi, [esi+0x3c]
+    cmp dword ptr [edi+0x34], 1
+    jne .Lnanite_done
+    mov eax, [edi+0x3c]
+    test eax, eax
+    jz .Lnanite_done
+    mov [ebp-32], eax
+    mov ecx, 3
+.Lnanite_children:
+    cmp dword ptr [edi], 0x004d3428
+    jne .Lnanite_done
+    cmp [edi+0x3c], eax
+    jne .Lnanite_done
+    cmp dword ptr [edi+0x38], 0
+    jne .Lnanite_done
+    cmp dword ptr [edi+0x48], 0
+    jne .Lnanite_done
+    cmp ecx, 3
+    je .Lnanite_child_next
+    cmp dword ptr [edi+0x34], 0
+    jne .Lnanite_done
+.Lnanite_child_next:
+    add edi, 0xbc
+    dec ecx
+    jnz .Lnanite_children
+    // Screen delta is render width minus 640, as set by 40f94d.
+    .byte 0xa1
+    .global recoil_nanite_delta
+recoil_nanite_delta:
+    .long 0x004e61f0
+    cmp eax, -640
+    jl .Lnanite_done
+    cmp eax, 4096
+    jg .Lnanite_done
+    cdq
+    sub eax, edx
+    sar eax, 1
+    add eax, 320
+    mov [ebp-24], eax
+    .byte 0xbb
+    .global recoil_nanite_scale
+recoil_nanite_scale:
+    .long 100
+    // Precompute all coordinates before any pixel allocation.
+    mov edi, esi
+    lea esi, [ebp-80]
+    mov ecx, 4
+.Lnanite_positions:
+    mov eax, [edi+0x14]
+    sub eax, [ebp-24]
+    call .Lnanite_round
+    jc .Lnanite_done
+    add eax, [ebp-24]
+    mov [esi], eax
+    mov eax, [edi+0x18]
+    call .Lnanite_round
+    jc .Lnanite_done
+    mov [esi+4], eax
+    add esi, 8
+    cmp ecx, 4
+    jne .Lnanite_next_child
+    add edi, 0x3c
+    jmp .Lnanite_next_position
+.Lnanite_next_child:
+    add edi, 0xbc
+.Lnanite_next_position:
+    dec ecx
+    jnz .Lnanite_positions
+    mov edi, [ebp-16]
+    mov eax, [edi+0x20]
+    cmp eax, [edi+0x28]
+    jge .Lnanite_done
+    mov eax, [edi+0x24]
+    cmp eax, [edi+0x2c]
+    jge .Lnanite_done
+    lea edi, [edi+0x20]
+    lea esi, [ebp-48]
+    mov ecx, 4
+.Lnanite_rect:
+    mov eax, [edi]
+    test ecx, 1
+    jnz .Lnanite_y
+    sub eax, [ebp-24]
+.Lnanite_y:
+    call .Lnanite_round
+    jc .Lnanite_done
+    test ecx, 1
+    jnz .Lnanite_rect_store
+    add eax, [ebp-24]
+.Lnanite_rect_store:
+    mov [esi], eax
+    add esi, 4
+    add edi, 4
+    dec ecx
+    jnz .Lnanite_rect
+    mov edi, [ebp-32]
+    mov eax, [edi+16]
+    mov [ebp-28], eax
+    mov ecx, edi
+    .byte 0xb8
+    .global recoil_nanite_resize
+recoil_nanite_resize:
+    .long 0
+    call eax
+    mov eax, [edi+16]
+    cmp eax, [ebp-28]
+    je .Lnanite_done
+    // One backing allocation changed; all references retain their header.
+    mov esi, [ebp-16]
+    lea edi, [ebp-80]
+    mov ebx, 4
+.Lnanite_publish:
+    mov ecx, esi
+    push dword ptr [edi+4]
+    push dword ptr [edi]
+    mov eax, [ecx]
+    call dword ptr [eax+0x0c]
+    add edi, 8
+    cmp ebx, 4
+    jne .Lnanite_publish_child
+    add esi, 0x3c
+    jmp .Lnanite_publish_next
+.Lnanite_publish_child:
+    add esi, 0xbc
+.Lnanite_publish_next:
+    dec ebx
+    jnz .Lnanite_publish
+    lea eax, [ebp-48]
+    push eax
+    push 0
+    mov ecx, [ebp-16]
+    mov eax, [ecx]
+    call dword ptr [eax+0x18]
+.Lnanite_done:
+    mov eax, [ebp-20]
+    add esp, 68
+    pop edi
+    pop esi
+    pop ebx
+    pop ebp
+    ret 4
+.Lnanite_round:
+    cmp eax, -4096
+    jl .Lnanite_bad_coord
+    cmp eax, 4096
+    jg .Lnanite_bad_coord
+    imul eax, ebx
+    test eax, eax
+    js .Lnanite_negative
+    add eax, 50
+    jmp .Lnanite_div
+.Lnanite_negative:
+    sub eax, 50
+.Lnanite_div:
+    push ecx
+    mov ecx, 100
+    cdq
+    idiv ecx
+    pop ecx
+    clc
+    ret
+.Lnanite_bad_coord:
+    stc
+    ret
+recoil_nanite_end:
+    .popsection
+"#);
     // SHIELD's three bind calls share one initializer stack frame. Its
     // final local dword is unused until the gauge writes its output RECT.
     // Use that caller-owned slot to carry the committed image DPI between
@@ -1488,6 +1682,52 @@ recoil_timer_layout_end:
             for page in pages{
                 if unsafe{mprotect(page as *mut c_void,4096,5)}!=0{std::process::abort();}
             }
+            Ok(())
+        }
+
+        fn nanite_code(scale:u32,resize:u32,overrides:Option<[u32;2]>)->Result<Vec<u8>,String>{
+            unsafe extern "C" {
+                static recoil_nanite_start:u8;static recoil_nanite_end:u8;
+                static recoil_nanite_init:u8;static recoil_nanite_delta:u8;
+                static recoil_nanite_scale:u8;static recoil_nanite_resize:u8;
+            }
+            if !(101..=300).contains(&scale)||resize==0{return Err("nanite parameters".into());}
+            let start=core::ptr::addr_of!(recoil_nanite_start) as usize;
+            let end=core::ptr::addr_of!(recoil_nanite_end) as usize;
+            let len=end.checked_sub(start).ok_or("nanite thunk bounds")?;
+            if len==0||len>4096{return Err("nanite thunk size".into());}
+            let mut code=unsafe{std::slice::from_raw_parts(start as *const u8,len)}.to_vec();
+            let [init,delta]=overrides.unwrap_or([0x0040f2e0,0x004e61f0]);
+            if init==0||delta==0{return Err("nanite targets".into());}
+            for (symbol,value) in [(core::ptr::addr_of!(recoil_nanite_init),init),
+                (core::ptr::addr_of!(recoil_nanite_delta),delta),
+                (core::ptr::addr_of!(recoil_nanite_scale),scale),
+                (core::ptr::addr_of!(recoil_nanite_resize),resize)] {
+                let offset=(symbol as usize).checked_sub(start).ok_or("nanite operand")?;
+                code.get_mut(offset..offset.checked_add(4).ok_or("nanite operand overflow")?)
+                    .ok_or("nanite operand bounds")?.copy_from_slice(&value.to_le_bytes());
+            }
+            Ok(code)
+        }
+        pub(crate) fn install_nanite_ui_scale(&mut self,scale:u32)->Result<(),String>{
+            if scale==100{return Ok(());}
+            let site=0x00410331u32;
+            let expected=[0xe8,0xaa,0xef,0xff,0xff];
+            let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("nanite image missing")?;
+            let off=(site-base) as usize;
+            if off+5>*len||off%4096>4091||pages[off/4096]!=5||
+                unsafe{std::slice::from_raw_parts(site as *const u8,5)}!=expected.as_slice(){
+                return Err("nanite call signature mismatch".into());
+            }
+            let identity=self.map_thunks(&[0x89,0xc8,0xc3])?;
+            let resize=self.map_thunks(&Self::font_atlas_code(scale,true,Some([identity,0x004cc5dc,0x004cc5b4]))?)?;
+            let thunk=self.map_thunks(&Self::nanite_code(scale,resize,None)?)?;
+            let mut patch=[0xe8,0,0,0,0];
+            patch[1..].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
+            let page=(site&!4095) as *mut c_void;
+            if unsafe{mprotect(page,4096,3)}!=0{return Err("nanite code protection failed".into());}
+            unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,5);}
+            if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
             Ok(())
         }
 
@@ -2430,6 +2670,71 @@ recoil_timer_layout_end:
                 if is_gauge{assert_eq!(out[3],match scale{100=>14,150=>22,200=>29,_=>unreachable!()});}
                 assert_eq!(data,before);
             }
+        }
+    }
+
+    #[test]
+    fn nanite_shared_image_scales_positions_and_rect_transactionally(){
+        extern "thiscall" fn init(_:u32,_:u32)->u32{77}
+        extern "fastcall" fn resize(p:u32)->u32{
+            let header=unsafe{std::slice::from_raw_parts_mut(p as *mut u32,14)};
+            if header[4]==0x1000{header[4]=0x2000;}
+            p
+        }
+        extern "thiscall" fn position(p:u32,x:i32,y:i32){
+            let obj=unsafe{std::slice::from_raw_parts_mut(p as *mut i32,12)};
+            obj[0x14/4]=x;obj[0x18/4]=y;
+        }
+        extern "thiscall" fn rect(p:u32,flag:u32,rect:*const [i32;4]){
+            assert_eq!(flag,0);
+            let obj=unsafe{std::slice::from_raw_parts_mut(p as *mut i32,12)};
+            obj[0x20/4..0x30/4].copy_from_slice(unsafe{&*rect});
+        }
+        let mut m=LiveMemory::default();
+        for (page,offset) in [(0x004ce000,0x870usize),(0x004d3000,0x428)]{
+            let mut bytes=vec![0u8;4096];
+            bytes[offset+0xc..offset+0x10].copy_from_slice(&(position as *const () as u32).to_le_bytes());
+            bytes[offset+0x18..offset+0x1c].copy_from_slice(&(rect as *const () as u32).to_le_bytes());
+            m.map_image(page,&bytes,&[1]).unwrap();
+        }
+        let delta=1280u32; // 1920-wide target, center 960.
+        let code=LiveMemory::nanite_code(150,resize as *const () as u32,
+            Some([init as *const () as u32,&delta as *const u32 as u32])).unwrap();
+        let run:extern "thiscall" fn(u32,u32)->u32=unsafe{std::mem::transmute(m.map_thunks(&code).unwrap())};
+        let mut image=[0u32;14];
+        image[4]=0x1000;
+        let mut root=vec![0u32;0x270/4];
+        root[0]=0x004ce870;
+        root[0x14/4]=920;root[0x18/4]=8;
+        root[0x20/4..0x30/4].copy_from_slice(&[900,4,970,24]);
+        for (i,offset) in [0x3c,0xf8,0x1b4].into_iter().enumerate(){
+            let child=&mut root[offset/4..];
+            child[0]=0x004d3428;
+            child[0x34/4]=u32::from(i==0);
+            child[0x3c/4]=image.as_mut_ptr() as u32;
+            child[0x14/4]=900+20*i as u32;
+            child[0x18/4]=10;
+        }
+        let original=root.clone();
+        // Refuse a shared header with inconsistent ownership before resizing.
+        root[(0xf8+0x34)/4]=1;
+        assert_eq!(run(root.as_mut_ptr() as u32,0),77);
+        assert_eq!(image[4],0x1000);
+        root=original.clone();
+        // Allocation failure leaves geometry and pixel pointer unchanged.
+        image[4]=0x3000;
+        assert_eq!(run(root.as_mut_ptr() as u32,0),77);
+        assert_eq!(root,original);
+        assert_eq!(image[4],0x3000);
+        image[4]=0x1000;
+        assert_eq!(run(root.as_mut_ptr() as u32,0),77);
+        assert_eq!(image[4],0x2000);
+        assert_eq!(&root[0x20/4..0x30/4],&[870,6,975,36]);
+        assert_eq!((root[0x14/4],root[0x18/4]),(900,12));
+        for (i,offset) in [0x3c,0xf8,0x1b4].into_iter().enumerate(){
+            let child=&root[offset/4..];
+            assert_eq!(child[0x3c/4],image.as_ptr() as u32);
+            assert_eq!((child[0x14/4],child[0x18/4]),(870+30*i as u32,15));
         }
     }
 
