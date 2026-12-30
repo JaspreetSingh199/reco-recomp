@@ -885,7 +885,7 @@ recoil_menu_button_start:
     push ebx
     push esi
     push edi
-    sub esp,260
+    sub esp,676
     mov esi,ecx
     mov eax,[esi]
     mov dword ptr [ebp-32],0
@@ -925,15 +925,7 @@ recoil_menu_button_start:
     jne .Lbutton_tail
     cmp dword ptr [esi+0x38],0
     jne .Lbutton_tail
-    mov eax,[esi+0x110]
-    cmp eax,[esi+0x114]
-    jne .Lbutton_tail
-    mov eax,[esi+0x120]
-    cmp eax,[esi+0x124]
-    jne .Lbutton_tail
-    mov eax,[esi+0x130]
-    cmp eax,[esi+0x134]
-    jne .Lbutton_tail
+    mov dword ptr [ebp-276],0
     mov edi,[esi+0x3c]
     test edi,edi
     jz .Lbutton_tail
@@ -1049,6 +1041,122 @@ recoil_menu_button_height:
     cmp [ebp-28],eax
     ja .Lbutton_tail
 .Lbutton_collect:
+    // Four retail label vectors (normal/pressed/rollover/disabled).
+    // Preflight positions and the actual measured, already DPI-adjusted
+    // font extents; retain the retail label objects and rendering.
+    mov [ebp-280],ebx
+    mov dword ptr [ebp-284],0x110
+.Lbutton_label_vector:
+    mov eax,[ebp-284]
+    mov edi,[esi+eax]
+    mov edx,[esi+eax+4]
+    cmp edi,edx
+    je .Lbutton_next_vector
+    // The alternate binder calculates its explicit rect from label
+    // layout; do not rescale that measured rectangle a second time.
+    cmp dword ptr [ebp-32],0
+    jne .Lbutton_tail
+    test edi,edi
+    jz .Lbutton_tail
+    cmp edx,[esi+eax+8]
+    ja .Lbutton_tail
+    sub edx,edi
+    jbe .Lbutton_tail
+    test edx,3
+    jnz .Lbutton_tail
+    cmp edx,128
+    ja .Lbutton_tail
+    add edx,edi
+    mov [ebp-288],edi
+    mov [ebp-292],edx
+.Lbutton_label:
+    mov edi,[ebp-288]
+    mov edi,[edi]
+    test edi,edi
+    jz .Lbutton_tail
+    cmp dword ptr [edi],0x004cd388
+    jne .Lbutton_tail
+    cmp dword ptr [edi+0x278],0
+    jne .Lbutton_tail
+    cmp dword ptr [edi+0x1c],0
+    jne .Lbutton_tail
+    // A dirty text object must be measured by its existing virtual
+    // routine before using the cached raster extent. It may refresh its
+    // own cache, but positions and bitmap states are not published here.
+    cmp dword ptr [edi+0x270],0
+    je .Lbutton_label_metrics
+    mov ecx,edi
+    mov eax,[edi]
+    call dword ptr [eax+0x90]
+    cmp dword ptr [edi+0x270],0
+    jne .Lbutton_tail
+.Lbutton_label_metrics:
+    mov ecx,[ebp-276]
+    cmp ecx,32
+    jae .Lbutton_tail
+    lea edx,[ebp-688]
+.Lbutton_label_unique:
+    test ecx,ecx
+    jz .Lbutton_label_record
+    cmp [edx],edi
+    je .Lbutton_tail
+    add edx,12
+    dec ecx
+    jmp .Lbutton_label_unique
+.Lbutton_label_record:
+    mov [edx],edi
+    mov [ebp-296],edx
+    mov eax,[edi+0x14]
+    sub eax,[esi+0x14]
+    jo .Lbutton_tail
+    cmp eax,[ebp-16]
+    ja .Lbutton_tail
+    imul eax,[ebp-280]
+    add eax,50
+    xor edx,edx
+    mov ecx,100
+    div ecx
+    add eax,[ebp-52]
+    jc .Lbutton_tail
+    mov edx,[ebp-296]
+    mov [edx+4],eax
+    mov edx,[edi+0x25c]
+    test edx,edx
+    js .Lbutton_tail
+    add eax,edx
+    jc .Lbutton_tail
+    cmp eax,[ebp-24]
+    ja .Lbutton_tail
+    mov eax,[edi+0x18]
+    sub eax,[esi+0x18]
+    jo .Lbutton_tail
+    cmp eax,[ebp-20]
+    ja .Lbutton_tail
+    imul eax,[ebp-280]
+    add eax,50
+    xor edx,edx
+    div ecx
+    add eax,[ebp-56]
+    jc .Lbutton_tail
+    mov edx,[ebp-296]
+    mov [edx+8],eax
+    mov edx,[edi+0x260]
+    test edx,edx
+    js .Lbutton_tail
+    add eax,edx
+    jc .Lbutton_tail
+    cmp eax,[ebp-28]
+    ja .Lbutton_tail
+    inc dword ptr [ebp-276]
+    add dword ptr [ebp-288],4
+    mov eax,[ebp-288]
+    cmp eax,[ebp-292]
+    jb .Lbutton_label
+.Lbutton_next_vector:
+    add dword ptr [ebp-284],16
+    cmp dword ptr [ebp-284],0x150
+    jb .Lbutton_label_vector
+    mov ebx,[ebp-280]
     cmp dword ptr [ebp-32],0
     je .Lbutton_collect_states
     // Scale explicit hit endpoints relative to the unchanged image origin.
@@ -1161,10 +1269,25 @@ recoil_menu_button_group:
     mov ecx,esi
     mov eax,[esi]
     call dword ptr [eax+0x20]
+    // Commit child positions only after all owned images are committed.
+    // The original setter handles its own dirty/refresh flag.
+    lea edi,[ebp-688]
+    mov ebx,[ebp-276]
+.Lbutton_publish_label:
+    test ebx,ebx
+    jz .Lbutton_tail
+    mov ecx,[edi]
+    mov eax,[ecx]
+    push dword ptr [edi+8]
+    push dword ptr [edi+4]
+    call dword ptr [eax+0xc]
+    add edi,12
+    dec ebx
+    jmp .Lbutton_publish_label
 .Lbutton_tail:
     mov ecx,esi
     mov eax,[esi]
-    add esp,260
+    add esp,676
     pop edi
     pop esi
     pop ebx
@@ -3793,6 +3916,48 @@ recoil_timer_layout_end:
         assert_eq!(object,edge);
         assert_eq!(headers,original);
         FREED.with(|b|assert!(b.borrow().is_empty()));
+
+        // The fourth (disabled) label vector used to bypass the empty
+        // label guard. Exercise it with a verified text-object layout,
+        // already scaled font metrics and a real position callback.
+        extern "thiscall" fn label_position(p:u32,x:i32,y:i32){
+            let o=unsafe{std::slice::from_raw_parts_mut(p as *mut i32,0x2c0/4)};
+            o[0x14/4]=x;o[0x18/4]=y;
+        }
+        extern "fastcall" fn label_measure(p:u32){
+            let o=unsafe{std::slice::from_raw_parts_mut(p as *mut u32,0x2c0/4)};
+            o[0x25c/4]=2;o[0x260/4]=2;o[0x270/4]=0;
+        }
+        let mut page=vec![0u8;4096];
+        page[0x388+0xc..0x388+0x10].copy_from_slice(&(label_position as *const () as u32).to_le_bytes());
+        page[0x388+0x90..0x388+0x94].copy_from_slice(&(label_measure as *const () as u32).to_le_bytes());
+        m.map_image(0x004cd000,&page,&[1]).unwrap();
+        let mut label=[0u32;0x2c0/4];label[0]=0x004cd388;
+        label[0x14/4]=11;label[0x18/4]=20;label[0x270/4]=1;
+        let mut labels=[label.as_mut_ptr() as u32];
+        let begin=labels.as_mut_ptr() as u32;
+        headers=original;object=original_object;
+        object[0x140/4]=begin;object[0x144/4]=begin+4;object[0x148/4]=begin+4;
+        let labelled=object;
+        BUFFERS.with(|b|*b.borrow_mut()=vec![first]);
+        run(object.as_mut_ptr() as u32);
+        assert_eq!(headers,original);assert_eq!(object,labelled);
+        assert_eq!(&label[0x14/4..0x1c/4],&[11,20]);
+        assert_eq!(label[0x270/4],0);
+        REFRESH.with(|v|assert_eq!(v.get(),3));
+        FREED.with(|b|b.borrow_mut().clear());
+        // An oversized rendered label cannot fit the enlarged artwork.
+        label[0x25c/4]=3;
+        BUFFERS.with(|b|*b.borrow_mut()=new.iter_mut().rev().map(|p|p.as_mut_ptr() as u32).collect());
+        run(object.as_mut_ptr() as u32);
+        assert_eq!(headers,original);assert_eq!(object,labelled);
+        FREED.with(|b|assert!(b.borrow().is_empty()));
+        label[0x25c/4]=2;
+        run(object.as_mut_ptr() as u32);
+        assert_eq!(&label[0x14/4..0x1c/4],&[12,20]);
+        assert_eq!(&object[0x20/4..0x30/4],&[10,20,14,22]);
+        assert_eq!(&object[0xcc/4..0xdc/4],&[10,20,14,22]);
+        REFRESH.with(|v|assert_eq!(v.get(),4));
     }
 
     #[test]
