@@ -10555,8 +10555,8 @@ impl GuestCallRegistry {
                 let stream = frame.arguments[0];
                 match crt.file_handles.remove(&stream) {
                     Some(mut file) => {
-                        let _ = file.file.flush();
-                        Ok(ProviderReturn::U32(0))
+                        let result = file.file.flush();
+                        Ok(ProviderReturn::U32(if result.is_ok() { 0 } else { u32::MAX }))
                     }
                     None => Ok(ProviderReturn::U32(u32::MAX)),
                 }
@@ -10569,16 +10569,19 @@ impl GuestCallRegistry {
                 let total = item_size
                     .checked_mul(count)
                     .ok_or_else(|| DispatchError::GuestIo("fwrite size overflow".into()))?;
-                let bytes = io
-                    .read_bytes(pointer, total)
-                    .map_err(DispatchError::GuestIo)?;
+                if total == 0 { return Ok(ProviderReturn::U32(0)); }
+                let bytes = io.read_bytes(pointer, total).map_err(DispatchError::GuestIo)?;
                 match crt.file_handles.get_mut(&stream) {
                     Some(handle) if handle.writable => {
-                        if let Err(error) = handle.file.write_all(&bytes) {
-                            handle.error = true;
-                            return Err(DispatchError::GuestIo(format!("fwrite failed: {error}")));
+                        let mut written = 0;
+                        while written < bytes.len() {
+                            match handle.file.write(&bytes[written..]) {
+                                Ok(n) if n != 0 => written += n,
+                                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                                _ => { handle.error = true; break; }
+                            }
                         }
-                        Ok(ProviderReturn::U32(count as u32))
+                        Ok(ProviderReturn::U32((written / item_size) as u32))
                     }
                     Some(handle) => {
                         handle.error = true;
@@ -10595,25 +10598,22 @@ impl GuestCallRegistry {
                 let total = item_size
                     .checked_mul(count)
                     .ok_or_else(|| DispatchError::GuestIo("fread size overflow".into()))?;
+                if total == 0 { return Ok(ProviderReturn::U32(0)); }
                 let mut buffer = vec![0u8; total];
-                let read = match crt.file_handles.get_mut(&stream) {
-                    Some(handle) if handle.readable => match handle.file.read(&mut buffer) {
-                        Ok(read) => read,
-                        Err(error) => {
-                            handle.error = true;
-                            return Err(DispatchError::GuestIo(format!("fread failed: {error}")));
+                let mut read = 0;
+                match crt.file_handles.get_mut(&stream) {
+                    Some(handle) if handle.readable => {
+                        while read < total {
+                            match handle.file.read(&mut buffer[read..]) {
+                                Ok(0) => { handle.eof = true; break; }
+                                Ok(n) => read += n,
+                                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                                Err(_) => { handle.error = true; break; }
+                            }
                         }
-                    },
-                    Some(handle) => {
-                        handle.error = true;
-                        0
                     }
-                    None => 0,
-                };
-                if read == 0 {
-                    if let Some(handle) = crt.file_handles.get_mut(&stream) {
-                        handle.eof = true;
-                    }
+                    Some(handle) => { handle.error = true; }
+                    None => {}
                 }
                 io.write_bytes(pointer, &buffer[..read])
                     .map_err(DispatchError::GuestIo)?;
@@ -14595,28 +14595,24 @@ impl GuestCallRegistry {
                 if count > 64 * 1024 * 1024 {
                     return Err(DispatchError::GuestIo("ReadFile size too large".into()));
                 }
+                if bytes_read_out != 0 { io.write_u32(bytes_read_out, 0).map_err(DispatchError::GuestIo)?; }
                 let mut data = vec![0u8; count];
                 let read = match crt.file_handles.get_mut(&handle) {
                     Some(file) if file.readable => match file.file.read(&mut data) {
-                        Ok(read) => read,
-                        Err(error) => {
+                        Ok(read) => { if count != 0 && read == 0 { file.eof = true; } read }
+                        Err(_) => {
                             file.error = true;
-                            return Err(DispatchError::GuestIo(format!(
-                                "ReadFile failed: {error}"
-                            )));
+                            crt.last_error = 30; // ERROR_READ_FAULT
+                            return Ok(ProviderReturn::U32(0));
                         }
                     },
                     Some(file) => {
                         file.error = true;
-                        0
+                        crt.last_error = 5;
+                        return Ok(ProviderReturn::U32(0));
                     }
-                    None => return Ok(ProviderReturn::U32(0)),
+                    None => { crt.last_error = 6; return Ok(ProviderReturn::U32(0)); }
                 };
-                if read == 0 {
-                    if let Some(file) = crt.file_handles.get_mut(&handle) {
-                        file.eof = true;
-                    }
-                }
                 io.write_bytes(buffer, &data[..read])
                     .map_err(DispatchError::GuestIo)?;
                 if bytes_read_out != 0 {
@@ -14633,17 +14629,15 @@ impl GuestCallRegistry {
                 if count > 64 * 1024 * 1024 {
                     return Err(DispatchError::GuestIo("WriteFile size too large".into()));
                 }
-                let data = io
-                    .read_bytes(buffer, count)
-                    .map_err(DispatchError::GuestIo)?;
+                if bytes_written_out != 0 { io.write_u32(bytes_written_out, 0).map_err(DispatchError::GuestIo)?; }
+                let data = if count == 0 { Vec::new() } else { io.read_bytes(buffer, count).map_err(DispatchError::GuestIo)? };
                 let written = match crt.file_handles.get_mut(&handle) {
                     Some(file) if file.writable => match file.file.write(&data) {
                         Ok(written) => written,
                         Err(error) => {
                             file.error = true;
-                            return Err(DispatchError::GuestIo(format!(
-                                "WriteFile failed: {error}"
-                            )));
+                            crt.last_error = if error.raw_os_error() == Some(28) { 112 } else { 29 }; // disk full or write fault
+                            return Ok(ProviderReturn::U32(0));
                         }
                     },
                     Some(file) => {
@@ -24024,6 +24018,39 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(asset_root);
         let _ = std::fs::remove_dir_all(temp_root);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn retail_file_io_errors_return_guest_failure_without_dispatch_abort() {
+        let mut registry = registry();
+        register_bootstrap_kernel32(&mut registry).unwrap();
+        let mut crt = CrtState::default();
+        let mut io = DdrawTestIo::new(0x1000);
+        io.write_bytes(0x100, b"test").unwrap();
+        crt.file_handles.insert(0x1234, OpenGuestFile {
+            file: std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap(),
+            path: PathBuf::from("/dev/full"), readable: false, writable: true, eof: false, error: false,
+        });
+        let frame = |arguments| GuestCallFrame { return_address: 0, ecx: 0, argument_base: 0, arguments };
+        let write = ImportIdentity::new("kernel32.dll", ImportSymbol::Name("WriteFile".into()));
+        io.write_u32(0x200, 99).unwrap();
+        assert_eq!(registry.invoke_with_io(&write, registry.target_address(&write).unwrap(), &frame(vec![0x1234,0x100,4,0x200,0]), &mut crt, &mut io).unwrap(), ProviderReturn::U32(0));
+        assert_eq!(io.read_u32(0x200).unwrap(), 0);
+        assert_eq!(crt.last_error, 112);
+        assert!(crt.file_handles[&0x1234].error);
+        assert!(!crt.file_handles[&0x1234].eof);
+        let fwrite = ImportIdentity::new("msvcrt.dll", ImportSymbol::Name("fwrite".into()));
+        assert_eq!(registry.invoke_with_io(&fwrite, registry.target_address(&fwrite).unwrap(), &frame(vec![0x100,2,2,0x1234]), &mut crt, &mut io).unwrap(), ProviderReturn::U32(0));
+        let read = ImportIdentity::new("kernel32.dll", ImportSymbol::Name("ReadFile".into()));
+        io.write_u32(0x200, 99).unwrap();
+        assert_eq!(registry.invoke_with_io(&read, registry.target_address(&read).unwrap(), &frame(vec![0x1234,0x100,4,0x200,0]), &mut crt, &mut io).unwrap(), ProviderReturn::U32(0));
+        assert_eq!(crt.last_error, 5);
+        assert_eq!(io.read_u32(0x200).unwrap(), 0);
+        assert!(!crt.file_handles[&0x1234].eof);
+        let fread = ImportIdentity::new("msvcrt.dll", ImportSymbol::Name("fread".into()));
+        assert_eq!(registry.invoke_with_io(&fread, registry.target_address(&fread).unwrap(), &frame(vec![0,0,2,0x1234]), &mut crt, &mut io).unwrap(), ProviderReturn::U32(0));
+        assert!(!crt.file_handles[&0x1234].eof);
     }
 
     #[test]
