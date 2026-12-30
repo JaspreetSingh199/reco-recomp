@@ -36,7 +36,7 @@ struct gpu_target {
     EGLSurface surface;
     GLuint program;
     GLint u_size, u_color_key, u_texture_blend, u_alpha_test, u_alpha_func, u_alpha_ref, u_fog, u_fog_color, u_textured, u_tex, u_material_alpha;
-    int width, height;
+    int width, height, can_read_depth16;
     struct cached_texture textures[TEXTURE_CACHE_SLOTS];
     uint64_t clock, hits, uploads, transient_uploads, evictions, scenes;
     size_t texture_bytes;
@@ -79,6 +79,18 @@ static void destroy_target(struct gpu_target *t) {
     free(t);
 }
 void recoil_d3d2_target_destroy(struct gpu_target *t) { destroy_target(t); }
+/* Match whole extension tokens, not driver-specific extension prefixes. */
+static int has_extension(const char *extensions, const char *name) {
+    if (!extensions) return 0;
+    size_t len = strlen(name);
+    const char *p = extensions;
+    while ((p = strstr(p,name))) {
+        if ((p == extensions || p[-1] == ' ') && (p[len] == ' ' || p[len] == '\0')) return 1;
+        p += len;
+    }
+    return 0;
+}
+int recoil_d3d2_target_can_read_depth16(const struct gpu_target *t) { return t->can_read_depth16; }
 struct gpu_target *recoil_d3d2_target_create(int width, int height, char *error, size_t error_size) {
     struct gpu_target *t = calloc(1,sizeof(*t));
     if (!t) { snprintf(error,error_size,"target allocation failed"); return NULL; }
@@ -143,6 +155,11 @@ struct gpu_target *recoil_d3d2_target_create(int width, int height, char *error,
     glDeleteShader(vertex_shader); glDeleteShader(fragment_shader);
     t->display=display; t->context=context; t->surface=surface; t->program=program;
     t->width=width; t->height=height;
+    GLint depth_bits=0, sample_buffers=0;
+    glGetIntegerv(GL_DEPTH_BITS,&depth_bits);
+    glGetIntegerv(GL_SAMPLE_BUFFERS,&sample_buffers);
+    t->can_read_depth16 = depth_bits==16 && sample_buffers==0 &&
+        has_extension((const char *)glGetString(GL_EXTENSIONS),"GL_NV_read_depth");
     t->u_size=glGetUniformLocation(program,"size");
     t->u_color_key=glGetUniformLocation(program,"color_key");
     t->u_texture_blend=glGetUniformLocation(program,"texture_blend");
@@ -237,7 +254,8 @@ static void seed_guest_depth(struct gpu_target *t, const uint16_t *depth,
 int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, size_t draw_count,
                             int clip_x, int clip_y, int clip_width, int clip_height,
                             uint32_t clear_color, float clear_depth, const uint16_t *depth_seed, size_t depth_count,
-                            uint8_t *rgba, uint64_t *timings, char *error, size_t error_size) {
+                            uint8_t *rgba, uint16_t *depth_out, size_t depth_out_count,
+                            uint64_t *timings, char *error, size_t error_size) {
     uint64_t draw_start = timings ? monotonic_ns() : 0;
     int width = t->width, height = t->height;
     if (clip_x < 0 || clip_y < 0 || clip_width <= 0 || clip_height <= 0 ||
@@ -248,6 +266,11 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
     if ((depth_seed==NULL && depth_count!=0) ||
         (depth_seed!=NULL && (depth_count!=(size_t)width*(size_t)height || clear_depth!=1.0f))) {
         snprintf(error,error_size,"invalid depth seed");
+        return 0;
+    }
+    if ((!depth_out && depth_out_count) || (depth_out && (!t->can_read_depth16 ||
+        depth_out_count!=(size_t)clip_width*(size_t)clip_height))) {
+        snprintf(error,error_size,"invalid depth readback request");
         return 0;
     }
     struct egl_binding previous = current_binding();
@@ -487,11 +510,24 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
     glDisable(GL_SCISSOR_TEST);
     uint64_t readback_start = timings ? monotonic_ns() : 0;
     glReadPixels(0,0,width,height,GL_RGBA,GL_UNSIGNED_BYTE,rgba);
+    GLenum gl_error=glGetError();
+    int depth_failed=0;
+    if (depth_out && gl_error==GL_NO_ERROR) {
+        /* NV_read_depth permits ushort depth reads. Odd-width clips are
+         * tightly packed; restore default alignment for later color reads. */
+        glPixelStorei(GL_PACK_ALIGNMENT,1);
+        glReadPixels(clip_x,height-clip_y-clip_height,clip_width,clip_height,
+                     GL_DEPTH_COMPONENT,GL_UNSIGNED_SHORT,depth_out);
+        glPixelStorei(GL_PACK_ALIGNMENT,4);
+        if (glGetError()!=GL_NO_ERROR) {
+            t->can_read_depth16=0;
+            depth_failed=1;
+        }
+    }
     if (timings) {
         timings[1] = readback_start - draw_start - timings[0];
         timings[2] = monotonic_ns() - readback_start;
     }
-    GLenum gl_error=glGetError();
     if (gl_error != GL_NO_ERROR)
         snprintf(error, error_size, "OpenGL draw/readback failed (%#x)", gl_error);
     else
@@ -500,5 +536,5 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
         snprintf(error, error_size, "EGL restore presenter binding failed (%#x)", eglGetError());
         return 0;
     }
-    return gl_error == GL_NO_ERROR;
+    return gl_error == GL_NO_ERROR ? (depth_failed ? 2 : 1) : 0;
 }

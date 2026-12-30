@@ -669,6 +669,25 @@ impl DepthClearWriteback<'_> {
         })
     }
 }
+// Exact rasterized Z readback is optional on GLES2. The samples represent
+// the transfer rectangle (bottom-up), not the entire target. Never overwrite
+// padding or pixels outside the submitted region.
+fn merge_depth16_region(bytes:&mut [u8],pitch:usize,width:u32,height:u32,
+    rect:TransferRect,samples:&[u16])->Result<(),String>{
+    rect.validate(width,height)?;
+    if pitch<width as usize*2 || pitch.checked_mul(height as usize)!=Some(bytes.len()) ||
+        (rect.width as usize).checked_mul(rect.height as usize)!=Some(samples.len()) {
+        return Err("invalid depth16 readback backing or sample count".into());
+    }
+    for (row,source) in samples.chunks_exact(rect.width as usize).rev().enumerate(){
+        let start=(rect.y as usize+row)*pitch+rect.x as usize*2;
+        for (dst,&sample) in bytes[start..start+source.len()*2].chunks_exact_mut(2).zip(source){
+            dst.copy_from_slice(&sample.to_le_bytes());
+        }
+    }
+    Ok(())
+}
+
 // Inputs have already been validated against the target. Subtract the
 // conservative later-write bounds as up to four non-overlapping strips.
 fn append_known_depth_clear(out:&mut Vec<TransferRect>,rect:TransferRect,writes:Option<TransferRect>){
@@ -3126,6 +3145,67 @@ mod tests {
         }}
     }
 
+    #[test]
+    fn raster_depth16_readback_preserves_outside_and_padding(){
+        let mut bytes=vec![0xaa;36];
+        let rect=TransferRect{x:1,y:1,width:3,height:2};
+        let samples=[0x4001,0x4002,0x4003,0x8001,0x8002,0x8003];
+        merge_depth16_region(&mut bytes,12,5,3,rect,&samples).unwrap();
+        for y in 0..3 {for x in 0..6 {
+            let at=y*12+x*2;
+            let expected=match (y,x){
+                (1,1..=3)=>0x8000+x as u16,
+                (2,1..=3)=>0x4000+x as u16,
+                _=>0xaaaa,
+            };
+            assert_eq!(u16::from_le_bytes([bytes[at],bytes[at+1]]),expected);
+        }}
+        let before=bytes.clone();
+        assert!(merge_depth16_region(&mut bytes,12,5,3,rect,&samples[..5]).is_err());
+        assert_eq!(bytes,before);
+    }
+
+    #[cfg(feature = "d3d2-gpu-test")]
+    #[test]
+    fn raster_depth16_readback_preserves_occlusion_across_scenes_when_supported(){
+        let mut io=Memory(RefCell::new(vec![0;0x5000]));
+        let (width,height,pitch)=(8u32,4u32,20u32);
+        let mut crt=CrtState::default();
+        let mut target=test_rgb565_surface(width,height,pitch,0x100);
+        target.attached=vec![2];
+        crt.ddraw.surfaces.insert(1,target);
+        crt.ddraw.surfaces.insert(2,test_depth_surface(width,height,pitch,0x2000));
+        test_fill_guest_depth(&mut io,0x2000,width,height,pitch,0xffff);
+        for y in 0..height{io.write_bytes(0x2000+y*pitch+width*2,&[0xaa;4]).unwrap();}
+        let full=TransferRect{x:0,y:0,width,height};
+        let part=TransferRect{x:1,y:1,width:3,height:2};
+        let draw=|z,color,clip| {
+            let v=|x,y|TlVertex{position:[x,y,z],rhw:1.0,diffuse:color,specular:0,uv:[0.0,0.0]};
+            SceneDraw{draw:TriangleDraw{topology:TriangleTopology::Strip,
+                vertices:vec![v(0.0,0.0),v(8.0,0.0),v(0.0,4.0),v(8.0,4.0)],indices:None},
+                state:RenderState::opaque(true),texture:None,clip:Some(clip),clear:None}
+        };
+        let mut retained=None;
+        super::gpu_test::flush_scene_region(&mut retained,&mut io,&crt,1,&[draw(0.25,0xffff0000,part)],part,
+            0xff000000,3,Some(part),false,false).unwrap();
+        if !retained.as_ref().unwrap().can_read_depth16(){
+            eprintln!("exact depth16 readback unavailable on this EGL target");
+            return;
+        }
+        for y in 0..height{for x in 0..pitch/2{
+            let b=io.read_bytes(0x2000+y*pitch+x*2,2).unwrap();
+            let expected=if x>=width{0xaaaa}else if (1..4).contains(&x)&&(1..3).contains(&y){0x4000}else{0xffff};
+            assert_eq!(u16::from_le_bytes([b[0],b[1]]),expected,"{x},{y}");
+        }}
+        super::gpu_test::flush_scene_region(&mut retained,&mut io,&crt,1,&[draw(0.5,0xff00ff00,full)],full,
+            0xff0000ff,1,Some(full),false,true).unwrap();
+        for y in 0..height{for x in 0..width{
+            let b=io.read_bytes(0x100+y*pitch+x*2,2).unwrap();
+            assert_eq!(u16::from_le_bytes([b[0],b[1]]),
+                if (1..4).contains(&x)&&(1..3).contains(&y){0x001f}else{0x07e0},"{x},{y}");
+        }}
+    }
+
     #[cfg(feature = "d3d2-gpu-test")]
     #[test]
     fn ordinary_single_viewport_imports_existing_nonuniform_guest_depth(){
@@ -3885,6 +3965,7 @@ mod gpu_test {
     extern "C" {
         fn recoil_d3d2_target_create(width: i32, height: i32, error: *mut c_char, error_size: usize) -> *mut std::ffi::c_void;
         fn recoil_d3d2_target_destroy(target: *mut std::ffi::c_void);
+        fn recoil_d3d2_target_can_read_depth16(target: *const std::ffi::c_void) -> i32;
         fn recoil_d3d2_target_draw(
             target: *mut std::ffi::c_void,
             draws: *const Draw,
@@ -3893,7 +3974,7 @@ mod gpu_test {
             clear_color: u32,
             clear_depth: f32,
             depth_seed: *const u16, depth_count: usize,
-            rgba: *mut u8, timings: *mut u64,
+            rgba: *mut u8, depth_out:*mut u16, depth_out_count:usize, timings: *mut u64,
             error: *mut c_char,
             error_size: usize,
         ) -> i32;
@@ -3913,18 +3994,22 @@ mod gpu_test {
         clear_color: u32,
         clear_depth: f32,
         depth_seed: Vec<u16>,
+        depth_readback: Vec<u16>,
         readback: Vec<u8>,
     }
     impl Drop for Target {
         fn drop(&mut self) { unsafe { recoil_d3d2_target_destroy(self.raw.as_ptr()) } }
     }
     impl Target {
+        pub(super) fn can_read_depth16(&self)->bool {
+            unsafe { recoil_d3d2_target_can_read_depth16(self.raw.as_ptr())!=0 }
+        }
         fn new(width: u32, height: u32) -> Result<Self, String> {
             if width == 0 || height == 0 || width > 4096 || height > 4096 { return Err("invalid test target dimensions".into()); }
             let mut error = [0i8; 256];
             let raw = unsafe { recoil_d3d2_target_create(width as i32, height as i32, error.as_mut_ptr(), error.len()) };
             let raw = std::ptr::NonNull::new(raw).ok_or_else(|| unsafe { CStr::from_ptr(error.as_ptr()) }.to_string_lossy().into_owned())?;
-            Ok(Self { raw, width, height, clear_color:0xff000000, clear_depth:1.0, clip: super::TransferRect { x:0,y:0,width,height },depth_seed:Vec::new(),readback:Vec::new() })
+            Ok(Self { raw, width, height, clear_color:0xff000000, clear_depth:1.0, clip: super::TransferRect { x:0,y:0,width,height },depth_seed:Vec::new(),depth_readback:Vec::new(),readback:Vec::new() })
         }
     }
     // One context, clear and readback per synthetic scene, not per primitive.
@@ -4036,6 +4121,8 @@ mod gpu_test {
                 if target.depth_seed.is_empty(){std::ptr::null()}else{target.depth_seed.as_ptr()},
                 target.depth_seed.len(),
                 pixels.as_mut_ptr(),
+                if target.depth_readback.is_empty(){std::ptr::null_mut()}else{target.depth_readback.as_mut_ptr()},
+                target.depth_readback.len(),
                 if measured { timings.as_mut_ptr() } else { std::ptr::null_mut() },
                 error.as_mut_ptr(),
                 error.len(),
@@ -4054,6 +4141,10 @@ mod gpu_test {
             target.readback=pixels;
             return Err(message);
         }
+        // A driver may advertise depth reads but reject the actual format.
+        // Color succeeded; C disables that optional capability and the
+        // caller falls back to the conservative known-clear plan.
+        if result==2 {target.depth_readback.clear();}
         Ok((pixels, message))
     }
 
@@ -4163,6 +4254,7 @@ mod gpu_test {
         target.clear_color=clear_color;
         target.clear_depth=1.0;
         target.depth_seed.clear();
+        target.depth_readback.clear();
         // Any scene without a complete initial depth reset must import
         // existing guest depth, including ordinary single-viewport draws.
         // Uniform depth still uses the scalar fast path (no allocation).
@@ -4180,6 +4272,29 @@ mod gpu_test {
                 super::GuestDepthState::Unsupported=>{},
             }
         }
+        // Read arbitrary rasterized depth only when the current target can
+        // export exact 16-bit samples and a matching guest surface exists.
+        // Mixed scenes have imported the initial Z for gaps (or reset the
+        // entire region); single-viewport scenes share the same clip.
+        let has_depth_draw=scene.iter().any(|d|d.clear.is_none() && d.state.depth!=0 && d.state.depth_write!=0);
+        let exact_depth=if has_depth_draw && target.can_read_depth16(){
+            match super::matching_guest_depth(crt,dst){
+                Ok(Some((depth,size)))=>{
+                    let color_end=u64::from(dst.pixels)+u64::from(dst.pitch)*u64::from(dst.height);
+                    if u64::from(dst.pixels)<u64::from(depth.pixels)+size as u64 && u64::from(depth.pixels)<color_end {
+                        return Err("attached depth aliases render target".into());
+                    }
+                    if io.read_bytes_view(depth.pixels,size)?.len()!=size {
+                        return Err("unreadable attached depth for raster writeback".into());
+                    }
+                    let count=rect.width as usize*rect.height as usize;
+                    target.depth_readback.try_reserve_exact(count).map_err(|_|"depth readback allocation failed")?;
+                    target.depth_readback.resize(count,0);
+                    Some((depth,size))
+                },
+                _=>None,
+            }
+        }else{None};
         let mode = std::env::var("RECOIL_D3D2_DIAGNOSTIC").unwrap_or_default();
         hw_profile::end(Phase::Transfer, transfer_started);
         let modern = super::modern_composition_resolution(std::env::var_os("RECOIL_RENDER_RESOLUTION").is_some(), width, height);
@@ -4224,7 +4339,11 @@ mod gpu_test {
         }
         let transfer_started = hw_profile::start();
         super::write_rgb565_region(io,crt,destination,width,height,&pixels,rect)?;
-        if let Some(plan)=depth_writeback {plan.commit(io)?;}
+        if let Some((depth,size))=exact_depth.filter(|_|!target.depth_readback.is_empty()) {
+            io.update_bytes(depth.pixels,size,&mut |bytes|super::merge_depth16_region(bytes,
+                depth.pitch as usize,width,height,rect,&target.depth_readback))?;
+        }else if let Some(plan)=depth_writeback {plan.commit(io)?;}
+        target.depth_readback.clear();
         hw_profile::end(Phase::Transfer, transfer_started);
         hw_profile::scene();
         if trace {

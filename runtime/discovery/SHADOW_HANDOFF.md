@@ -3817,3 +3817,31 @@ Updated P0 implementation status (validation separately deferred):
 
 8 Done, 7 Partial, 1 Pending (50% implementation completion). No compilation, regression execution, gameplay, CI, P1/P2 or retail asset changes.
 Fish: `cargo test --manifest-path runtime/Cargo.toml keyed_masked_alpha_formats_keep_all_alpha_values_and_exact_keys`; `cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu --features interactive,d3d2-gpu-test keyed_masked_alpha_planes_shader -- --test-threads=1`.
+
+### P0 batch 55 — conditional exact 16-bit rasterized depth export
+- [x] The existing GLES2 target now detects a non-multisampled, actual 16-bit depth buffer and the whole-token GL_NV_read_depth extension. Only supported targets with a matching guest Z16 attachment and a depth-writing draw request rasterized depth readback, scoped to the scene transfer rectangle. No config/profile changes or additional readback on unsupported targets, clear-only scenes or targets without compatible attached Z.
+- [x] EndScene validates guest backing and color/Z non-aliasing, imports existing Z as before, and publishes the bottom-up exact u16 samples in guest row order only after successful GPU/color readback. Preserve pitch padding and pixels outside the clip; odd widths use pack alignment 1 only during the depth read. A driver that rejects the optional depth read disables that capability and falls back to the existing provably-known clear-region writeback; uninitialized samples are never published.
+- [x] Regression source verifies odd-width subrectangle orientation, untouched padding/outside pixels, rejection without mutation on malformed sample count, and cross-scene occlusion using actual rasterized Z on capable EGL targets (explicit capability skip otherwise). Compilation and execution deferred.
+- Remaining: portable arbitrary Z export on targets without an exact readable Z16 buffer, verified retail rear-view sequencing, and FPS measurement on capable drivers. The optional depth transfer and later nonuniform import can add cost; no claim of measured performance or universal depth support.
+
+P0 implementation status (validation separately deferred):
+| Task | Status | Remaining |
+| --- | --- | --- |
+| HUD semantic anchoring | Partial | Additional semantic objects |
+| Widescreen backgrounds | Done | Retail validation |
+| Weapon panel | Done | Retail validation |
+| Health/shield | Done | Retail validation |
+| Ammunition | Done | Retail validation |
+| Timer | Done | Retail validation |
+| Reticle | Done | Retail validation |
+| Rear-view camera | Partial | Retail lifecycle and portable shared Z |
+| CPU HUD | Partial | Additional CPU-painted objects |
+| Bitmap text | Done | Retail validation |
+| Custom menus | Partial | DPI/image states/horizontal layout |
+| Mission briefing | Partial | Background and text geometry |
+| Hitboxes | Partial | Matching custom-control geometry |
+| Signal Lost | Pending | Identify effect-specific failure |
+| Transparency | Done | Retail/provider validation |
+| Depth and occlusion | Partial | Exact Z16 export integrated on compatible targets; portable fallback still only known clears |
+
+8 Done, 7 Partial, 1 Pending (50%). Fish validation: `cargo test --manifest-path runtime/Cargo.toml raster_depth16_readback_preserves_outside_and_padding`; `cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu --features interactive,d3d2-gpu-test raster_depth16_readback_preserves_occlusion_across_scenes_when_supported -- --nocapture --test-threads=1`. Benchmark uncapped hardware at original and extended resolutions. Keep user-supplied legitimate installation; no retail assets, no CI, no P1/P2.
