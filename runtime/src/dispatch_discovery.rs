@@ -2878,6 +2878,19 @@ fn trace_guest_format(io: &dyn GuestIo, frame: &GuestCallFrame, provider: Intern
     result
 }
 
+// Original retail warning: category, source, line and printf-style format.
+pub(crate) fn retail_warning_message(io:&dyn GuestIo,entry_sp:u32)->Result<String,DispatchError>{
+    let base=entry_sp.checked_add(4).ok_or_else(||DispatchError::GuestIo("warning stack overflow".into()))?;
+    let args=io.read_bytes(base,16).map_err(DispatchError::GuestIo)?;
+    let word=|i:usize|u32::from_le_bytes(args[i*4..i*4+4].try_into().unwrap());
+    let category=word(0);
+    let source=read_guest_string_raw(io,word(1))?;
+    let line=word(2);
+    let format=read_guest_string_raw(io,word(3))?;
+    let message=format_guest_string(io,base,4,&format,None).unwrap_or(format);
+    Ok(format!("category={category:#x} source={source:?}:{line} message={:?}",message.chars().take(4096).collect::<String>()))
+}
+
 fn format_guest_string(
     io: &dyn GuestIo,
     vararg_base: u32,
@@ -24051,6 +24064,23 @@ mod tests {
         let fread = ImportIdentity::new("msvcrt.dll", ImportSymbol::Name("fread".into()));
         assert_eq!(registry.invoke_with_io(&fread, registry.target_address(&fread).unwrap(), &frame(vec![0,0,2,0x1234]), &mut crt, &mut io).unwrap(), ProviderReturn::U32(0));
         assert!(!crt.file_handles[&0x1234].eof);
+    }
+
+    #[test]
+    fn retail_warning_formats_checked_guest_varargs_and_falls_back(){
+        let mut io=DdrawTestIo::new(0x1000);
+        io.write_bytes(0x100,b"save.c\0").unwrap();
+        io.write_bytes(0x200,b"Failed item %d: %s\0").unwrap();
+        io.write_bytes(0x300,b"fixture\0").unwrap();
+        for (i,value) in [0,0x200,0x100,42,0x200,7,0x300].into_iter().enumerate(){
+            io.write_u32(0x400+i as u32*4,value).unwrap();
+        }
+        let result=retail_warning_message(&io,0x400).unwrap();
+        assert!(result.contains("Failed item 7: fixture"));
+        assert!(result.contains("save.c"));
+        io.write_bytes(0x200,b"unsupported %n\0").unwrap();
+        assert!(retail_warning_message(&io,0x400).unwrap().contains("unsupported %n"));
+        assert!(retail_warning_message(&io,u32::MAX).is_err());
     }
 
     #[test]

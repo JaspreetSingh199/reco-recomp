@@ -5373,6 +5373,29 @@ recoil_timer_layout_end:
             Ok(())
         }
 
+        pub(crate) fn install_retail_warning_thunk(&mut self,provider:u32)->Result<(),String>{
+            let site=0x00404e80u32;
+            let original=[0xc3,0x90,0x90,0x90,0x90];
+            let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("retail warning image missing")?;
+            let off=(site-base) as usize;
+            if off+original.len()>*len||off%4096+original.len()>4096||pages[off/4096]!=5||
+               unsafe{std::slice::from_raw_parts(site as *const u8,5)}!=original{
+                return Err("retail warning signature mismatch".into());
+            }
+            // Preserve the no-op's GPRs, flags and cdecl caller stack.
+            // pushfd; pushad; lea eax,[esp+36]; push eax; call provider.
+            let mut code=vec![0x9c,0x60,0x8d,0x44,0x24,0x24,0x50,0xb8];
+            code.extend(provider.to_le_bytes());
+            code.extend([0xff,0xd0,0x61,0x9d,0xc3]);
+            let thunk=self.map_thunks(&code)?;
+            let mut patch=[0xe9,0,0,0,0];
+            patch[1..].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
+            let page=(site&!4095) as *mut c_void;
+            if unsafe{mprotect(page,4096,3)}!=0{return Err("retail warning protection change failed".into());}
+            unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,5);}
+            if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
+            Ok(())
+        }
         pub(crate) fn install_movie_audio_clock_thunk(&mut self,provider:u32)->Result<(),String>{
             let site=0x00463704u32;
             let original=[0xe8,0x9d,0x29,6,0];
@@ -9832,6 +9855,7 @@ const NATIVE_GAME_APIS:&[(&str,&str,usize)]=&[
     ("kernel32.dll","ReleaseSemaphore",3),
     // Startup-only thunk, not a Win32 module export.
     ("recoil.internal","MovieAudioClock",3),
+    ("recoil.internal","RetailWarning",1),
 ];
 
 #[cfg(all(target_os="linux",target_arch="x86"))]
@@ -10961,6 +10985,15 @@ impl NativeDispatch {
     }
 
     #[cfg(feature="interactive")]
+    pub(crate) fn install_retail_warnings(&mut self)->Result<(),String>{
+        let identity=crate::dispatch::ImportIdentity::new("recoil.internal",crate::compat::ImportSymbol::Name("RetailWarning".into()));
+        let id=self.next_dynamic_id;
+        if id>=0x8000_0000{return Err("retail warning provider ID exhausted".into());}
+        self.next_dynamic_id+=1;
+        let code=self.bind(id,identity,bridge_address())?;
+        let provider=self.memory.map_thunks(&code)?;
+        self.memory.install_retail_warning_thunk(provider)
+    }
     pub(crate) fn install_movie_audio_clock(&mut self)->Result<(),String>{
         let identity=crate::dispatch::ImportIdentity::new("recoil.internal",
             crate::compat::ImportSymbol::Name("MovieAudioClock".into()));
@@ -11241,6 +11274,11 @@ impl NativeDispatch {
                     {self.native_movie_audio_frame(frame.arguments[0],frame.arguments[1],frame.arguments[2])}
                     #[cfg(not(feature="interactive"))]
                     {frame.arguments[1]}
+                }else if name=="RetailWarning"&&identity.module=="recoil.internal"{
+                    if let Ok(message)=crate::dispatch::retail_warning_message(&self.memory,frame.arguments[0]){
+                        eprintln!("RETAIL_WARNING {message}");
+                    }
+                    0
                 }else if identity.module=="advapi32.dll"{self.native_registry(name,&frame.arguments)?}
                 else if name=="SetCurrentDirectoryA"{self.native_directory(name,&frame.arguments)?}
                 else{self.native_sync(name,&frame.arguments)?};
