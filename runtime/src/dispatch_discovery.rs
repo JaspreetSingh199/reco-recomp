@@ -304,6 +304,8 @@ pub enum InternalProvider {
     UserKillTimer,
     UserGetDlgItem,
     UserCreateDialogParamA,
+    UserDialogBoxParamA,
+    UserEndDialog,
     UserGetDlgCtrlID,
     UserGetFocus,
     UserSetFocus,
@@ -749,6 +751,7 @@ pub struct CrtState {
     pub window_text: BTreeMap<u32, String>,
     window_button_checks: BTreeMap<u32,u32>,
     hidden_dialogs: BTreeSet<u32>,
+    pub(crate) modal_dialog: Option<ModalDialog>,
     pub window_rect: BTreeMap<u32, (i32, i32, i32, i32)>,
     pub screensaver_active: bool,
     pub window_parent: BTreeMap<u32, u32>,
@@ -907,6 +910,7 @@ impl Default for CrtState {
             window_text: BTreeMap::new(),
             window_button_checks:BTreeMap::new(),
             hidden_dialogs:BTreeSet::new(),
+            modal_dialog:None,
             window_rect: BTreeMap::new(),
             screensaver_active: true,
             window_parent: BTreeMap::new(),
@@ -1152,7 +1156,8 @@ struct HiddenDialogControl {
 struct HiddenDialogTemplate {
     style:u32, ex_style:u32, rect:[i16;4], text:String, controls:Vec<HiddenDialogControl>,
 }
-fn parse_hidden_dialog_template(bytes:&[u8])->Option<HiddenDialogTemplate>{
+fn parse_hidden_dialog_template(bytes:&[u8])->Option<HiddenDialogTemplate>{parse_dialog_template(bytes,false)}
+fn parse_dialog_template(bytes:&[u8],modal:bool)->Option<HiddenDialogTemplate>{
     struct Reader<'a>{b:&'a[u8],p:usize}
     impl Reader<'_>{
         fn word(&mut self)->Option<u16>{let v=u16::from_le_bytes(self.b.get(self.p..self.p.checked_add(2)?)?.try_into().ok()?);self.p+=2;Some(v)}
@@ -1170,7 +1175,7 @@ fn parse_hidden_dialog_template(bytes:&[u8])->Option<HiddenDialogTemplate>{
     let style=r.dword()?;let ex_style=r.dword()?;let count=r.word()?;
     // Standard, initially hidden WS_CHILD templates only. No host modal
     // surface or extended template is fabricated.
-    if style&0x50000000!=0x40000000||count>128{return None;}
+    if count>128||(if modal{style&0x40000000!=0}else{style&0x50000000!=0x40000000}){return None;}
     let rect=r.rect()?;
     if r.field()? != (None,String::new())||r.field()? != (None,String::new()){return None;}
     let (ordinal,text)=r.field()?;if ordinal.is_some(){return None;}
@@ -1186,6 +1191,7 @@ fn parse_hidden_dialog_template(bytes:&[u8])->Option<HiddenDialogTemplate>{
         let(class,_)=r.field()?;
         let class=match class?{0x80=>"button",0x81=>"edit",0x82=>"static",0x83=>"listbox",0x84=>"scrollbar",0x85=>"combobox",_=>return None};
         let(ordinal,text)=r.field()?;
+        if modal&&(ordinal.is_some()||!matches!(class,"button"|"static")||class=="button"&&!matches!(style&0xf,0|1)||class=="static"&&!matches!(style&0x1f,0|1|2)){return None;}
         let text=ordinal.map_or(text,|v|format!("#{v}"));
         if r.word()?!=0{return None;}
         controls.push(HiddenDialogControl{style,ex_style,rect,id,class:class.into(),text});
@@ -1193,7 +1199,11 @@ fn parse_hidden_dialog_template(bytes:&[u8])->Option<HiddenDialogTemplate>{
     Some(HiddenDialogTemplate{style,ex_style,rect,text,controls})
 }
 fn create_hidden_dialog(crt:&mut CrtState,template:HiddenDialogTemplate,parent:u32,module:u32,proc:u32,param:u32)->Option<(u32,GuestCall)>{
-    if proc==0||parent==0||!crt.window_proc.contains_key(&parent){return None;}
+    if parent==0{return None;}
+    create_dialog_state(crt,template,parent,module,proc,param)
+}
+fn create_dialog_state(crt:&mut CrtState,template:HiddenDialogTemplate,parent:u32,module:u32,proc:u32,param:u32)->Option<(u32,GuestCall)>{
+    if proc==0||(parent!=0&&!crt.window_proc.contains_key(&parent)){return None;}
     let hwnd=crt.next_object_handle;
     let end=hwnd.checked_add(4*(1+template.controls.len() as u32))?;
     if hwnd==0||(hwnd..end).step_by(4).any(|h|crt.window_proc.contains_key(&h)){return None;}
@@ -1222,6 +1232,46 @@ fn create_hidden_dialog(crt:&mut CrtState,template:HiddenDialogTemplate,parent:u
     Some((hwnd,GuestCall{target:proc,arguments:vec![hwnd,0x110,first,param]}))
 }
 
+#[derive(Debug)]
+pub(crate) struct ModalDialog{
+    pub hwnd:u32,
+    pub result:Option<u32>,
+    parent:u32,
+    parent_enabled:bool,
+    focus:u32,
+    foreground:u32,
+}
+/// The real modal loop runs only with a native interactive host. Reject
+/// unsupported controls before publishing HWNDs or invoking guest code.
+pub(crate) fn begin_modal_dialog(crt:&mut CrtState,io:&dyn GuestIo,args:&[u32])->Result<GuestCall,u32>{
+    if crt.modal_dialog.is_some(){return Err(50);}
+    let module=if args[0]==0{crt.main_module_base}else{args[0]};
+    if module==0||args[3]==0||(args[2]!=0&&!crt.window_proc.contains_key(&args[2])){return Err(87);}
+    let key=ResourceKey::from_guest(io,args[1]).map_err(|_|87u32)?;
+    let (rva,size)=find_pe_resource(io,module,&ResourceKey::Id(5),&key).map_err(|_|1814u32)?.ok_or(1814u32)?;
+    if size>65536{return Err(13);}
+    let address=module.checked_add(rva).ok_or(13u32)?;
+    let bytes=io.read_bytes(address,size as usize).map_err(|_|13u32)?;
+    let template=parse_dialog_template(&bytes,true).ok_or(50u32)?;
+    let parent=args[2];
+    let enabled=crt.window_enabled.get(&parent).copied().unwrap_or(true);
+    let focus=crt.focused_window;let foreground=crt.foreground_window;
+    let (hwnd,call)=create_dialog_state(crt,template,parent,module,args[3],args[4]).ok_or(87u32)?;
+    if parent!=0{crt.window_enabled.insert(parent,false);}
+    crt.window_visible.insert(hwnd,true);
+    crt.focused_window=call.arguments[2];crt.foreground_window=hwnd;
+    crt.modal_dialog=Some(ModalDialog{hwnd,result:None,parent,parent_enabled:enabled,focus,foreground});
+    Ok(call)
+}
+pub(crate) fn finish_modal_dialog(crt:&mut CrtState){
+    let Some(modal)=crt.modal_dialog.take() else{return;};
+    let children:Vec<u32>=crt.window_parent.iter().filter_map(|(&child,&parent)|(parent==modal.hwnd).then_some(child)).collect();
+    for child in children{destroy_window_state(crt,child);}
+    destroy_window_state(crt,modal.hwnd);
+    if modal.parent!=0&&crt.window_proc.contains_key(&modal.parent){crt.window_enabled.insert(modal.parent,modal.parent_enabled);}
+    crt.focused_window=if crt.window_proc.contains_key(&modal.focus){modal.focus}else{0};
+    crt.foreground_window=if crt.window_proc.contains_key(&modal.foreground){modal.foreground}else{0};
+}
 fn destroy_window_state(crt:&mut CrtState,hwnd:u32){
     crt.window_proc.remove(&hwnd);
     crt.window_class.remove(&hwnd);
@@ -12023,6 +12073,19 @@ impl GuestCallRegistry {
                 crt.window_minimized.insert(hwnd, minimized);
                 Ok(ProviderReturn::U32(u32::from(was_visible)))
             }
+            InternalProvider::UserDialogBoxParamA => {
+                // Interpreter/headless mode has no modal presentation source.
+                crt.last_error=50;Ok(ProviderReturn::U32(u32::MAX))
+            }
+            InternalProvider::UserEndDialog => {
+                let hwnd=frame.arguments[0];
+                let Some(modal)=crt.modal_dialog.as_mut().filter(|m|m.hwnd==hwnd&&m.result.is_none()) else{
+                    crt.last_error=1400;return Ok(ProviderReturn::U32(0));
+                };
+                modal.result=Some(frame.arguments[1]);
+                crt.window_visible.insert(hwnd,false);
+                Ok(ProviderReturn::U32(1))
+            }
             InternalProvider::UserCreateDialogParamA => {
                 let module=if frame.arguments[0]==0{crt.main_module_base}else{frame.arguments[0]};
                 if module==0||frame.arguments[3]==0||!crt.window_proc.contains_key(&frame.arguments[2]){
@@ -15703,6 +15766,8 @@ pub fn register_bootstrap_user32(registry: &mut GuestCallRegistry) -> Result<(),
             InternalProvider::UserKillTimer,
         ),
         ("CreateDialogParamA",0x7ffe_0e64u32,5usize,InternalProvider::UserCreateDialogParamA),
+        ("DialogBoxParamA",0x7ffe_0e68u32,5usize,InternalProvider::UserDialogBoxParamA),
+        ("EndDialog",0x7ffe_0e6cu32,2usize,InternalProvider::UserEndDialog),
         (
             "GetDlgItem",
             0x7ffe_0600u32,
@@ -19758,6 +19823,35 @@ mod tests {
         assert_eq!(call("DestroyWindow",vec![hwnd]),ProviderReturn::U32(1));
         assert_eq!(call("GetDlgItem",vec![hwnd,101]),ProviderReturn::U32(0));
         assert!(!crt.window_proc.contains_key(&control));
+        // Reuse the synthetic resource as a visible standard modal. Real
+        // creation shares the owner-disable and EndDialog lifecycle.
+        bytes[..4].copy_from_slice(&0x90c80000u32.to_le_bytes());
+        io.write_bytes(base+0x300,&bytes).unwrap();
+        crt.focused_window=10;crt.foreground_window=10;
+        let init=begin_modal_dialog(&mut crt,&io,&frame.arguments).unwrap();
+        let modal=init.arguments[0];
+        assert_eq!(crt.window_enabled.get(&10),Some(&false));
+        assert_eq!(crt.foreground_window,modal);
+        assert!(begin_modal_dialog(&mut crt,&io,&frame.arguments).is_err());
+        let end=ImportIdentity::new("user32",ImportSymbol::Name("EndDialog".into()));
+        let target=registry.target_address(&end).unwrap();
+        let end_frame=GuestCallFrame{return_address:0,ecx:0,argument_base:0,arguments:vec![modal,0xfffffffe]};
+        assert_eq!(registry.invoke_with_io(&end,target,&end_frame,&mut crt,&mut io).unwrap(),ProviderReturn::U32(1));
+        assert_eq!(crt.modal_dialog.as_ref().unwrap().result,Some(0xfffffffe));
+        assert_eq!(registry.invoke_with_io(&end,target,&end_frame,&mut crt,&mut io).unwrap(),ProviderReturn::U32(0));
+        finish_modal_dialog(&mut crt);
+        assert_eq!(crt.window_enabled.get(&10),Some(&true));
+        assert_eq!(crt.focused_window,10);
+        assert_eq!(crt.foreground_window,10);
+        assert!(!crt.window_proc.contains_key(&modal));
+        assert!(!crt.window_proc.contains_key(&(modal+4)));
+        assert!(crt.modal_dialog.is_none());
+        // Unsupported edit controls must fail before any HWND is published.
+        bytes[44..46].copy_from_slice(&0x81u16.to_le_bytes());
+        io.write_bytes(base+0x300,&bytes).unwrap();
+        let count=crt.window_proc.len();
+        assert!(begin_modal_dialog(&mut crt,&io,&frame.arguments).is_err());
+        assert_eq!(crt.window_proc.len(),count);
     }
     #[test]
     fn codec_locale_and_dialog_controls_use_guest_state(){

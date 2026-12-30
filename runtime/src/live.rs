@@ -360,6 +360,8 @@ pub struct Window {
     opened: Vec<u32>,
     menu: u32,
     pointer: (i32, i32),
+    modal_active:bool,
+    modal_pressed:Option<u32>,
     width: u32,
     height: u32,
 }
@@ -395,11 +397,122 @@ impl Window {
             opened: vec![],
             menu: 0,
             pointer: (0, 0),
+            modal_active:false,
+            modal_pressed:None,
             width: 640,
             height: 480,
         })
     }
 
+    // Native modal dialogs share the existing SDL window, but own its input
+    // until EndDialog. Only standard static labels and push buttons are
+    // admitted by dispatch; no synthetic confirmation is generated.
+    pub(crate) fn modal_step(&mut self,crt:&mut CrtState)->Result<Option<(u32,u32,u32)>,String>{
+        let hwnd=crt.modal_dialog.as_ref().ok_or("missing modal dialog")?.hwnd;
+        if !self.modal_active{
+            self.modal_active=true;self.modal_pressed=None;
+            self.capture(false);self.grabbed=false;self.opened.clear();
+            if let Some(live)=crt.live.as_mut(){live.release(crt.time_origin.elapsed().as_millis() as u32);}
+        }
+        let (x0,y0,x1,y1)=crt.window_rect.get(&hwnd).copied().ok_or("modal geometry missing")?;
+        let w=(x1-x0).max(1);let h=(y1-y0).max(1);
+        const W:i32=640;const H:i32=480;
+        let scale=if w<=300&&h<=215{2}else{1};
+        let origin=((W-w*scale)/2,(H-h*scale)/2+12);
+        let panel=Rect{x:origin.0,y:origin.1,w:w*scale,h:h*scale};
+        let mut controls=Vec::new();
+        for (&child,&parent) in &crt.window_parent{
+            if parent!=hwnd||!crt.window_visible.get(&child).copied().unwrap_or(false){continue;}
+            let Some(&(x,y,r,b))=crt.window_rect.get(&child) else{continue;};
+            let rect=Rect{x:origin.0+x*scale,y:origin.1+y*scale,w:(r-x)*scale,h:(b-y)*scale};
+            let button=crt.window_class.get(&child).is_some_and(|s|s=="button");
+            let enabled=crt.window_enabled.get(&child).copied().unwrap_or(true);
+            let id=crt.window_id.get(&child).copied().unwrap_or(0);
+            controls.push((child,id,rect,button,enabled));
+        }
+        let mut pixels=vec![0u8;(W*H*4) as usize];
+        fn fill(pixels:&mut [u8],rect:&Rect,shade:u8){
+            for y in rect.y.max(0)..rect.y.saturating_add(rect.h).min(480){
+                for x in rect.x.max(0)..rect.x.saturating_add(rect.w).min(640){
+                    let p=((y*640+x)*4) as usize;pixels[p..p+4].copy_from_slice(&[shade,shade,shade,255]);
+                }
+            }
+        }
+        fn label(pixels:&mut [u8],rect:&Rect,text:&str,align:u32,shade:u8,scale:i32){
+            let max=(rect.w/(6*scale)).max(0) as usize;
+            let bytes:Vec<u8>=text.bytes().take(max).collect();
+            let width=bytes.len() as i32*6*scale;
+            let start=rect.x+match align{1=>(rect.w-width)/2,2=>rect.w-width,_=>0};
+            let top=rect.y+((rect.h-7*scale)/2).max(0);
+            for (i,byte) in bytes.into_iter().enumerate(){
+                for (y,row) in dispatch::gdi_glyph_rows(byte).into_iter().enumerate(){
+                    for x in 0..5{
+                        if row&(1<<(4-x))!=0{fill(pixels,&Rect{x:start+(i as i32*6+x)*scale,y:top+y as i32*scale,w:scale,h:scale},shade);}
+                    }
+                }
+            }
+        }
+        fill(&mut pixels,&panel,205);
+        let title=Rect{x:panel.x,y:panel.y-20,w:panel.w,h:20};
+        fill(&mut pixels,&title,65);
+        if let Some(text)=crt.window_text.get(&hwnd){label(&mut pixels,&title,text,1,255,1);}
+        for &(child,_,ref rect,button,enabled) in &controls{
+            let style=crt.window_style.get(&child).copied().unwrap_or(0);
+            if button{
+                fill(&mut pixels,rect,if crt.focused_window==child{40}else{100});
+                fill(&mut pixels,&Rect{x:rect.x+1,y:rect.y+1,w:rect.w-2,h:rect.h-2},if self.modal_pressed==Some(child){190}else{235});
+            }
+            if let Some(text)=crt.window_text.get(&child){
+                label(&mut pixels,rect,text,if button{1}else{style&0x1f},if enabled{0}else{120},scale);
+            }
+        }
+        self.width=W as u32;self.height=H as u32;
+        if unsafe{recoil_window_present(pixels.as_ptr().cast(),W,H)}<0{return Err(window_error("Could not present modal dialog"));}
+        let mut event=[0;5];
+        loop{
+            let kind=unsafe{recoil_window_poll(event.as_mut_ptr())};
+            let command=|child,id|Some((0x111,id,child));
+            match kind{
+                0=>{crt.audio.set_window_focus(self.focused);crt.audio.pump();return Ok(None);}
+                1=>{
+                    crt.quit_posted=true;
+                    dispatch::push_guest_message(crt,0,0x12,0,0);
+                    return Ok(Some((0x10,0,0)));
+                }
+                2=>{self.focused=false;self.modal_pressed=None;},
+                3=>self.focused=true,
+                4 if self.focused&&event[1]!=0&&event[2]==0=>{
+                    let buttons:Vec<_>=controls.iter().filter(|c|c.3&&c.4).collect();
+                    if event[0]==43&&!buttons.is_empty(){
+                        let next=buttons.iter().position(|c|c.0==crt.focused_window).map_or(0,|i|(i+1)%buttons.len());
+                        crt.focused_window=buttons[next].0;
+                    }else if event[0]==40||event[0]==44{
+                        if let Some(c)=buttons.iter().find(|c|c.0==crt.focused_window).or_else(||buttons.iter().find(|c|c.1==1)){return Ok(command(c.0,c.1));}
+                    }else if event[0]==41{
+                        if let Some(c)=buttons.iter().find(|c|c.1==2){return Ok(command(c.0,c.1));}
+                        return Ok(Some((0x10,0,0)));
+                    }
+                }
+                6 if self.focused&&event[2]==1=>{
+                    let(mut x,mut y)=(event[0],event[1]);
+                    let valid=unsafe{recoil_window_logical_coords(&mut x,&mut y,W,H)}!=0;
+                    let hit=controls.iter().find(|c|valid&&c.3&&c.4&&c.2.contains(x,y));
+                    if event[3]!=0{
+                        self.modal_pressed=hit.map(|c|c.0);
+                        if let Some(c)=hit{crt.focused_window=c.0;}
+                    }else{
+                        let pressed=self.modal_pressed.take();
+                        if let Some(c)=hit.filter(|c|Some(c.0)==pressed){return Ok(command(c.0,c.1));}
+                    }
+                }
+                _=>{}
+            }
+        }
+    }
+    pub(crate) fn modal_finished(&mut self){
+        self.modal_active=false;self.modal_pressed=None;
+        self.last_primary_present=None;self.frontend_drawn=false;
+    }
     fn capture(&mut self, enabled: bool) {
         if self.captured != enabled {
             unsafe { recoil_window_capture(enabled.into()) };

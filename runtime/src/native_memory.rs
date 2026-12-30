@@ -8609,6 +8609,8 @@ enum NativeBoundaryResult {
     FramePace(u32,std::time::Instant),
     Calls(Vec<crate::dispatch::GuestCall>,Option<u32>),
     DialogInit(crate::dispatch::GuestCall,u32),
+    #[cfg(feature="interactive")]
+    Modal(crate::dispatch::GuestCall),
     Vfw(crate::vfw::VfwDriverCall),
     VfwOpen(u32),
     VfwClose(u32),
@@ -8758,6 +8760,8 @@ impl NativeDispatch {
     fn service_window(window:&mut Option<crate::live::Window>,crt:&mut crate::dispatch::CrtState,
         memory:&live::LiveMemory,next:&mut std::time::Instant)->Result<bool,String>{
         let Some(window)=window.as_mut() else{return Ok(true);};
+        // Modal loop owns the SDL queue and presentation while callbacks run.
+        if crt.modal_dialog.is_some(){return Ok(true);}
         let now=std::time::Instant::now();
         if now<*next{return Ok(true);}
         *next=now+std::time::Duration::from_millis(2);
@@ -9146,6 +9150,8 @@ impl NativeDispatch {
             | crate::dispatch::InternalProvider::UserGetTopWindow
             | crate::dispatch::InternalProvider::UserGetDlgItem
             | crate::dispatch::InternalProvider::UserCreateDialogParamA
+            | crate::dispatch::InternalProvider::UserDialogBoxParamA
+            | crate::dispatch::InternalProvider::UserEndDialog
             | crate::dispatch::InternalProvider::UserWsprintfA
             | crate::dispatch::InternalProvider::UserGetDlgCtrlID
             | crate::dispatch::InternalProvider::UserGetWindow
@@ -9826,6 +9832,20 @@ impl NativeDispatch {
         // Reject unsupported page protections rather than pretending to enforce them.
         #[cfg(feature="interactive")]
         let primary_copies_before=self.crt.ddraw.primary_copies;
+        #[cfg(feature="interactive")]
+        if r.implementation==crate::dispatch::InternalProvider::UserDialogBoxParamA&&self.window.is_some(){
+            let result=if self.memory.is_executable(frame.arguments[3]){
+                crate::dispatch::begin_modal_dialog(&mut self.crt,&self.memory,&frame.arguments)
+            }else{Err(87)};
+            match result{
+                Ok(call)=>return Ok(NativeBoundaryResult::Modal(call)),
+                Err(code)=>{
+                    self.crt.last_error=code;
+                    if let Some(teb)=self.active_teb{self.memory.write_u32(teb+0x34,code)?;}
+                    return Ok(NativeBoundaryResult::Value(u32::MAX));
+                }
+            }
+        }
         let mut outcome=if r.implementation==crate::dispatch::InternalProvider::NativeGuest || matches!(r.implementation,
             crate::dispatch::InternalProvider::AdvapiRegOpenKeyExA | crate::dispatch::InternalProvider::AdvapiRegCloseKey){
             let crate::compat::ImportSymbol::Name(name)=&identity.symbol else{return Err("native game API requires named import".into());};
@@ -10196,7 +10216,7 @@ impl NativeDispatch {
             eprintln!("NATIVE_API {:?} caller={:08x} args={:08x?} result={:?} last_error={}",r.implementation,frame.return_address,frame.arguments,outcome,self.crt.last_error);
         }
         #[cfg(feature="interactive")]
-        if self.crt.ddraw.primary_copies!=primary_copies_before && !self.seh_search_active{
+        if self.crt.ddraw.primary_copies!=primary_copies_before && !self.seh_search_active&&self.crt.modal_dialog.is_none(){
             if let Ok(ProviderReturn::U32(value))=&outcome{
                 if let Some(deadline)=self.window.as_mut().and_then(|window|window.primary_copy_deadline()){
                     return Ok(NativeBoundaryResult::FramePace(*value,deadline));
@@ -10554,6 +10574,54 @@ mod bridge {
         free?;opened?;Ok(if success{handle}else{0})
     }
 
+    #[cfg(feature="interactive")]
+    unsafe fn run_modal(p:*mut NativeDispatch,init:crate::dispatch::GuestCall)->Result<u32,String>{
+        let hwnd=init.arguments[0];
+        let result=(||{
+            unsafe{call_guest(p,&init)}?;
+            loop{
+                let event={
+                    let d=unsafe{&mut *p};
+                    if let Some(value)=d.crt.modal_dialog.as_ref().and_then(|m|m.result){return Ok(value);}
+                    if !d.crt.window_proc.contains_key(&hwnd){return Ok(u32::MAX);}
+                    // Explicitly posted messages to the modal root remain
+                    // ordered; unrelated window messages stay queued.
+                    if let Some(i)=d.crt.message_queue.iter().position(|m|m.hwnd==hwnd){
+                        let m=d.crt.message_queue.remove(i).unwrap();
+                        Some((m.message,m.wparam,m.lparam))
+                    }else{
+                        d.window.as_mut().ok_or("modal window unavailable")?.modal_step(&mut d.crt)?
+                    }
+                };
+                if let Some((msg,wparam,lparam))=event{
+                    let target=unsafe{(&*p).crt.window_proc.get(&hwnd).copied()}.ok_or("modal procedure disappeared")?;
+                    unsafe{call_guest(p,&crate::dispatch::GuestCall{target,arguments:vec![hwnd,msg,wparam,lparam]})}?;
+                    // A close event may be unhandled; cancel rather than
+                    // wait forever after the host window was closed.
+                    if msg==0x10&&unsafe{(&*p).crt.modal_dialog.as_ref().is_some_and(|m|m.result.is_none())}{return Ok(u32::MAX);}
+                }else{std::thread::sleep(std::time::Duration::from_millis(8));}
+            }
+        })();
+        // Destruction notifications must run before the recorded owner is
+        // re-enabled; never call an already destroyed root.
+        let result=if result.is_ok(){
+            let target=unsafe{(&*p).crt.window_proc.get(&hwnd).copied()};
+            if let Some(target)=target{
+                let mut cleanup=Ok(0);
+                for msg in [2,0x82]{
+                    if unsafe{(&*p).crt.window_proc.contains_key(&hwnd)}{
+                        cleanup=unsafe{call_guest(p,&crate::dispatch::GuestCall{target,arguments:vec![hwnd,msg,0,0]})};
+                        if cleanup.is_err(){break;}
+                    }
+                }
+                cleanup.and(result)
+            }else{result}
+        }else{result};
+        let d=unsafe{&mut *p};
+        crate::dispatch::finish_modal_dialog(&mut d.crt);
+        if let Some(window)=d.window.as_mut(){window.modal_finished();}
+        result
+    }
     unsafe fn close_vfw(p:*mut NativeDispatch,handle:u32)->Result<u32,String>{
         use crate::vfw::*;
         let entry=match unsafe{(&mut *p).crt.msvfw.reserve_close(handle)}{
@@ -11479,6 +11547,8 @@ mod bridge {
                     unsafe{call_guest(p,&call)}?;
                     Ok(if unsafe{(&*p).crt.window_proc.contains_key(&hwnd)}{hwnd}else{0})
                 }
+                #[cfg(feature="interactive")]
+                NativeBoundaryResult::Modal(call)=>unsafe{run_modal(p,call)},
                 NativeBoundaryResult::Vfw(call)=>unsafe{finish_vfw(p,call)},
                 NativeBoundaryResult::VfwOpen(handle)=>unsafe{open_vfw(p,handle)},
                 NativeBoundaryResult::VfwClose(handle)=>unsafe{close_vfw(p,handle)},
