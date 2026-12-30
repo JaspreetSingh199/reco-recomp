@@ -9700,6 +9700,43 @@ struct NativeFiber {
 struct NativeThread{entry:u32,parameter:u32,stack_size:u32,state:NativeThreadState}
 
 #[cfg(all(target_os="linux",target_arch="x86"))]
+struct MovieSync {
+    controller:u32,
+    wall:u32,
+    target:u32,
+    audio:Option<u32>,
+    had_audio:bool,
+}
+#[cfg(all(target_os="linux",target_arch="x86"))]
+impl MovieSync {
+    fn select(state:&mut Option<Self>,controller:u32,wall:u32,previous:u32,audio:Option<u32>)->u32 {
+        let valid=|v:u32|v<=i32::MAX as u32;
+        let previous_valid=valid(previous);
+        let wall=if valid(wall){wall}else{state.as_ref().filter(|s|s.controller==controller&&previous_valid).map_or(0,|s|s.wall)};
+        let audio=audio.filter(|v|valid(*v));
+        let reset=!previous_valid||state.as_ref().map_or(true,|s|s.controller!=controller);
+        if reset {
+            let target=audio.unwrap_or(wall).max(if previous_valid{previous}else{0});
+            *state=Some(Self{controller,wall,target,audio,had_audio:audio.is_some()});
+            return target;
+        }
+        let s=state.as_mut().unwrap();
+        let base=s.target.max(previous);
+        let target=match (s.audio,audio) {
+            (Some(old),Some(now))=>base.saturating_add(now.saturating_sub(old)),
+            (None,Some(now)) if !s.had_audio=>base.max(now),
+            (None,Some(_))=>base,
+            (_,None) if s.had_audio=>base.saturating_add(wall.saturating_sub(s.wall)),
+            (_,None)=>base.max(wall),
+        }.min(i32::MAX as u32);
+        s.wall=wall;
+        s.target=target;
+        s.audio=audio;
+        s.had_audio|=audio.is_some();
+        target
+    }
+}
+#[cfg(all(target_os="linux",target_arch="x86"))]
 pub(crate) struct NativeDispatch {
     registry:crate::dispatch::GuestCallRegistry,
     crt:crate::dispatch::CrtState,
@@ -9724,6 +9761,7 @@ pub(crate) struct NativeDispatch {
     guest_cwd:Vec<u8>,
     seh_search_active:bool,
     dialog_counts:BTreeMap<(String,String,u32),u32>,
+    movie_sync:Option<MovieSync>,
     cooperative_threads:bool,
     threads:BTreeMap<u32,NativeThread>,
     next_thread_id:u32,
@@ -9746,7 +9784,7 @@ impl NativeDispatch {
     pub(crate) fn new(registry:crate::dispatch::GuestCallRegistry)->Self{
         Self{registry,crt:Default::default(),memory:Default::default(),bindings:BTreeMap::new(),active_teb:None,critical_sections:BTreeMap::new(),command_lines:[0;2],global_blocks:BTreeMap::new(),local_blocks:BTreeMap::new(),
             provider_modules:BTreeMap::new(),provider_exports:BTreeMap::new(),next_dynamic_id:0x4000_0000,
-            registry_keys:BTreeMap::new(),registry_handles:BTreeMap::new(),events:BTreeMap::new(),mapping_objects:BTreeMap::new(),mapping_handles:BTreeMap::new(),semaphore_objects:BTreeMap::new(),semaphore_handles:BTreeMap::new(),guest_cwd:b"C:\\".to_vec(),seh_search_active:false,dialog_counts:BTreeMap::new(),cooperative_threads:std::env::var_os("RECOIL_NATIVE_COOPERATIVE_THREADS").is_some(),threads:BTreeMap::new(),next_thread_id:2,
+            registry_keys:BTreeMap::new(),registry_handles:BTreeMap::new(),events:BTreeMap::new(),mapping_objects:BTreeMap::new(),mapping_handles:BTreeMap::new(),semaphore_objects:BTreeMap::new(),semaphore_handles:BTreeMap::new(),guest_cwd:b"C:\\".to_vec(),seh_search_active:false,dialog_counts:BTreeMap::new(),movie_sync:None,cooperative_threads:std::env::var_os("RECOIL_NATIVE_COOPERATIVE_THREADS").is_some(),threads:BTreeMap::new(),next_thread_id:2,
             fibers:BTreeMap::new(),main_context:std::ptr::null_mut(),main_teb:None,active_selector:None,last_worker:0,
             #[cfg(feature="interactive")] frontend_image_verified:false,
             #[cfg(feature="interactive")] frontend_seen_stack:None,
@@ -10714,18 +10752,18 @@ impl NativeDispatch {
         Some(if previous<=i32::MAX as u32{frame.max(previous)}else{frame})
     }
     #[cfg(feature="interactive")]
-    fn native_movie_audio_frame(&self,controller:u32,wall:u32,previous:u32)->u32{
+    fn native_movie_audio_frame(&mut self,controller:u32,wall:u32,previous:u32)->u32{
         let read=|offset:u32|controller.checked_add(offset).and_then(|p|self.memory.read_u32(p).ok());
-        let Some(frame)=(||{
+        let audio=(||{
             if self.memory.read_u32(0x0056b2ac).ok()?!=0||read(0x130)?!=1{return None;}
             let sound=read(0x1d0)?;
             if sound==0{return None;}
             let buffer=self.memory.read_u32(sound.checked_add(0x4c)?).ok()?;
             let played=self.crt.audio.movie_played_frames(buffer)?;
             Self::movie_audio_frame(played,read(0x158)?,read(0x150)?,read(0x14c)?,
-                read(0x68)?,read(0x64)?,previous)
-        })() else{return wall;};
-        frame
+                read(0x68)?,read(0x64)?,u32::MAX)
+        })();
+        MovieSync::select(&mut self.movie_sync,controller,wall,previous,audio)
     }
     fn native_sync(&mut self,name:&str,args:&[u32])->Result<u32,String>{
         match name{
@@ -13995,6 +14033,26 @@ fn native_memory_provider_module_dynamic_exports_are_callable(){
     assert_eq!(call(&mut d,4,&[0]),0);
 }
 
+
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn movie_sync_clock_recovers_without_jumps_or_replaying_frames(){
+    let mut state=None;
+    let mut select=|controller,wall,previous,audio|MovieSync::select(&mut state,controller,wall,previous,audio);
+    assert_eq!(select(1,0,u32::MAX,None),0);
+    assert_eq!(select(1,5,0,None),5);
+    assert_eq!(select(1,7,5,Some(6)),6);
+    assert_eq!(select(1,20,6,Some(6)),6); // queued but not consumed
+    assert_eq!(select(1,22,6,None),8); // no jump to wall frame 22
+    assert_eq!(select(1,24,8,None),10);
+    assert_eq!(select(1,25,10,Some(0)),10); // restarted playback
+    assert_eq!(select(1,28,10,Some(3)),13);
+    assert_eq!(select(1,29,13,Some(1)),13); // reset while still active
+    assert_eq!(select(1,30,13,Some(2)),14);
+    assert_eq!(select(1,31,u32::MAX,None),31); // new playback, same object
+    assert_eq!(select(2,0,u32::MAX,Some(0)),0);
+    assert_eq!(select(2,0,0,None),0);
+}
 
 #[cfg(all(test,target_os="linux",target_arch="x86"))]
 #[test]
