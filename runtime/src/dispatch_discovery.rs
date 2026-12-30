@@ -14135,10 +14135,15 @@ impl GuestCallRegistry {
             }
             InternalProvider::MsvfwICClose => {
                 let handle = frame.arguments[0];
-                if crt.msvfw.hic(handle).is_some_and(|e|e.driver_id!=0){return Ok(ProviderReturn::VfwClose(handle));}
-                if crt.msvfw.hic(handle).is_some() && !crt.msvfw.release_hic(handle) {
+                let Some(entry)=crt.msvfw.hic(handle) else{return Ok(ProviderReturn::U32(crate::vfw::ICERR_BADHANDLE));};
+                if entry.driver_id!=0{
+                    crt.msvfw.clear_video_read();
+                    return Ok(ProviderReturn::VfwClose(handle));
+                }
+                if !crt.msvfw.release_hic(handle) {
                     return Ok(ProviderReturn::U32(crate::vfw::ICERR_NOTREADY));
                 }
+                crt.msvfw.clear_video_read();
                 Ok(ProviderReturn::U32(0))
             }
             InternalProvider::MsvfwICSendMessage => {
@@ -14174,7 +14179,6 @@ impl GuestCallRegistry {
                 let output_format = frame.arguments[4];
                 let output_data = frame.arguments[5];
                 let handler=crt.msvfw.hic(handle).map_or(0,|e|e.codec.handler);
-                let recent_size=crt.msvfw.take_video_read(input_data,handler);
                 let result = match crt
                     .msvfw
                     .ready_to_decompress(handle, input_format, output_format)
@@ -14191,6 +14195,9 @@ impl GuestCallRegistry {
                         } else {
                             // A synthetic or unopened HIC cannot authorize a frame.
                             if crt.msvfw.hic(handle).is_some_and(|e|e.driver_id!=0) {
+                                // Consume the one-shot sample length only on
+                                // a valid, opened decoder's frame attempt.
+                                let recent_size=crt.msvfw.take_video_read(input_data,handler);
                                 if let Some((input_size,output_size))=vfw_frame_sizes(io,input_format,output_format,recent_size) {
                                     return Ok(ProviderReturn::VfwFrame(crate::vfw::VfwFrameCall{
                                         handle,flags,input_format,input_data,input_size,input_size_override:recent_size.is_some(),output_format,output_data,output_size,
@@ -26724,6 +26731,12 @@ mod injected_command_tests {
                 .unwrap(),
             ProviderReturn::U32(ICERR_BADHANDLE)
         );
+        // Invalid HIC calls must not consume an unrelated AVI read token.
+        crt.msvfw.record_video_read(0x300,FOURCC_IV50,37);
+        let bad=decompress(0x7600_1234,0,0x100,0x300,0x200,0x400);
+        assert_eq!(registry.invoke_with_io(&decompress_id,decompress_target,&bad,&mut crt,&mut io).unwrap(),ProviderReturn::U32(ICERR_BADHANDLE));
+        assert_eq!(crt.msvfw.take_video_read(0x300,FOURCC_IV50),Some(37));
+        crt.msvfw.record_video_read(0x300,FOURCC_IV50,37);
         let close = msvfw_test_frame(vec![handle]);
         assert_eq!(
             registry
@@ -26733,6 +26746,8 @@ mod injected_command_tests {
         );
         assert_eq!(crt.msvfw.active_hic(), 0);
         assert!(crt.msvfw.hic(handle).is_none());
+        assert_eq!(crt.msvfw.take_video_read(0x300,FOURCC_IV50),None);
+        assert_eq!(registry.invoke_with_io(&close_id,close_target,&close,&mut crt,&mut io).unwrap(),ProviderReturn::U32(ICERR_BADHANDLE));
         assert_eq!(
             registry
                 .invoke_with_io(
