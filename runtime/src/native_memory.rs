@@ -891,6 +891,7 @@ recoil_menu_button_start:
     mov esi,ecx
     mov eax,[esi]
     mov dword ptr [ebp-32],0
+    mov dword ptr [ebp-68],0
     cmp dword ptr [eax+0x7c],0x004b59f0
     jne .Lbutton_explicit
     cmp dword ptr [eax+0x2c],0x004b5350
@@ -943,7 +944,7 @@ recoil_menu_button_start:
     cmp dword ptr [eax+0x78],0x004b5740
     jne .Lbutton_tail
     cmp dword ptr [esi+0x3c],0
-    jne .Lbutton_tail
+    jne .Lbutton_dynamic_cycle
     cmp dword ptr [esi+0xdc],0
     jne .Lbutton_tail
     cmp dword ptr [esi+0xe0],0
@@ -976,6 +977,34 @@ recoil_menu_button_start:
     jb .Lbutton_cycle_preflight
     mov dword ptr [ebp-32],4
     jmp .Lbutton_position_method
+.Lbutton_dynamic_cycle:
+    // The controls command-set selector binds normal/rollover art first;
+    // its labels are populated later by 0x40a8ca with +bc/+c0 and
+    // TEXTOFFSET. Preserve that future label origin in the same commit.
+    cmp dword ptr [esi],0x004cd640
+    jne .Lbutton_tail
+    cmp dword ptr [esi+0x150],0
+    jne .Lbutton_tail
+    cmp dword ptr [esi+0x160],10
+    jne .Lbutton_tail
+    cmp dword ptr [esi+0x164],6
+    jne .Lbutton_tail
+    cmp dword ptr [esi+0xe0],0
+    jne .Lbutton_tail
+    cmp dword ptr [esi+0xf4],0
+    jne .Lbutton_tail
+    cmp dword ptr [esi+0xe4],0
+    je .Lbutton_tail
+    cmp dword ptr [esi+0x48],0
+    jne .Lbutton_tail
+    mov edx,[esi+0x14]
+    cmp edx,[esi+0xbc]
+    jne .Lbutton_tail
+    mov edx,[esi+0x18]
+    cmp edx,[esi+0xc0]
+    jne .Lbutton_tail
+    mov dword ptr [ebp-68],1
+    jmp .Lbutton_common
 .Lbutton_not_cycle:
     cmp dword ptr [eax+0x7c],0x004b85c0
     jne .Lbutton_cached
@@ -1082,6 +1111,13 @@ recoil_menu_button_start:
     cmp eax,4096
     ja .Lbutton_tail
     mov [ebp-20],eax
+    cmp dword ptr [ebp-68],0
+    je .Lbutton_check_cached_extent
+    cmp dword ptr [ebp-16],10
+    jbe .Lbutton_tail
+    cmp dword ptr [ebp-20],6
+    jbe .Lbutton_tail
+.Lbutton_check_cached_extent:
     cmp dword ptr [ebp-32],3
     jb .Lbutton_clip_check
     // A cached hitbox is either empty before initial publication or
@@ -1624,6 +1660,26 @@ recoil_menu_button_group:
     mov eax,[ebp-28]
     mov [esi+0xd8],eax
 .Lbutton_restore_position:
+    cmp dword ptr [ebp-68],0
+    je .Lbutton_commit_position
+    mov eax,[ebp-52]
+    mov [esi+0xbc],eax
+    mov eax,[ebp-56]
+    mov [esi+0xc0],eax
+    mov eax,10
+    imul eax,[ebp-280]
+    add eax,50
+    xor edx,edx
+    mov ecx,100
+    div ecx
+    mov [esi+0x160],eax
+    mov eax,6
+    imul eax,[ebp-280]
+    add eax,50
+    xor edx,edx
+    div ecx
+    mov [esi+0x164],eax
+.Lbutton_commit_position:
     mov eax,[ebp-52]
     mov [esi+0x14],eax
     mov edx,[ebp-56]
@@ -1653,7 +1709,7 @@ recoil_menu_button_group:
     mov ebx,[ebp-276]
 .Lbutton_publish_label:
     test ebx,ebx
-    jz .Lbutton_tail
+    jz .Lbutton_edit_caret
     mov ecx,[edi]
     mov eax,[ecx]
     push dword ptr [edi+8]
@@ -1662,6 +1718,24 @@ recoil_menu_button_group:
     add edi,12
     dec ebx
     jmp .Lbutton_publish_label
+.Lbutton_edit_caret:
+    // NAME inherits the normal bitmap/label binder. Its caret is an
+    // independent primitive whose original zero half-width is consumed
+    // every draw by 0x4b4810, around the measured text endpoint. At 200%
+    // and above use the next visible symmetric width (three pixels).
+    // Only after the field and label actually committed; do not alter
+    // its character buffer, input focus, cursor index or blink state.
+    cmp dword ptr [esi],0x004d0290
+    jne .Lbutton_tail
+    cmp dword ptr [esi+0x260],0x004d3500
+    jne .Lbutton_tail
+    cmp dword ptr [esi+0x368],0
+    jne .Lbutton_tail
+    cmp byte ptr [esi+0x370],0
+    jne .Lbutton_tail
+    cmp dword ptr [ebp-280],200
+    jb .Lbutton_tail
+    mov dword ptr [esi+0x368],1
 .Lbutton_tail:
     mov ecx,esi
     mov eax,[esi]
@@ -7031,6 +7105,72 @@ recoil_timer_layout_end:
         obj[0xe0/4]=1; // Mixed bitmap states belong to the bitmap transaction.
         run(obj.as_mut_ptr() as u32);
         assert_eq!(&a[0x14/4..0x1c/4],&[240,260]);
+    }
+
+    #[test]
+    fn command_set_future_labels_and_name_caret_follow_committed_button_layout(){
+        use std::cell::RefCell;
+        thread_local!{static BUFS:RefCell<Vec<u32>>=const{RefCell::new(Vec::new())};}
+        extern "C" fn alloc(_:u32)->u32{BUFS.with(|b|b.borrow_mut().pop().unwrap_or(0))}
+        extern "C" fn free(_:u32){}
+        extern "fastcall" fn refresh(_:u32){}
+        extern "thiscall" fn position(p:u32,x:u32,y:u32){unsafe{*(p as *mut u32).add(5)=x;*(p as *mut u32).add(6)=y;}}
+        let mut m=LiveMemory::default();let mut code_page=[0u8;4096];code_page[0xe80]=0xc3;
+        m.map_image(0x00404000,&code_page,&[5]).unwrap();
+        let mut page=[0u8;4096];
+        for (off,val) in [(0xc,0x004b3dd0u32),(0x20,refresh as *const () as u32),(0x2c,0x004b5350),
+            (0x78,0x004b5740),(0x7c,0x004b82e0),(0x80,0x00404e80)]{
+            page[0x640+off..0x644+off].copy_from_slice(&val.to_le_bytes());
+        }
+        page[0x394..0x398].copy_from_slice(&(position as *const () as u32).to_le_bytes());
+        m.map_image(0x004cd000,&page,&[1]).unwrap();
+        let mut page=[0u8;4096];
+        for (off,val) in [(0xc,0x004b3dd0u32),(0x20,refresh as *const () as u32),(0x2c,0x004b5350),
+            (0x7c,0x004b59f0),(0x80,0x00404e80)]{
+            page[0x290+off..0x294+off].copy_from_slice(&val.to_le_bytes());
+        }
+        m.map_image(0x004d0000,&page,&[1]).unwrap();
+        let malloc=alloc as *const () as u32;let release=free as *const () as u32;
+        let group=m.map_thunks(&LiveMemory::ui_group_code(200,21,0,[0,0],
+            Some([&malloc as *const u32 as u32,&release as *const u32 as u32])).unwrap()).unwrap();
+        let layout=m.map_thunks(&LiveMemory::menu_layout_code(200,1920,1080).unwrap()).unwrap();
+        let code=LiveMemory::menu_button_code(200,1920,1080,group,layout).unwrap();
+        let run:extern "fastcall" fn(u32)->u32=unsafe{std::mem::transmute(m.map_thunks(&code).unwrap())};
+        let old=[vec![4u8;80*24],vec![8u8;80*24]];
+        let mut new=[vec![0u8;160*48],vec![0u8;160*48]];
+        let mut hdr=[[0u32;14];2];
+        let mut obj=[0u32;0x374/4];obj[0]=0x004cd640;
+        obj[5]=156;obj[6]=345;obj[0xbc/4]=156;obj[0xc0/4]=345;obj[0x34/4]=1;
+        obj[0x160/4]=10;obj[0x164/4]=6;
+        for (i,off) in [0xdc,0xe4].into_iter().enumerate(){
+            let h=&mut hdr[i];h[0]=80*24;h[1]=80|(24<<16);h[2]=0x2000;h[4]=old[i].as_ptr() as u32;h[13]=80;
+            obj[off/4]=h.as_mut_ptr() as u32;
+        }
+        obj[0x3c/4]=obj[0xdc/4];
+        let before=obj;let original=hdr;
+        BUFS.with(|b|*b.borrow_mut()=vec![new[0].as_mut_ptr() as u32]);
+        run(obj.as_mut_ptr() as u32);assert_eq!(obj,before);assert_eq!(hdr,original);
+        BUFS.with(|b|*b.borrow_mut()=new.iter_mut().rev().map(|p|p.as_mut_ptr() as u32).collect());
+        run(obj.as_mut_ptr() as u32);
+        assert_eq!(&obj[5..7],&[312,150]);assert_eq!(&obj[0xbc/4..0xc4/4],&[312,150]);
+        assert_eq!(&obj[0x160/4..0x168/4],&[20,12]);assert_eq!(obj[0x150/4],0);
+        assert_eq!(obj[0xbc/4]+obj[0x160/4],332);assert_eq!(obj[0xc0/4]+obj[0x164/4],162);
+        for h in &hdr{assert_eq!(h[1],160|(48<<16));}
+        // NAME's existing empty label is positioned before character entry
+        // begins. The later caret draws at the provider-measured endpoint.
+        hdr=original;obj=before;obj[0]=0x004d0290;obj[5]=180;obj[6]=383;
+        obj[0xbc/4]=180;obj[0xc0/4]=383;obj[0x260/4]=0x004d3500;
+        obj[0x14c/4]=0x004d3608;
+        let mut label=[0u32;0x2c0/4];label[0]=0x004cd388;label[5]=194;label[6]=387;
+        let labels=[label.as_mut_ptr() as u32];
+        obj[0x110/4]=labels.as_ptr() as u32;obj[0x114/4]=obj[0x110/4]+4;obj[0x118/4]=obj[0x114/4];
+        let before=obj;let initial=label;
+        run(obj.as_mut_ptr() as u32);assert_eq!(obj,before);assert_eq!(label,initial);assert_eq!(hdr,original);
+        BUFS.with(|b|*b.borrow_mut()=new.iter_mut().rev().map(|p|p.as_mut_ptr() as u32).collect());
+        run(obj.as_mut_ptr() as u32);
+        assert_eq!(&obj[5..7],&[360,226]);assert_eq!(&label[5..7],&[388,234]);
+        assert_eq!(obj[0x368/4],1);assert_eq!(obj[0x14c/4],before[0x14c/4]);
+        assert_eq!(obj[0x370/4],before[0x370/4]);assert_eq!(obj[0x260/4],before[0x260/4]);
     }
 
     #[test]

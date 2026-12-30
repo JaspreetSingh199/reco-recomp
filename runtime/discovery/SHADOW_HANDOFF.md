@@ -4260,3 +4260,38 @@ The owner common configuration confirms RADIO groups in difficulty, controls and
 
 ### P0 batch 99 — Controls command lists
 The owner COMMANDPANEL configuration contains a text-only command column and four independent key/mouse/joystick bitmap columns, all with seven rows, two above, spacing 15 and offsets (0,-25)/(0,18); bitmap offset (-7,-3). The verified allocator call 0x4b8f54 now runs guarded preparation before retail allocates and positions the list rows. Transform selected anchor and row geometry; the three original owned state headers, matching cached hit bounds and optional restore bounds commit only after full group allocation succeeds. Preserve row count/selection, fonts, allocation and callbacks. Unsupported geometry/ownership/unfit canvas retains original behavior. Added command_list_scales_owned_states_anchor_and_row_spacing_together with bitmap rollback, consistent scaled art/anchor/restore/hit rectangles, row offsets, text-only and malformed config cases. GNU as --32 syntax checked (no relocations); Rust compilation and gameplay deferred. Fish: cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu command_list_scales_owned_states_anchor_and_row_spacing_together -- --test-threads=1. P0 still 15/16; editable menu fields remain the main custom menu source dependency.
+
+
+### P0 batch 100 — Command selector and editable name
+The original controls command-set selector (0x4cd640) binds normal/rollover art before populating its choices at 0x40a8ca. Extend the existing postbind transaction to its verified initially empty, owned configuration with TEXTOFFSET 10,6; commit the base anchor and future label offsets together with resized art. The original NAME field (0x4d0290) already uses the common bitmap/label binder; extend successful commits to the verified original caret primitive (0x4d3500): at 200% or higher, choose the next visible symmetric width (zero-to-one half-width), retaining the measured text endpoint, character buffer, cursor index, focus and blink state. Unknown geometry stays unchanged. Added command_set_future_labels_and_name_caret_follow_committed_button_layout for failed allocation rollback, future choice origin, empty editable-label placement and caret state preservation. GNU as --32 checked section syntax; Rust compilation, regression execution and gameplay remain deferred.
+
+**P0 implementation checkpoint: 16/16 (100% of mapped original P0 tasks), validation needed.** Custom menus are Done for identified original controls; unknown/modded control definitions retain their original behavior. This is not a claim of full Windows GDI emulation, arbitrary nonuniform depth import, or runtime validation. Target Window is the mapped original camera feature, not a newly invented separate rear-view view. Remaining provider limitations documented earlier remain explicit; new retail evidence can reopen a task.
+
+| P0 task | Implementation | Validation |
+|---|---|---|
+| HUD semantic anchoring | Done | Needed |
+| Widescreen backgrounds | Done | Needed |
+| Weapon panel | Done | Needed |
+| Health/shield | Done | Needed |
+| Ammunition | Done | Needed |
+| Timer | Done | Needed |
+| Reticle | Done | Needed |
+| Rear-view/Target Window | Done | Needed |
+| CPU HUD | Done | Needed |
+| Bitmap text | Done | Needed |
+| Custom menus | Done | Needed |
+| Mission briefing | Done | Needed |
+| Hitboxes | Done | Needed |
+| Signal Lost | Done | Needed |
+| Transparency | Done | Needed |
+| Depth and occlusion (safe supported subset) | Done | Needed |
+
+Deferred Fish validation:
+```fish
+cd ~/Desktop/HW/reco-recomp
+git switch work/native-x86
+git pull --ff-only origin work/native-x86
+cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu -- --test-threads=1
+env RECOIL_UI_SCALE=200 RECOIL_UI_TRACE=1 RECOIL_D3D2_DIAGNOSTIC=preserve RECOIL_SPRITE_OFFSET_FIX=1 fish runtime/tools/play_recoil.fish --frontend --hardware --fps 60 --render-resolution 1920x1080 --resolution 1920x1080
+```
+Repeat hardware/software at original modes and 100% DPI, and test menus, options, difficulty and control changes, editable name/caret, briefing, gameplay HUD, objective tab, Target Window, Signal Lost, transparency and depth. Benchmark uncapped after correctness checks. No P1/P2, main, CI, bundled assets or architecture change. Legitimately acquired installed game required.
