@@ -5260,8 +5260,8 @@ fn retail_text_effective_scale(io: &dyn GuestIo, frame: &GuestCallFrame, indirec
 // method. Scale the local wrap extent together with the font so the
 // original line capacity does not shrink solely due to DPI. Keep the
 // retail position, and decline the paired resize if it cannot fit within
-// the actual render area. No generic text controls are reclassified.
-fn retail_briefing_wrap_scale(io:&mut dyn GuestIo,crt:&CrtState,frame:&GuestCallFrame,
+// the actual render area. Only the verified explicit text binder is used.
+fn retail_explicit_text_wrap_scale(io:&mut dyn GuestIo,crt:&CrtState,frame:&GuestCallFrame,
     indirect:bool,requested:u32,original:(i32,i32))->u32 {
     if indirect || frame.return_address!=0x004b_abf9 || !(101..=300).contains(&requested) {
         return requested;
@@ -5271,10 +5271,15 @@ fn retail_briefing_wrap_scale(io:&mut dyn GuestIo,crt:&CrtState,frame:&GuestCall
     // 4ba0e0 reserves 32 bytes and saves four registers. Its seven font
     // arguments plus saved ESI and fourteen GDI arguments put the binder
     // return at +140, the object argument at +148 and the local wrap RECT
-    // at +108. Match only MISSION_NAME, OBJECTIVE_SUMMARY, OBJECTIVE_DESC
-    // and TRANSMISSION_HALTED (the verified Signal Lost text object).
+    // at +108. These return addresses are the direct CALL sites to 4ba0e0
+    // in the supplied retail executable, including menus and briefing.
+    // The object identity and plain-text vtable are verified below.
     if read(io,stack,60)!=Some(0x004b_a20e) ||
-        !matches!(read(io,stack,140),Some(0x0040_3abd|0x0040_3ad1|0x0040_3ae5|0x0040_3b21)) {
+        !matches!(read(io,stack,140),Some(0x0040_3abd|0x0040_3ad1|0x0040_3ae5|0x0040_3af9|
+            0x0040_3b0d|0x0040_3b21|0x0040_3b35|0x0040_3b49|
+            0x0040_3b5d|0x0040_3b71|0x0040_3b85|0x0040_3b99|
+            0x0040_a874|0x0040_a888|0x0041_9d4b|0x0041_9d5f|
+            0x0043_4876|0x0043_4d86|0x004b_f18a|0x004b_f19e)) {
         return requested;
     }
     let Some(object)=read(io,stack,148).filter(|&p|p!=0) else{return 100;};
@@ -9349,7 +9354,7 @@ impl GuestCallRegistry {
                 }
                 let original=(height,width);
                 let font_scale=retail_text_effective_scale(io,frame,is_indirect,crt.retail_ui_scale);
-                let font_scale=retail_briefing_wrap_scale(io,crt,frame,is_indirect,font_scale,original);
+                let font_scale=retail_explicit_text_wrap_scale(io,crt,frame,is_indirect,font_scale,original);
                 (height,width)=retail_text_font_dimensions(frame.return_address,is_indirect,font_scale,height,width);
                 if (original!=(height,width) || font_scale!=crt.retail_ui_scale) && gdi_font_trace() {
                     eprintln!("UI_FONT_SCALE caller={:#x} scale={} original={original:?} effective=({height},{width})",frame.return_address,font_scale);
@@ -22752,7 +22757,7 @@ mod injected_command_tests {
     }
 
     #[test]
-    fn briefing_wordwrap_and_font_scale_together_at_verified_binder(){
+    fn explicit_text_wordwrap_and_font_scale_together_at_verified_binders(){
         let mut crt=CrtState::default();
         crt.retail_ui_scale=150;
         crt.ddraw.display_width=1920;
@@ -22809,8 +22814,16 @@ mod injected_command_tests {
         assert_eq!(create(&mut crt,&mut io),(-18,9));
         assert_eq!(io.read_u32(object+0x284).unwrap(),602);
         reset(&mut io,401,201);
+        // Non-briefing menu text uses the same explicitly verified binder.
+        io.write_u32(0x100+140,0x0040_a874).unwrap();
+        assert_eq!(create(&mut crt,&mut io),(-18,9));
+        assert_eq!(io.read_u32(object+0x284).unwrap(),602);
+        reset(&mut io,1200,201);
+        assert_eq!(create(&mut crt,&mut io),(-12,6));
+        assert_eq!(io.read_u32(object+0x284).unwrap(),1200);
+        reset(&mut io,401,201);
         // Unknown binders remain governed by the existing font policy.
-        io.write_u32(0x100+140,0x0040_3b0d).unwrap();
+        io.write_u32(0x100+140,0x0040_3b0e).unwrap();
         assert_eq!(create(&mut crt,&mut io),(-18,9));
         assert_eq!(io.read_u32(object+0x284).unwrap(),401);
     }
