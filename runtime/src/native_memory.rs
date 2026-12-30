@@ -1675,6 +1675,309 @@ recoil_menu_button_end:
     .popsection
 "#);
 
+
+    // The original command list allocates its row objects only after
+    // parsing the selected anchor, spacing and upper/lower offsets.
+    // Adjust that one geometry before retail lays out the rows.
+    core::arch::global_asm!(r#"
+    .pushsection .text.recoil_menu_list,"ax",@progbits
+    .global recoil_menu_list_start
+    .global recoil_menu_list_end
+recoil_menu_list_start:
+    push ebp
+    mov ebp,esp
+    push ebx
+    push esi
+    push edi
+    sub esp,268
+    mov esi,ecx
+    mov eax,[esi]
+    cmp dword ptr [eax+0x7c],0x004b8de0
+    jne .Lml_fail
+    cmp dword ptr [eax+0x2c],0x004b70b0
+    jne .Lml_fail
+    cmp dword ptr [eax+0xc],0x004b3dd0
+    jne .Lml_fail
+    cmp dword ptr [esi+0x418],0
+    jne .Lml_fail
+    cmp dword ptr [esi+0x42c],15
+    jne .Lml_fail
+    cmp dword ptr [esi+0x434],0
+    jne .Lml_fail
+    cmp dword ptr [esi+0x438],0xc1c80000
+    jne .Lml_fail
+    cmp dword ptr [esi+0x43c],0
+    jne .Lml_fail
+    cmp dword ptr [esi+0x440],0x41900000
+    jne .Lml_fail
+    cmp dword ptr [esi+0x48],0
+    jne .Lml_fail
+    cmp dword ptr [esi+0x38],0
+    jne .Lml_fail
+    // Original command lists have no ordinary/checked label children.
+    mov eax,[esi+0x150]
+    or eax,[esi+0x154]
+    or eax,[esi+0x15c]
+    or eax,[esi+0x160]
+    or eax,[esi+0xe0]
+    jnz .Lml_fail
+    mov ecx,[esi+0xbc]
+    mov edx,[esi+0xc0]
+    cmp ecx,0
+    jl .Lml_fail
+    cmp ecx,4096
+    jg .Lml_fail
+    cmp edx,0
+    jl .Lml_fail
+    cmp edx,4096
+    jg .Lml_fail
+    .byte 0xb8
+    .global recoil_menu_list_layout
+recoil_menu_list_layout:
+    .long 0
+    call eax
+    mov [ebp-16],eax
+    mov [ebp-20],edx
+    test eax,eax
+    js .Lml_fail
+    .byte 0x3d
+    .global recoil_menu_list_width
+recoil_menu_list_width:
+    .long 640
+    jae .Lml_fail
+    .byte 0xbb
+    .global recoil_menu_list_scale
+recoil_menu_list_scale:
+    .long 100
+    // Bound the first and last row baselines (two above, four below).
+    mov eax,55
+    call .Lml_round
+    cmp [ebp-20],eax
+    jl .Lml_fail
+    mov eax,93
+    call .Lml_round
+    add eax,[ebp-20]
+    jc .Lml_fail
+    .byte 0x3d
+    .global recoil_menu_list_height
+recoil_menu_list_height:
+    .long 480
+    jae .Lml_fail
+    mov edi,[esi+0x3c]
+    test edi,edi
+    jnz .Lml_art
+    // CMD_COMMAND_BTN is a text-only list.
+    mov eax,[esi+0xdc]
+    or eax,[esi+0xe4]
+    or eax,[esi+0xf4]
+    or eax,[esi+0x158]
+    jnz .Lml_fail
+    mov eax,[esi+0xbc]
+    cmp eax,[esi+0x14]
+    jne .Lml_fail
+    mov eax,[esi+0xc0]
+    cmp eax,[esi+0x18]
+    jne .Lml_fail
+    mov eax,[ebp-16]
+    mov [ebp-24],eax
+    mov edx,[ebp-20]
+    mov [ebp-28],edx
+    jmp .Lml_publish
+.Lml_art:
+    cmp dword ptr [esi+0x34],1
+    jne .Lml_fail
+    cmp edi,[esi+0xdc]
+    jne .Lml_fail
+    cmp edi,[esi+0x158]
+    jne .Lml_fail
+    mov eax,[esi+0xbc]
+    sub eax,7
+    cmp eax,[esi+0x14]
+    jne .Lml_fail
+    mov eax,[esi+0xc0]
+    sub eax,3
+    cmp eax,[esi+0x18]
+    jne .Lml_fail
+    movzx eax,word ptr [edi+4]
+    test eax,eax
+    jz .Lml_fail
+    cmp eax,4096
+    ja .Lml_fail
+    mov [ebp-32],eax
+    movzx eax,word ptr [edi+6]
+    test eax,eax
+    jz .Lml_fail
+    cmp eax,4096
+    ja .Lml_fail
+    mov [ebp-36],eax
+    // The inherited cached hit rectangle corresponds to the normal art.
+    mov eax,[esi+0x14]
+    cmp eax,[esi+0xcc]
+    jne .Lml_fail
+    add eax,[ebp-32]
+    cmp eax,[esi+0xd4]
+    jne .Lml_fail
+    mov eax,[esi+0x18]
+    cmp eax,[esi+0xd0]
+    jne .Lml_fail
+    add eax,[ebp-36]
+    cmp eax,[esi+0xd8]
+    jne .Lml_fail
+    mov eax,7
+    call .Lml_round
+    mov edx,[ebp-16]
+    sub edx,eax
+    js .Lml_fail
+    mov [ebp-24],edx
+    mov eax,3
+    call .Lml_round
+    mov edx,[ebp-20]
+    sub edx,eax
+    js .Lml_fail
+    mov [ebp-28],edx
+    mov eax,[ebp-32]
+    call .Lml_round
+    add eax,[ebp-24]
+    jc .Lml_fail
+    .byte 0x3d
+    .global recoil_menu_list_art_width
+recoil_menu_list_art_width:
+    .long 640
+    ja .Lml_fail
+    mov [ebp-40],eax
+    mov eax,[ebp-36]
+    call .Lml_round
+    add eax,[ebp-28]
+    jc .Lml_fail
+    .byte 0x3d
+    .global recoil_menu_list_art_height
+recoil_menu_list_art_height:
+    .long 480
+    ja .Lml_fail
+    mov [ebp-44],eax
+    mov eax,[esi+0x1c]
+    test eax,eax
+    jz .Lml_collect
+    movsx edx,word ptr [eax+4]
+    cmp edx,[ebp-40]
+    jl .Lml_fail
+    movsx edx,word ptr [eax+6]
+    cmp edx,[ebp-44]
+    jl .Lml_fail
+    // The base binder may have installed its restore before the cached
+    // hit rectangle existed. Accept only empty or matching old bounds.
+    mov edx,[esi+0x20]
+    or edx,[esi+0x24]
+    or edx,[esi+0x28]
+    or edx,[esi+0x2c]
+    jz .Lml_collect
+    mov edx,[esi+0xcc]
+    cmp edx,[esi+0x20]
+    jne .Lml_fail
+    mov edx,[esi+0xd0]
+    cmp edx,[esi+0x24]
+    jne .Lml_fail
+    mov edx,[esi+0xd4]
+    cmp edx,[esi+0x28]
+    jne .Lml_fail
+    mov edx,[esi+0xd8]
+    cmp edx,[esi+0x2c]
+    jne .Lml_fail
+.Lml_collect:
+    lea ecx,[ebp-280]
+    mov dword ptr [ecx],3
+    mov [ecx+0xbc],edi
+    mov eax,[esi+0xe4]
+    call .Lml_same_extent
+    jc .Lml_fail
+    mov [ecx+0xc0],eax
+    mov eax,[esi+0xf4]
+    call .Lml_same_extent
+    jc .Lml_fail
+    mov [ecx+0xc4],eax
+    .byte 0xb8
+    .global recoil_menu_list_group
+recoil_menu_list_group:
+    .long 0
+    call eax
+    test eax,eax
+    jz .Lml_fail
+    mov eax,[ebp-24]
+    mov [esi+0xcc],eax
+    mov edx,[ebp-28]
+    mov [esi+0xd0],edx
+    mov ecx,[ebp-40]
+    mov [esi+0xd4],ecx
+    mov edi,[ebp-44]
+    mov [esi+0xd8],edi
+    cmp dword ptr [esi+0x1c],0
+    je .Lml_publish
+    mov [esi+0x20],eax
+    mov [esi+0x24],edx
+    mov [esi+0x28],ecx
+    mov [esi+0x2c],edi
+.Lml_publish:
+    mov eax,[ebp-16]
+    mov [esi+0xbc],eax
+    mov eax,[ebp-20]
+    mov [esi+0xc0],eax
+    mov eax,[ebp-24]
+    mov [esi+0x14],eax
+    mov eax,[ebp-28]
+    mov [esi+0x18],eax
+    mov eax,15
+    call .Lml_round
+    mov [esi+0x42c],eax
+    // Store already computed signed offsets in their original f32 format.
+    mov eax,25
+    call .Lml_round
+    neg eax
+    mov [ebp-48],eax
+    fild dword ptr [ebp-48]
+    fstp dword ptr [esi+0x438]
+    mov eax,18
+    call .Lml_round
+    mov [ebp-48],eax
+    fild dword ptr [ebp-48]
+    fstp dword ptr [esi+0x440]
+    mov eax,1
+    jmp .Lml_exit
+.Lml_fail:
+    xor eax,eax
+.Lml_exit:
+    add esp,268
+    pop edi
+    pop esi
+    pop ebx
+    pop ebp
+    ret
+.Lml_round:
+    imul eax,ebx
+    add eax,50
+    xor edx,edx
+    push ecx
+    mov ecx,100
+    div ecx
+    pop ecx
+    ret
+.Lml_same_extent:
+    test eax,eax
+    jz .Lml_bad
+    movzx edx,word ptr [eax+4]
+    cmp edx,[ebp-32]
+    jne .Lml_bad
+    movzx edx,word ptr [eax+6]
+    cmp edx,[ebp-36]
+    jne .Lml_bad
+    clc
+    ret
+.Lml_bad:
+    stc
+    ret
+recoil_menu_list_end:
+    .popsection
+"#);
+
     // Text-only control bounds are the union of the actual normal-state
     // label rasters. Preserve explicit MOUSERECT overrides in retail.
     core::arch::global_asm!(r#"
@@ -4904,6 +5207,56 @@ recoil_timer_layout_end:
             Ok(())
         }
 
+        fn menu_list_code(scale:u32,width:u32,height:u32,group:u32,layout:u32)->Result<Vec<u8>,String>{
+            unsafe extern "C"{
+                static recoil_menu_list_start:u8;static recoil_menu_list_end:u8;
+                static recoil_menu_list_layout:u8;static recoil_menu_list_scale:u8;
+                static recoil_menu_list_width:u8;static recoil_menu_list_height:u8;
+                static recoil_menu_list_art_width:u8;static recoil_menu_list_art_height:u8;
+                static recoil_menu_list_group:u8;
+            }
+            if !Self::menu_canvas_fits(scale,width,height)||group==0||layout==0{return Err("menu list parameters".into());}
+            let start=core::ptr::addr_of!(recoil_menu_list_start) as usize;
+            let len=(core::ptr::addr_of!(recoil_menu_list_end) as usize).checked_sub(start).ok_or("menu list bounds")?;
+            if len==0||len>4096{return Err("menu list length".into());}
+            let mut code=unsafe{std::slice::from_raw_parts(start as *const u8,len)}.to_vec();
+            for (symbol,value) in [(core::ptr::addr_of!(recoil_menu_list_layout),layout),
+                (core::ptr::addr_of!(recoil_menu_list_scale),scale),(core::ptr::addr_of!(recoil_menu_list_width),width),
+                (core::ptr::addr_of!(recoil_menu_list_height),height),(core::ptr::addr_of!(recoil_menu_list_art_width),width),
+                (core::ptr::addr_of!(recoil_menu_list_art_height),height),(core::ptr::addr_of!(recoil_menu_list_group),group)]{
+                let off=(symbol as usize).checked_sub(start).ok_or("menu list operand")?;
+                code.get_mut(off..off+4).ok_or("menu list operand bounds")?.copy_from_slice(&value.to_le_bytes());
+            }
+            Ok(code)
+        }
+        pub(crate) fn install_menu_list_scale(&mut self,scale:u32,width:u32,height:u32)->Result<(),String>{
+            if !Self::menu_canvas_fits(scale,width,height){return Ok(());}
+            let site=0x004b8f54u32;
+            let expected=[0xe8,0x87,0x01,0x00,0x00];
+            let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("menu list image missing")?;
+            let off=(site-base) as usize;
+            if off+5>*len||off%4096>4091||pages[off/4096]!=5||
+                unsafe{std::slice::from_raw_parts(site as *const u8,5)}!=expected.as_slice(){
+                return Err("menu list allocator signature mismatch".into());
+            }
+            let group=self.map_thunks(&Self::ui_group_code(scale,3,0,[0,0],None)?)?;
+            let layout=self.map_thunks(&Self::menu_layout_code(scale,width,height)?)?;
+            let prepare=self.map_thunks(&Self::menu_list_code(scale,width,height,group,layout)?)?;
+            // Keep the original allocator's stack arguments and return address.
+            // Only the verified seven-row, two-above configuration is supported.
+            let mut wrapper=vec![0x83,0x7c,0x24,0x04,0x07,0x75,0x13,0x83,0x7c,0x24,0x08,0x02,0x75,0x0c,
+                0x51,0xb8];
+            wrapper.extend_from_slice(&prepare.to_le_bytes());
+            wrapper.extend_from_slice(&[0xff,0xd0,0x59,0x90,0x90,0x90,0xb8,0xe0,0x90,0x4b,0x00,0xff,0xe0]);
+            let thunk=self.map_thunks(&wrapper)?;
+            let mut patch=[0xe8,0,0,0,0];patch[1..5].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
+            let page=(site&!4095) as *mut c_void;
+            if unsafe{mprotect(page,4096,3)}!=0{return Err("menu list protection failed".into());}
+            unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,5);}
+            if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
+            Ok(())
+        }
+
         fn text_button_code()->Result<(Vec<u8>,[u32;2]),String>{
             unsafe extern "C" {
                 static recoil_text_button_start:u8;static recoil_text_button_end:u8;
@@ -6678,6 +7031,60 @@ recoil_timer_layout_end:
         obj[0xe0/4]=1; // Mixed bitmap states belong to the bitmap transaction.
         run(obj.as_mut_ptr() as u32);
         assert_eq!(&a[0x14/4..0x1c/4],&[240,260]);
+    }
+
+    #[test]
+    fn command_list_scales_owned_states_anchor_and_row_spacing_together(){
+        use std::cell::RefCell;
+        thread_local!{static BUFS:RefCell<Vec<u32>>=const{RefCell::new(Vec::new())};}
+        extern "C" fn alloc(_:u32)->u32{BUFS.with(|b|b.borrow_mut().pop().unwrap_or(0))}
+        extern "C" fn free(_:u32){}
+        let mut m=LiveMemory::default();
+        let mut vt=[0u32;34];vt[0xc/4]=0x004b3dd0;vt[0x2c/4]=0x004b70b0;vt[0x7c/4]=0x004b8de0;
+        let malloc=alloc as *const () as u32;let release=free as *const () as u32;
+        let group=m.map_thunks(&LiveMemory::ui_group_code(200,3,0,[0,0],
+            Some([&malloc as *const u32 as u32,&release as *const u32 as u32])).unwrap()).unwrap();
+        let layout=m.map_thunks(&LiveMemory::menu_layout_code(200,1920,1080).unwrap()).unwrap();
+        let code=LiveMemory::menu_list_code(200,1920,1080,group,layout).unwrap();
+        let run:extern "fastcall" fn(u32)->u32=unsafe{std::mem::transmute(m.map_thunks(&code).unwrap())};
+        let mut obj=[0u32;0x44c/4];obj[0]=vt.as_ptr() as u32;obj[0x34/4]=1;
+        obj[0xbc/4]=259;obj[0xc0/4]=441;obj[5]=252;obj[6]=438;
+        obj[0x42c/4]=15;obj[0x438/4]=(-25f32).to_bits();obj[0x440/4]=18f32.to_bits();
+        obj[0x164/4]=7;obj[0x168/4]=2;
+        let old=[[1u8,2],[3,4],[5,6]];let mut headers=[[0u32;14];3];let mut new=[[0u8;8];3];
+        for (i,offset) in [0xdc,0xe4,0xf4].into_iter().enumerate(){
+            let h=&mut headers[i];h[0]=2;h[1]=0x00010002;h[2]=0x2000;h[4]=old[i].as_ptr() as u32;h[13]=2;
+            obj[offset/4]=h.as_mut_ptr() as u32;
+        }
+        obj[0x3c/4]=obj[0xdc/4];obj[0x158/4]=obj[0xdc/4];
+        obj[0xcc/4..0xdc/4].copy_from_slice(&[252,438,254,439]);
+        let mut restore=[0u16;28];restore[2]=1920;restore[3]=1080;obj[0x1c/4]=restore.as_ptr() as u32;
+        let before=obj;let original=headers;
+        BUFS.with(|b|*b.borrow_mut()=vec![new[0].as_mut_ptr() as u32]);
+        assert_eq!(run(obj.as_mut_ptr() as u32),0);assert_eq!(obj,before);assert_eq!(headers,original);
+        BUFS.with(|b|*b.borrow_mut()=new.iter_mut().rev().map(|p|p.as_mut_ptr() as u32).collect());
+        assert_eq!(run(obj.as_mut_ptr() as u32),1);
+        assert_eq!(&obj[0xbc/4..0xc4/4],&[518,342]);assert_eq!(&obj[5..7],&[504,336]);
+        assert_eq!(&obj[0xcc/4..0xdc/4],&[504,336,508,338]);
+        assert_eq!(&obj[0x20/4..0x30/4],&[504,336,508,338]);
+        assert_eq!(obj[0x42c/4],30);assert_eq!(f32::from_bits(obj[0x438/4]),-50.0);
+        assert_eq!(f32::from_bits(obj[0x440/4]),36.0);
+        assert_eq!(obj[0x164/4],7);assert_eq!(obj[0x168/4],2);
+        assert_eq!(obj[0x3c/4],before[0x3c/4]);assert_eq!(obj[0x158/4],before[0x158/4]);
+        for i in 0..3{assert_eq!(headers[i][1],0x00020004);assert_eq!(new[i],[old[i][0],old[i][0],old[i][1],old[i][1],old[i][0],old[i][0],old[i][1],old[i][1]]);}
+        // Text-only command column, no art to allocate or cache to invent.
+        obj=before;
+        for off in [0x3c,0xdc,0xe4,0xf4,0x158,0x1c]{obj[off/4]=0;}
+        obj[5]=165;obj[6]=441;obj[0xbc/4]=165;obj[0xc0/4]=441;
+        obj[0xcc/4..0xdc/4].fill(0);
+        let text_original=obj;
+        obj[0x438/4]=(-24f32).to_bits();
+        assert_eq!(run(obj.as_mut_ptr() as u32),0);
+        obj[0x438/4]=(-25f32).to_bits();assert_eq!(obj,text_original);
+        assert_eq!(run(obj.as_mut_ptr() as u32),1);
+        assert_eq!(&obj[5..7],&[330,342]);assert_eq!(&obj[0xbc/4..0xc4/4],&[330,342]);
+        assert_eq!(obj[0x42c/4],30);assert_eq!(&obj[0xcc/4..0xdc/4],&[0;4]);
+        BUFS.with(|b|assert!(b.borrow().is_empty()));
     }
 
     #[test]
