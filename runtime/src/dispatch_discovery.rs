@@ -24,7 +24,9 @@ const AVIERR_BADPARAM: u32 = 0x8004_406a;
 const AVIERR_BADSIZE: u32 = 0x8004_406b;
 const AVIERR_BADHANDLE: u32 = 0x8004_406c;
 const AVIERR_FILEOPEN: u32 = 0x8004_406f;
+const AVIERR_NODATA: u32 = 0x8004_4073;
 const AVIERR_BUFFERTOOSMALL: u32 = 0x8004_4074;
+const AVISTREAMREAD_CONVENIENT: i32 = -1;
 const ICERR_UNSUPPORTED: u32 = u32::MAX;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -13479,8 +13481,161 @@ impl GuestCallRegistry {
                 }
                 Ok(ProviderReturn::U32(0))
             }
+            InternalProvider::AvifilAviStreamRead => {
+                let stream_handle = frame.arguments[0];
+                let start = frame.arguments[1] as i32;
+                let requested_samples = frame.arguments[2] as i32;
+                let buffer = frame.arguments[3];
+                let buffer_size = frame.arguments[4] as i32;
+                let bytes_output = frame.arguments[5];
+                let samples_output = frame.arguments[6];
+                let Some(stream) = crt.avi.stream(stream_handle) else {
+                    return Ok(ProviderReturn::U32(AVIERR_BADHANDLE));
+                };
+
+                if bytes_output != 0 {
+                    io.write_u32(bytes_output, 0)
+                        .map_err(DispatchError::GuestIo)?;
+                }
+                if samples_output != 0 {
+                    io.write_u32(samples_output, 0)
+                        .map_err(DispatchError::GuestIo)?;
+                }
+                if buffer_size < 0 {
+                    return Ok(ProviderReturn::U32(AVIERR_BADSIZE));
+                }
+                if requested_samples < AVISTREAMREAD_CONVENIENT {
+                    return Ok(ProviderReturn::U32(AVIERR_BADPARAM));
+                }
+                if requested_samples == AVISTREAMREAD_CONVENIENT
+                    && bytes_output == 0
+                    && samples_output == 0
+                {
+                    return Ok(ProviderReturn::U32(AVIERR_BADPARAM));
+                }
+                let Some(header) = stream.header() else {
+                    return Ok(ProviderReturn::U32(AVIERR_BADHANDLE));
+                };
+                let range_start = i64::from(header.start);
+                let range_end = range_start + i64::from(header.length);
+                let start_position = i64::from(start);
+                if start_position < range_start || start_position > range_end {
+                    return Ok(ProviderReturn::U32(AVIERR_NODATA));
+                }
+                if start_position == range_end || requested_samples == 0 {
+                    return Ok(ProviderReturn::U32(0));
+                }
+                let relative_position = (start_position - range_start) as u64;
+                let remaining_declared = (range_end - start_position) as u64;
+                let sample_size = u64::from(header.sample_size);
+                if sample_size == 0 {
+                    let mut samples_to_read = if requested_samples == AVISTREAMREAD_CONVENIENT {
+                        1
+                    } else {
+                        requested_samples as u64
+                    };
+                    samples_to_read = samples_to_read.min(remaining_declared).min(1);
+                    if samples_to_read == 0 {
+                        return Ok(ProviderReturn::U32(0));
+                    }
+                    let Ok(relative_index) = usize::try_from(relative_position) else {
+                        return Ok(ProviderReturn::U32(AVIERR_BADSIZE));
+                    };
+                    let Some(sample_bytes) = stream.variable_sample_bytes(relative_index) else {
+                        return Ok(ProviderReturn::U32(AVIERR_NODATA));
+                    };
+                    let Ok(byte_count) = i32::try_from(sample_bytes.len()) else {
+                        return Ok(ProviderReturn::U32(AVIERR_BADSIZE));
+                    };
+                    if buffer != 0 && (buffer_size as usize) < sample_bytes.len() {
+                        return Ok(ProviderReturn::U32(AVIERR_BUFFERTOOSMALL));
+                    }
+                    if buffer != 0 {
+                        io.write_bytes(buffer, sample_bytes)
+                            .map_err(DispatchError::GuestIo)?;
+                    }
+                    if bytes_output != 0 {
+                        io.write_u32(bytes_output, byte_count as u32)
+                            .map_err(DispatchError::GuestIo)?;
+                    }
+                    if samples_output != 0 {
+                        io.write_u32(samples_output, samples_to_read as u32)
+                            .map_err(DispatchError::GuestIo)?;
+                    }
+                    return Ok(ProviderReturn::U32(0));
+                }
+
+                let Some(total_bytes) = stream.stream_byte_len() else {
+                    return Ok(ProviderReturn::U32(AVIERR_NODATA));
+                };
+                let total_units = total_bytes / sample_size;
+                if relative_position >= total_units {
+                    return Ok(ProviderReturn::U32(AVIERR_NODATA));
+                }
+                let available_units = total_units - relative_position;
+                let remaining_units = remaining_declared.min(available_units);
+                let requested_units = if requested_samples == AVISTREAMREAD_CONVENIENT {
+                    (buffer_size as u64) / sample_size
+                } else {
+                    requested_samples as u64
+                };
+                let samples_to_read = requested_units.min(remaining_units);
+                if samples_to_read == 0 {
+                    return Ok(ProviderReturn::U32(0));
+                }
+                let Some(byte_total) = samples_to_read.checked_mul(sample_size) else {
+                    return Ok(ProviderReturn::U32(AVIERR_BADSIZE));
+                };
+                let Ok(byte_total_signed) = i32::try_from(byte_total) else {
+                    return Ok(ProviderReturn::U32(AVIERR_BADSIZE));
+                };
+                if buffer == 0 {
+                    if bytes_output != 0 {
+                        io.write_u32(bytes_output, byte_total_signed as u32)
+                            .map_err(DispatchError::GuestIo)?;
+                    }
+                    if samples_output != 0 {
+                        io.write_u32(samples_output, samples_to_read as u32)
+                            .map_err(DispatchError::GuestIo)?;
+                    }
+                    return Ok(ProviderReturn::U32(0));
+                }
+
+                let copy_bytes = byte_total.min(buffer_size as u64);
+                let Ok(copy_len) = usize::try_from(copy_bytes) else {
+                    return Ok(ProviderReturn::U32(AVIERR_BADSIZE));
+                };
+                let Some(byte_offset) = relative_position.checked_mul(sample_size) else {
+                    return Ok(ProviderReturn::U32(AVIERR_BADSIZE));
+                };
+                let Some(data) = stream.stream_bytes(byte_offset, copy_len) else {
+                    return Ok(ProviderReturn::U32(AVIERR_NODATA));
+                };
+                if !data.is_empty() {
+                    io.write_bytes(buffer, &data)
+                        .map_err(DispatchError::GuestIo)?;
+                }
+                let Ok(bytes_read) = i32::try_from(copy_bytes) else {
+                    return Ok(ProviderReturn::U32(AVIERR_BADSIZE));
+                };
+                let samples_read = copy_bytes / sample_size;
+                let Ok(samples_read) = i32::try_from(samples_read) else {
+                    return Ok(ProviderReturn::U32(AVIERR_BADSIZE));
+                };
+                if bytes_output != 0 {
+                    io.write_u32(bytes_output, bytes_read as u32)
+                        .map_err(DispatchError::GuestIo)?;
+                }
+                if samples_output != 0 {
+                    io.write_u32(samples_output, samples_read as u32)
+                        .map_err(DispatchError::GuestIo)?;
+                }
+                if copy_bytes < byte_total {
+                    return Ok(ProviderReturn::U32(AVIERR_BUFFERTOOSMALL));
+                }
+                Ok(ProviderReturn::U32(0))
+            }
             InternalProvider::MsvfwICClose => Ok(ProviderReturn::U32(0)),
-            InternalProvider::AvifilAviStreamRead => Ok(ProviderReturn::U32(AVIERR_UNSUPPORTED)),
             InternalProvider::MsvfwICSendMessage | InternalProvider::MsvfwICDecompress => {
                 Ok(ProviderReturn::U32(ICERR_UNSUPPORTED))
             }
@@ -17077,7 +17232,79 @@ mod tests {
         let mut movi = Vec::new();
         movi.extend_from_slice(b"movi");
         avi_test_push_chunk(&mut movi, b"00dc", b"V0");
-        avi_test_push_chunk(&mut movi, b"01wb", b"A0");
+        avi_test_push_chunk(
+            &mut movi,
+            b"01wb",
+            &[0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7],
+        );
+        let mut movi_chunk = Vec::new();
+        avi_test_push_chunk(&mut movi_chunk, b"LIST", &movi);
+
+        let mut body = Vec::new();
+        body.extend_from_slice(&hdrl_chunk);
+        body.extend_from_slice(&movi_chunk);
+        let mut file = Vec::new();
+        file.extend_from_slice(b"RIFF");
+        file.extend_from_slice(&((body.len() + 4) as u32).to_le_bytes());
+        file.extend_from_slice(b"AVI ");
+        file.extend_from_slice(&body);
+        file
+    }
+
+    fn avi_test_read_fixture() -> Vec<u8> {
+        let mut avih = vec![0u8; 56];
+        avih[0..4].copy_from_slice(&33_333u32.to_le_bytes());
+        avih[16..20].copy_from_slice(&4u32.to_le_bytes());
+        avih[24..28].copy_from_slice(&2u32.to_le_bytes());
+        avih[32..36].copy_from_slice(&320u32.to_le_bytes());
+        avih[36..40].copy_from_slice(&240u32.to_le_bytes());
+
+        let video_format = avi_test_video_format();
+        let audio_format = avi_test_audio_format();
+        let mut hdrl_body = Vec::new();
+        avi_test_push_chunk(&mut hdrl_body, b"avih", &avih);
+        hdrl_body.extend_from_slice(&avi_test_strl(
+            b"vids",
+            b"cvid",
+            0x0001_0000,
+            1,
+            30,
+            2,
+            2,
+            0,
+            &video_format,
+        ));
+        hdrl_body.extend_from_slice(&avi_test_strl(
+            b"auds",
+            b"PCM ",
+            0x0000_0001,
+            1,
+            22_050,
+            5,
+            4,
+            4,
+            &audio_format,
+        ));
+        let mut hdrl = Vec::new();
+        hdrl.extend_from_slice(b"hdrl");
+        hdrl.extend_from_slice(&hdrl_body);
+        let mut hdrl_chunk = Vec::new();
+        avi_test_push_chunk(&mut hdrl_chunk, b"LIST", &hdrl);
+
+        let mut movi = Vec::new();
+        movi.extend_from_slice(b"movi");
+        avi_test_push_chunk(&mut movi, b"00dc", &[0x10, 0x11, 0x12]);
+        avi_test_push_chunk(
+            &mut movi,
+            b"01wb",
+            &[0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7],
+        );
+        avi_test_push_chunk(&mut movi, b"00dc", &[0x20, 0x21, 0x22, 0x23]);
+        avi_test_push_chunk(
+            &mut movi,
+            b"01wb",
+            &[0xb0, 0xb1, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7],
+        );
         let mut movi_chunk = Vec::new();
         avi_test_push_chunk(&mut movi_chunk, b"LIST", &movi);
 
@@ -17151,6 +17378,31 @@ mod tests {
             ecx: 0,
             argument_base: 0,
             arguments: vec![handle, position as u32, format, size],
+        }
+    }
+
+    fn avi_test_read_frame(
+        handle: u32,
+        start: i32,
+        samples: i32,
+        buffer: u32,
+        buffer_size: i32,
+        bytes_output: u32,
+        samples_output: u32,
+    ) -> GuestCallFrame {
+        GuestCallFrame {
+            return_address: 0x0040_1000,
+            ecx: 0,
+            argument_base: 0,
+            arguments: vec![
+                handle,
+                start as u32,
+                samples as u32,
+                buffer,
+                buffer_size as u32,
+                bytes_output,
+                samples_output,
+            ],
         }
     }
 
@@ -18078,6 +18330,648 @@ mod tests {
         );
         assert_eq!(io.read_bytes(0x400, sentinel.len()).unwrap().as_slice(), sentinel.as_slice());
         assert_eq!(io.read_u32(0x340).unwrap(), required);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn avi_stream_read_serves_variable_video_and_fixed_audio_samples() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("recoil-avi-read-{unique}"));
+        let video_dir = root.join("Video");
+        std::fs::create_dir_all(&video_dir).unwrap();
+        std::fs::write(video_dir.join("read.avi"), avi_test_read_fixture()).unwrap();
+
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_avifil32(&mut registry).unwrap();
+        let open_identity = ImportIdentity::new(
+            "AVIFIL32.dll",
+            ImportSymbol::Name("AVIStreamOpenFromFileA".into()),
+        );
+        let open_target = registry.target_address(&open_identity).unwrap();
+        let read_identity =
+            ImportIdentity::new("AVIFIL32.dll", ImportSymbol::Name("AVIStreamRead".into()));
+        let read_target = registry.target_address(&read_identity).unwrap();
+        let release_identity = ImportIdentity::new(
+            "AVIFIL32.dll",
+            ImportSymbol::Name("AVIStreamRelease".into()),
+        );
+        let release_target = registry.target_address(&release_identity).unwrap();
+        let mut state = CrtState::default();
+        state.asset_root = Some(root.clone());
+        state.main_module_base = 0x0040_0000;
+        state
+            .module_file_names
+            .insert(0x0040_0000, "C:\\Recoil\\Recoil.exe".into());
+        let mut io = DdrawTestIo::new(0x1000);
+
+        io.write_bytes(0x100, b"read.avi\0").unwrap();
+        io.write_u32(0x200, 0).unwrap();
+        let video_open = avi_test_open_frame(0x200, 0x100, *b"vids", 0);
+        assert_eq!(
+            registry
+                .invoke_with_io(&open_identity, open_target, &video_open, &mut state, &mut io)
+                .unwrap(),
+            ProviderReturn::U32(0)
+        );
+        let video_handle = io.read_u32(0x200).unwrap();
+        io.write_u32(0x204, 0).unwrap();
+        let audio_open = avi_test_open_frame(0x204, 0x100, *b"auds", 0);
+        assert_eq!(
+            registry
+                .invoke_with_io(&open_identity, open_target, &audio_open, &mut state, &mut io)
+                .unwrap(),
+            ProviderReturn::U32(0)
+        );
+        let audio_handle = io.read_u32(0x204).unwrap();
+
+        let sentinel = [0xcc; 64];
+        io.write_bytes(0x400, &sentinel).unwrap();
+        io.write_u32(0x340, 0xdead_beef).unwrap();
+        io.write_u32(0x344, 0xdead_beef).unwrap();
+        let video_first = avi_test_read_frame(video_handle, 2, 1, 0x400, 64, 0x340, 0x344);
+        assert_eq!(
+            registry
+                .invoke_with_io(&read_identity, read_target, &video_first, &mut state, &mut io)
+                .unwrap(),
+            ProviderReturn::U32(0)
+        );
+        assert_eq!(io.read_u32(0x340).unwrap(), 3);
+        assert_eq!(io.read_u32(0x344).unwrap(), 1);
+        assert_eq!(io.read_bytes(0x400, 3).unwrap(), [0x10, 0x11, 0x12]);
+        assert_eq!(
+            io.read_bytes(0x403, sentinel.len() - 3).unwrap().as_slice(),
+            &sentinel[3..]
+        );
+
+        io.write_bytes(0x400, &sentinel).unwrap();
+        io.write_u32(0x340, 0xdead_beef).unwrap();
+        io.write_u32(0x344, 0xdead_beef).unwrap();
+        let video_second = avi_test_read_frame(video_handle, 3, 5, 0x400, 64, 0x340, 0x344);
+        assert_eq!(
+            registry
+                .invoke_with_io(&read_identity, read_target, &video_second, &mut state, &mut io)
+                .unwrap(),
+            ProviderReturn::U32(0)
+        );
+        assert_eq!(io.read_u32(0x340).unwrap(), 4);
+        assert_eq!(io.read_u32(0x344).unwrap(), 1);
+        assert_eq!(io.read_bytes(0x400, 4).unwrap(), [0x20, 0x21, 0x22, 0x23]);
+        assert_eq!(
+            io.read_bytes(0x404, sentinel.len() - 4).unwrap().as_slice(),
+            &sentinel[4..]
+        );
+
+        io.write_u32(0x340, 0xdead_beef).unwrap();
+        io.write_u32(0x344, 0xdead_beef).unwrap();
+        let video_query = avi_test_read_frame(video_handle, 2, 1, 0, 0, 0x340, 0x344);
+        assert_eq!(
+            registry
+                .invoke_with_io(&read_identity, read_target, &video_query, &mut state, &mut io)
+                .unwrap(),
+            ProviderReturn::U32(0)
+        );
+        assert_eq!(io.read_u32(0x340).unwrap(), 3);
+        assert_eq!(io.read_u32(0x344).unwrap(), 1);
+
+        io.write_u32(0x340, 0xdead_beef).unwrap();
+        io.write_u32(0x344, 0xdead_beef).unwrap();
+        let video_convenient_query =
+            avi_test_read_frame(video_handle, 2, -1, 0, 0, 0x340, 0);
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &read_identity,
+                    read_target,
+                    &video_convenient_query,
+                    &mut state,
+                    &mut io
+                )
+                .unwrap(),
+            ProviderReturn::U32(0)
+        );
+        assert_eq!(io.read_u32(0x340).unwrap(), 3);
+
+        io.write_bytes(0x400, &sentinel).unwrap();
+        io.write_u32(0x340, 0xdead_beef).unwrap();
+        io.write_u32(0x344, 0xdead_beef).unwrap();
+        let video_convenient =
+            avi_test_read_frame(video_handle, 2, -1, 0x400, 64, 0x340, 0x344);
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &read_identity,
+                    read_target,
+                    &video_convenient,
+                    &mut state,
+                    &mut io
+                )
+                .unwrap(),
+            ProviderReturn::U32(0)
+        );
+        assert_eq!(io.read_u32(0x340).unwrap(), 3);
+        assert_eq!(io.read_u32(0x344).unwrap(), 1);
+        assert_eq!(io.read_bytes(0x400, 3).unwrap(), [0x10, 0x11, 0x12]);
+
+        io.write_bytes(0x400, &sentinel).unwrap();
+        io.write_u32(0x340, 0xdead_beef).unwrap();
+        io.write_u32(0x344, 0xdead_beef).unwrap();
+        let video_short = avi_test_read_frame(video_handle, 2, 1, 0x400, 2, 0x340, 0x344);
+        assert_eq!(
+            registry
+                .invoke_with_io(&read_identity, read_target, &video_short, &mut state, &mut io)
+                .unwrap(),
+            ProviderReturn::U32(AVIERR_BUFFERTOOSMALL)
+        );
+        assert_eq!(io.read_u32(0x340).unwrap(), 0);
+        assert_eq!(io.read_u32(0x344).unwrap(), 0);
+        assert_eq!(
+            io.read_bytes(0x400, sentinel.len()).unwrap().as_slice(),
+            sentinel.as_slice()
+        );
+
+        io.write_bytes(0x400, &sentinel).unwrap();
+        io.write_u32(0x340, 0xdead_beef).unwrap();
+        io.write_u32(0x344, 0xdead_beef).unwrap();
+        let video_end = avi_test_read_frame(video_handle, 4, 1, 0x400, 64, 0x340, 0x344);
+        assert_eq!(
+            registry
+                .invoke_with_io(&read_identity, read_target, &video_end, &mut state, &mut io)
+                .unwrap(),
+            ProviderReturn::U32(0)
+        );
+        assert_eq!(io.read_u32(0x340).unwrap(), 0);
+        assert_eq!(io.read_u32(0x344).unwrap(), 0);
+        assert_eq!(
+            io.read_bytes(0x400, sentinel.len()).unwrap().as_slice(),
+            sentinel.as_slice()
+        );
+
+        io.write_bytes(0x400, &sentinel).unwrap();
+        io.write_u32(0x340, 0xdead_beef).unwrap();
+        io.write_u32(0x344, 0xdead_beef).unwrap();
+        let video_zero = avi_test_read_frame(video_handle, 2, 0, 0x400, 64, 0x340, 0x344);
+        assert_eq!(
+            registry
+                .invoke_with_io(&read_identity, read_target, &video_zero, &mut state, &mut io)
+                .unwrap(),
+            ProviderReturn::U32(0)
+        );
+        assert_eq!(io.read_u32(0x340).unwrap(), 0);
+        assert_eq!(io.read_u32(0x344).unwrap(), 0);
+        assert_eq!(
+            io.read_bytes(0x400, sentinel.len()).unwrap().as_slice(),
+            sentinel.as_slice()
+        );
+
+        io.write_bytes(0x400, &sentinel).unwrap();
+        io.write_u32(0x340, 0xdead_beef).unwrap();
+        io.write_u32(0x344, 0xdead_beef).unwrap();
+        let audio_one = avi_test_read_frame(audio_handle, 5, 1, 0x400, 64, 0x340, 0x344);
+        assert_eq!(
+            registry
+                .invoke_with_io(&read_identity, read_target, &audio_one, &mut state, &mut io)
+                .unwrap(),
+            ProviderReturn::U32(0)
+        );
+        assert_eq!(io.read_u32(0x340).unwrap(), 4);
+        assert_eq!(io.read_u32(0x344).unwrap(), 1);
+        assert_eq!(
+            io.read_bytes(0x400, 4).unwrap(),
+            [0xa0, 0xa1, 0xa2, 0xa3]
+        );
+        assert_eq!(
+            io.read_bytes(0x404, sentinel.len() - 4).unwrap().as_slice(),
+            &sentinel[4..]
+        );
+
+        let audio_expected = [
+            0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xb0, 0xb1, 0xb2, 0xb3,
+        ];
+        io.write_bytes(0x400, &sentinel).unwrap();
+        io.write_u32(0x340, 0xdead_beef).unwrap();
+        io.write_u32(0x344, 0xdead_beef).unwrap();
+        let audio_three = avi_test_read_frame(audio_handle, 5, 3, 0x400, 64, 0x340, 0x344);
+        assert_eq!(
+            registry
+                .invoke_with_io(&read_identity, read_target, &audio_three, &mut state, &mut io)
+                .unwrap(),
+            ProviderReturn::U32(0)
+        );
+        assert_eq!(io.read_u32(0x340).unwrap(), 12);
+        assert_eq!(io.read_u32(0x344).unwrap(), 3);
+        assert_eq!(
+            io.read_bytes(0x400, audio_expected.len()).unwrap(),
+            audio_expected
+        );
+        assert_eq!(
+            io.read_bytes(0x400 + audio_expected.len() as u32, sentinel.len() - audio_expected.len())
+                .unwrap()
+                .as_slice(),
+            &sentinel[audio_expected.len()..]
+        );
+
+        io.write_bytes(0x400, &sentinel).unwrap();
+        io.write_u32(0x340, 0xdead_beef).unwrap();
+        io.write_u32(0x344, 0xdead_beef).unwrap();
+        let audio_clamped = avi_test_read_frame(audio_handle, 6, 5, 0x400, 64, 0x340, 0x344);
+        assert_eq!(
+            registry
+                .invoke_with_io(&read_identity, read_target, &audio_clamped, &mut state, &mut io)
+                .unwrap(),
+            ProviderReturn::U32(0)
+        );
+        assert_eq!(io.read_u32(0x340).unwrap(), 12);
+        assert_eq!(io.read_u32(0x344).unwrap(), 3);
+        assert_eq!(
+            io.read_bytes(0x400, 12).unwrap(),
+            [
+                0xa4, 0xa5, 0xa6, 0xa7, 0xb0, 0xb1, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7
+            ]
+        );
+
+        io.write_u32(0x340, 0xdead_beef).unwrap();
+        io.write_u32(0x344, 0xdead_beef).unwrap();
+        let audio_query = avi_test_read_frame(audio_handle, 5, 2, 0, 0, 0x340, 0x344);
+        assert_eq!(
+            registry
+                .invoke_with_io(&read_identity, read_target, &audio_query, &mut state, &mut io)
+                .unwrap(),
+            ProviderReturn::U32(0)
+        );
+        assert_eq!(io.read_u32(0x340).unwrap(), 8);
+        assert_eq!(io.read_u32(0x344).unwrap(), 2);
+
+        io.write_u32(0x340, 0xdead_beef).unwrap();
+        io.write_u32(0x344, 0xdead_beef).unwrap();
+        let audio_convenient_query =
+            avi_test_read_frame(audio_handle, 5, -1, 0, 8, 0x340, 0x344);
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &read_identity,
+                    read_target,
+                    &audio_convenient_query,
+                    &mut state,
+                    &mut io
+                )
+                .unwrap(),
+            ProviderReturn::U32(0)
+        );
+        assert_eq!(io.read_u32(0x340).unwrap(), 8);
+        assert_eq!(io.read_u32(0x344).unwrap(), 2);
+
+        io.write_bytes(0x400, &sentinel).unwrap();
+        io.write_u32(0x340, 0xdead_beef).unwrap();
+        io.write_u32(0x344, 0xdead_beef).unwrap();
+        let audio_convenient =
+            avi_test_read_frame(audio_handle, 5, -1, 0x400, 10, 0x340, 0x344);
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &read_identity,
+                    read_target,
+                    &audio_convenient,
+                    &mut state,
+                    &mut io
+                )
+                .unwrap(),
+            ProviderReturn::U32(0)
+        );
+        assert_eq!(io.read_u32(0x340).unwrap(), 8);
+        assert_eq!(io.read_u32(0x344).unwrap(), 2);
+        assert_eq!(
+            io.read_bytes(0x400, 8).unwrap(),
+            [0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7]
+        );
+        assert_eq!(
+            io.read_bytes(0x408, sentinel.len() - 8).unwrap().as_slice(),
+            &sentinel[8..]
+        );
+
+        io.write_bytes(0x400, &sentinel).unwrap();
+        io.write_u32(0x340, 0xdead_beef).unwrap();
+        io.write_u32(0x344, 0xdead_beef).unwrap();
+        let audio_short = avi_test_read_frame(audio_handle, 5, 3, 0x400, 10, 0x340, 0x344);
+        assert_eq!(
+            registry
+                .invoke_with_io(&read_identity, read_target, &audio_short, &mut state, &mut io)
+                .unwrap(),
+            ProviderReturn::U32(AVIERR_BUFFERTOOSMALL)
+        );
+        assert_eq!(io.read_u32(0x340).unwrap(), 10);
+        assert_eq!(io.read_u32(0x344).unwrap(), 2);
+        assert_eq!(
+            io.read_bytes(0x400, 10).unwrap(),
+            [
+                0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xb0, 0xb1
+            ]
+        );
+        assert_eq!(
+            io.read_bytes(0x40a, sentinel.len() - 10).unwrap().as_slice(),
+            &sentinel[10..]
+        );
+
+        io.write_bytes(0x400, &sentinel).unwrap();
+        io.write_u32(0x340, 0xdead_beef).unwrap();
+        io.write_u32(0x344, 0xdead_beef).unwrap();
+        let audio_short_partial =
+            avi_test_read_frame(audio_handle, 5, 2, 0x400, 6, 0x340, 0x344);
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &read_identity,
+                    read_target,
+                    &audio_short_partial,
+                    &mut state,
+                    &mut io
+                )
+                .unwrap(),
+            ProviderReturn::U32(AVIERR_BUFFERTOOSMALL)
+        );
+        assert_eq!(io.read_u32(0x340).unwrap(), 6);
+        assert_eq!(io.read_u32(0x344).unwrap(), 1);
+        assert_eq!(
+            io.read_bytes(0x400, 6).unwrap(),
+            [0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5]
+        );
+        assert_eq!(
+            io.read_bytes(0x406, sentinel.len() - 6).unwrap().as_slice(),
+            &sentinel[6..]
+        );
+
+        io.write_bytes(0x400, &sentinel).unwrap();
+        io.write_u32(0x340, 0xdead_beef).unwrap();
+        io.write_u32(0x344, 0xdead_beef).unwrap();
+        let audio_end = avi_test_read_frame(audio_handle, 9, 2, 0x400, 64, 0x340, 0x344);
+        assert_eq!(
+            registry
+                .invoke_with_io(&read_identity, read_target, &audio_end, &mut state, &mut io)
+                .unwrap(),
+            ProviderReturn::U32(0)
+        );
+        assert_eq!(io.read_u32(0x340).unwrap(), 0);
+        assert_eq!(io.read_u32(0x344).unwrap(), 0);
+        assert_eq!(
+            io.read_bytes(0x400, sentinel.len()).unwrap().as_slice(),
+            sentinel.as_slice()
+        );
+
+        io.write_bytes(0x400, &sentinel).unwrap();
+        io.write_u32(0x340, 0xdead_beef).unwrap();
+        io.write_u32(0x344, 0xdead_beef).unwrap();
+        let audio_tiny_convenient =
+            avi_test_read_frame(audio_handle, 5, -1, 0x400, 2, 0x340, 0x344);
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &read_identity,
+                    read_target,
+                    &audio_tiny_convenient,
+                    &mut state,
+                    &mut io
+                )
+                .unwrap(),
+            ProviderReturn::U32(0)
+        );
+        assert_eq!(io.read_u32(0x340).unwrap(), 0);
+        assert_eq!(io.read_u32(0x344).unwrap(), 0);
+        assert_eq!(
+            io.read_bytes(0x400, sentinel.len()).unwrap().as_slice(),
+            sentinel.as_slice()
+        );
+
+        for handle in [video_handle, audio_handle] {
+            let release = avi_test_release_frame(handle);
+            assert_eq!(
+                registry
+                    .invoke_with_io(
+                        &release_identity,
+                        release_target,
+                        &release,
+                        &mut state,
+                        &mut io
+                    )
+                    .unwrap(),
+                ProviderReturn::U32(0)
+            );
+        }
+        assert!(state.avi.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn avi_stream_read_rejects_invalid_inputs_without_guest_writes() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("recoil-avi-read-invalid-{unique}"));
+        let video_dir = root.join("Video");
+        std::fs::create_dir_all(&video_dir).unwrap();
+        std::fs::write(video_dir.join("read.avi"), avi_test_read_fixture()).unwrap();
+
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_avifil32(&mut registry).unwrap();
+        let open_identity = ImportIdentity::new(
+            "AVIFIL32.dll",
+            ImportSymbol::Name("AVIStreamOpenFromFileA".into()),
+        );
+        let open_target = registry.target_address(&open_identity).unwrap();
+        let read_identity =
+            ImportIdentity::new("AVIFIL32.dll", ImportSymbol::Name("AVIStreamRead".into()));
+        let read_target = registry.target_address(&read_identity).unwrap();
+        let release_identity = ImportIdentity::new(
+            "AVIFIL32.dll",
+            ImportSymbol::Name("AVIStreamRelease".into()),
+        );
+        let release_target = registry.target_address(&release_identity).unwrap();
+        let mut state = CrtState::default();
+        state.asset_root = Some(root.clone());
+        state.main_module_base = 0x0040_0000;
+        state
+            .module_file_names
+            .insert(0x0040_0000, "C:\\Recoil\\Recoil.exe".into());
+        let mut io = DdrawTestIo::new(0x1000);
+
+        io.write_bytes(0x100, b"read.avi\0").unwrap();
+        io.write_u32(0x200, 0).unwrap();
+        let open_frame = avi_test_open_frame(0x200, 0x100, *b"vids", 0);
+        assert_eq!(
+            registry
+                .invoke_with_io(&open_identity, open_target, &open_frame, &mut state, &mut io)
+                .unwrap(),
+            ProviderReturn::U32(0)
+        );
+        let handle = io.read_u32(0x200).unwrap();
+        let sentinel = [0x5a; 64];
+
+        io.write_bytes(0x400, &sentinel).unwrap();
+        io.write_u32(0x340, 0x1122_3344).unwrap();
+        io.write_u32(0x344, 0x5566_7788).unwrap();
+        let invalid_handle = avi_test_read_frame(0xdead_beef, 2, 1, 0x400, 64, 0x340, 0x344);
+        assert_eq!(
+            registry
+                .invoke_with_io(&read_identity, read_target, &invalid_handle, &mut state, &mut io)
+                .unwrap(),
+            ProviderReturn::U32(AVIERR_BADHANDLE)
+        );
+        assert_eq!(io.read_u32(0x340).unwrap(), 0x1122_3344);
+        assert_eq!(io.read_u32(0x344).unwrap(), 0x5566_7788);
+        assert_eq!(
+            io.read_bytes(0x400, sentinel.len()).unwrap().as_slice(),
+            sentinel.as_slice()
+        );
+
+        io.write_u32(0x340, 0x1122_3344).unwrap();
+        io.write_u32(0x344, 0x5566_7788).unwrap();
+        let negative_buffer = avi_test_read_frame(handle, 2, 1, 0x400, -1, 0x340, 0x344);
+        assert_eq!(
+            registry
+                .invoke_with_io(&read_identity, read_target, &negative_buffer, &mut state, &mut io)
+                .unwrap(),
+            ProviderReturn::U32(AVIERR_BADSIZE)
+        );
+        assert_eq!(io.read_u32(0x340).unwrap(), 0);
+        assert_eq!(io.read_u32(0x344).unwrap(), 0);
+        assert_eq!(
+            io.read_bytes(0x400, sentinel.len()).unwrap().as_slice(),
+            sentinel.as_slice()
+        );
+
+        io.write_u32(0x340, 0x1122_3344).unwrap();
+        io.write_u32(0x344, 0x5566_7788).unwrap();
+        let negative_samples = avi_test_read_frame(handle, 2, -2, 0x400, 64, 0x340, 0x344);
+        assert_eq!(
+            registry
+                .invoke_with_io(&read_identity, read_target, &negative_samples, &mut state, &mut io)
+                .unwrap(),
+            ProviderReturn::U32(AVIERR_BADPARAM)
+        );
+        assert_eq!(io.read_u32(0x340).unwrap(), 0);
+        assert_eq!(io.read_u32(0x344).unwrap(), 0);
+        assert_eq!(
+            io.read_bytes(0x400, sentinel.len()).unwrap().as_slice(),
+            sentinel.as_slice()
+        );
+
+        io.write_bytes(0x400, &sentinel).unwrap();
+        let convenient_no_counts = avi_test_read_frame(handle, 2, -1, 0x400, 64, 0, 0);
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &read_identity,
+                    read_target,
+                    &convenient_no_counts,
+                    &mut state,
+                    &mut io
+                )
+                .unwrap(),
+            ProviderReturn::U32(AVIERR_BADPARAM)
+        );
+        assert_eq!(
+            io.read_bytes(0x400, sentinel.len()).unwrap().as_slice(),
+            sentinel.as_slice()
+        );
+
+        for position in [-1, 1, 5] {
+            io.write_bytes(0x400, &sentinel).unwrap();
+            io.write_u32(0x340, 0x1122_3344).unwrap();
+            io.write_u32(0x344, 0x5566_7788).unwrap();
+            let out_of_range =
+                avi_test_read_frame(handle, position, 1, 0x400, 64, 0x340, 0x344);
+            assert_eq!(
+                registry
+                    .invoke_with_io(
+                        &read_identity,
+                        read_target,
+                        &out_of_range,
+                        &mut state,
+                        &mut io
+                    )
+                    .unwrap(),
+                ProviderReturn::U32(AVIERR_NODATA)
+            );
+            assert_eq!(io.read_u32(0x340).unwrap(), 0);
+            assert_eq!(io.read_u32(0x344).unwrap(), 0);
+            assert_eq!(
+                io.read_bytes(0x400, sentinel.len()).unwrap().as_slice(),
+                sentinel.as_slice()
+            );
+        }
+
+        io.write_bytes(0x400, &sentinel).unwrap();
+        io.write_u32(0x340, 0x1122_3344).unwrap();
+        io.write_u32(0x344, 0x5566_7788).unwrap();
+        let bad_buffer_pointer =
+            avi_test_read_frame(handle, 2, 1, 0xffff_fff0, 64, 0x340, 0x344);
+        assert!(
+            registry
+                .invoke_with_io(
+                    &read_identity,
+                    read_target,
+                    &bad_buffer_pointer,
+                    &mut state,
+                    &mut io
+                )
+                .is_err()
+        );
+        assert_eq!(io.read_u32(0x340).unwrap(), 0);
+        assert_eq!(io.read_u32(0x344).unwrap(), 0);
+        assert_eq!(
+            io.read_bytes(0x400, sentinel.len()).unwrap().as_slice(),
+            sentinel.as_slice()
+        );
+
+        io.write_bytes(0x400, &sentinel).unwrap();
+        let bad_count_pointer = avi_test_read_frame(handle, 2, 1, 0x400, 64, 0xffff_fff0, 0);
+        assert!(
+            registry
+                .invoke_with_io(
+                    &read_identity,
+                    read_target,
+                    &bad_count_pointer,
+                    &mut state,
+                    &mut io
+                )
+                .is_err()
+        );
+        assert_eq!(
+            io.read_bytes(0x400, sentinel.len()).unwrap().as_slice(),
+            sentinel.as_slice()
+        );
+
+        let release = avi_test_release_frame(handle);
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &release_identity,
+                    release_target,
+                    &release,
+                    &mut state,
+                    &mut io
+                )
+                .unwrap(),
+            ProviderReturn::U32(0)
+        );
+        io.write_bytes(0x400, &sentinel).unwrap();
+        io.write_u32(0x340, 0x1122_3344).unwrap();
+        io.write_u32(0x344, 0x5566_7788).unwrap();
+        let released = avi_test_read_frame(handle, 2, 1, 0x400, 64, 0x340, 0x344);
+        assert_eq!(
+            registry
+                .invoke_with_io(&read_identity, read_target, &released, &mut state, &mut io)
+                .unwrap(),
+            ProviderReturn::U32(AVIERR_BADHANDLE)
+        );
+        assert_eq!(io.read_u32(0x340).unwrap(), 0x1122_3344);
+        assert_eq!(io.read_u32(0x344).unwrap(), 0x5566_7788);
+        assert_eq!(
+            io.read_bytes(0x400, sentinel.len()).unwrap().as_slice(),
+            sentinel.as_slice()
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 

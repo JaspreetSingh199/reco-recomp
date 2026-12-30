@@ -280,6 +280,10 @@ impl AviStreamHandle {
         self.references
     }
 
+    pub fn header(&self) -> Option<&AviStreamHeader> {
+        self.file.streams.get(self.stream_index).map(|stream| &stream.header)
+    }
+
     /// Stream length in samples as a signed 32-bit `LONG`.
     pub fn length_samples(&self) -> Option<i32> {
         let stream = self.file.streams.get(self.stream_index)?;
@@ -303,6 +307,68 @@ impl AviStreamHandle {
             .streams
             .get(self.stream_index)
             .map(|stream| stream.format_bytes.as_slice())
+    }
+
+    /// Raw payload of a variable-sized sample, indexed within this stream.
+    pub fn variable_sample_bytes(&self, relative_index: usize) -> Option<&[u8]> {
+        let sample = self
+            .file
+            .samples
+            .iter()
+            .filter(|sample| sample.stream_index as usize == self.stream_index)
+            .nth(relative_index)?;
+        let start = sample.offset;
+        let end = start.checked_add(usize::try_from(sample.size).ok()?)?;
+        self.file.bytes.get(start..end)
+    }
+
+    /// Total indexed byte length across all chunks for this stream.
+    pub fn stream_byte_len(&self) -> Option<u64> {
+        let mut total = 0u64;
+        for sample in self
+            .file
+            .samples
+            .iter()
+            .filter(|sample| sample.stream_index as usize == self.stream_index)
+        {
+            total = total.checked_add(u64::from(sample.size))?;
+        }
+        Some(total)
+    }
+
+    /// Copy a byte range from the concatenated indexed chunks of this stream.
+    pub fn stream_bytes(&self, offset: u64, length: usize) -> Option<Vec<u8>> {
+        if length == 0 {
+            return Some(Vec::new());
+        }
+        let mut out = Vec::with_capacity(length);
+        let mut cursor = 0u64;
+        let mut wanted = offset;
+        for sample in self
+            .file
+            .samples
+            .iter()
+            .filter(|sample| sample.stream_index as usize == self.stream_index)
+        {
+            let size = u64::from(sample.size);
+            let next = cursor.checked_add(size)?;
+            if wanted >= next {
+                cursor = next;
+                continue;
+            }
+            let local = usize::try_from(wanted.checked_sub(cursor)?).ok()?;
+            let remaining_in_sample = usize::try_from(size).ok()?.checked_sub(local)?;
+            let take = remaining_in_sample.min(length.checked_sub(out.len())?);
+            let start = sample.offset.checked_add(local)?;
+            let end = start.checked_add(take)?;
+            out.extend_from_slice(self.file.bytes.get(start..end)?);
+            if out.len() == length {
+                return Some(out);
+            }
+            wanted = next;
+            cursor = next;
+        }
+        None
     }
 
     /// Serialize this stream's metadata in the 32-bit `AVISTREAMINFOA` layout.
