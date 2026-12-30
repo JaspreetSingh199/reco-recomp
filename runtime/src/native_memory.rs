@@ -4924,6 +4924,44 @@ recoil_timer_layout_end:
             }
             Ok(())
         }
+        // The script's scroll-off routine passed NULL as the output of the
+        // node-to-model getter. Use the verified model field and setter's
+        // scroll bit/rate fields instead, without changing unrelated flags.
+        const SCROLL_OFF_ORIGINAL:[u8;32]=[
+            0x8b,0x4c,0x24,0x04,0x85,0xc9,0x74,0x07,0x33,0xd2,0xe8,0x31,0x26,0xf8,0xff,
+            0x32,0xc0,0xc2,0x04,0x00,0x90,0x90,0x90,0x90,0x90,0x90,0x90,0x90,0x90,0x90,0x90,0x90];
+        const SCROLL_SETTER_SIGNATURE:[u8;32]=[
+            0x8b,0x41,0x04,0x83,0xe2,0x01,0xc1,0xe2,0x05,0x24,0xdf,0x0b,0xd0,0x8b,0x44,0x24,
+            0x08,0x89,0x51,0x04,0x8b,0x54,0x24,0x04,0x89,0x41,0x28,0x89,0x51,0x24,0x33,0xc0];
+        const SCROLL_OFF_REPLACEMENT:[u8;32]=[
+            0x8b,0x4c,0x24,0x04, // mov ecx,[esp+4]
+            0x85,0xc9,0x74,0x13, // skip null node
+            0x8b,0x49,0x3c,0x85,0xc9,0x74,0x0c, // skip null model
+            0x80,0x61,0x04,0xdf, // clear only scroll-enable bit
+            0x31,0xc0,0x89,0x41,0x24,0x89,0x41,0x28, // zero both rates
+            0x31,0xc0,0xc2,0x04,0x00]; // original callee cleanup
+        pub(crate) fn install_script_scroll_off_fix(&mut self)->Result<(),String>{
+            let site=0x004c58c0u32;
+            for (addr,expected) in [
+                (site,Self::SCROLL_OFF_ORIGINAL.as_slice()),
+                (0x004760f8,Self::SCROLL_SETTER_SIGNATURE.as_slice()),
+                (0x00447f26,&[0x8b,0x41,0x3c,0x89,0x02,0x33,0xc0,0xc3][..]),
+                (0x004c4009,&[0xe8,0xb2,0x18,0,0][..]),
+                (0x004c40d8,&[0xe8,0xe3,0x17,0,0][..]),
+            ]{
+                let (&base,(len,pages))=self.images.range(..=addr).next_back().ok_or("script scroll image missing")?;
+                let off=(addr-base) as usize;
+                if off.checked_add(expected.len()).is_none_or(|end|end>*len)||off%4096+expected.len()>4096||
+                    pages[off/4096]!=5||unsafe{std::slice::from_raw_parts(addr as *const u8,expected.len())}!=expected{
+                    return Err("script scroll-off signature mismatch".into());
+                }
+            }
+            let page=(site&!4095) as *mut c_void;
+            if unsafe{mprotect(page,4096,3)}!=0{return Err("script scroll code protection failed".into());}
+            unsafe{std::ptr::copy_nonoverlapping(Self::SCROLL_OFF_REPLACEMENT.as_ptr(),site as *mut u8,32);}
+            if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
+            Ok(())
+        }
         // Startup-only code fixup, before any guest thread executes.
         pub(crate) fn install_sprite_offset_fix(&mut self)->Result<(),String>{
             let site=0x004b9911u32;
@@ -6543,6 +6581,31 @@ recoil_timer_layout_end:
     }
     impl Drop for LiveMemory {
         fn drop(&mut self){for (&a,&(len,_)) in &self.regions{unsafe{munmap(a as *mut c_void,len);}} for (&a,(len,_)) in &self.images{unsafe{munmap(a as *mut c_void,*len);}}}
+    }
+
+    #[test]
+    fn script_scroll_off_ignores_null_and_preserves_unrelated_model_fields(){
+        let mut memory=LiveMemory::default();
+        let entry=memory.map_thunks(&LiveMemory::SCROLL_OFF_REPLACEMENT).unwrap();
+        let off:extern "thiscall" fn(u32,*const u32)->u32=unsafe{std::mem::transmute(entry)};
+        assert_eq!(off(0,std::ptr::null()),0);
+        let mut node=[0u32;16];
+        assert_eq!(off(0,node.as_ptr()),0);
+        let mut model=[0x12345678u32;12];
+        model[1]=0xabcdefef;
+        model[9]=1.0f32.to_bits();model[10]=(-2.0f32).to_bits();
+        node[15]=model.as_mut_ptr() as u32;
+        let mut expected=model;
+        expected[1]&=!0x20;expected[9]=0;expected[10]=0;
+        assert_eq!(off(0,node.as_ptr()),0);
+        assert_eq!(model,expected);
+        assert_eq!(off(0,node.as_ptr()),0);
+        assert_eq!(model,expected);
+        let mut page=vec![0u8;4096];
+        page[0x8c0..0x8e0].copy_from_slice(&LiveMemory::SCROLL_OFF_ORIGINAL);
+        memory.map_image(0x004c5000,&page,&[5]).unwrap();
+        assert!(memory.install_script_scroll_off_fix().is_err());
+        assert_eq!(memory.read_bytes(0x004c58c0,32).unwrap(),LiveMemory::SCROLL_OFF_ORIGINAL);
     }
 
     #[test]

@@ -532,6 +532,8 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
     #[cfg(feature="interactive")]
     if sprite_verified{
         d.memory.install_difficulty_archive_lookup()?;
+        d.memory.install_script_scroll_off_fix()?;
+        eprintln!("NATIVE_SCRIPT_SCROLL_OFF_FIX enabled");
         eprintln!("NATIVE_DIFFICULTY_ARCHIVE_LOOKUP enabled");
     }
     for (module,stream_type,handler) in &explicit_codecs{
