@@ -414,6 +414,17 @@ pub enum InternalProvider {
     CrtStrRchr,
     CrtStrChr,
     CrtMbsInc,
+    WinmmDefDriverProc,
+    KernelLocalHandle,
+    KernelFreeResource,
+    KernelFlushFileBuffers,
+    OleCoTaskMemAlloc,
+    OleCoTaskMemFree,
+    OleCoFreeUnusedLibraries,
+    OleStringFromGUID2,
+    UserIsRectEmpty,
+    UserMapWindowPoints,
+    UserLoadStringW,
     OleCoInitialize,
     OleCoUninitialize,
     OleCoCreateInstanceUnregistered,
@@ -665,6 +676,7 @@ pub struct CrtState {
     pub d3d2: Option<crate::d3d2::GuestAdapter>,
     /// Main-thread COM apartment initialization reference count.
     pub com_init_count: u32,
+    com_task_allocations: BTreeSet<u32>,
     /// Stable guest storage for MFC42's process-local base AFX_MODULE_STATE.
     pub mfc_base_module_state: Option<u32>,
     pub app_type: Option<CrtAppType>,
@@ -832,6 +844,7 @@ impl Default for CrtState {
             #[cfg(feature = "d3d2-prototype")]
             d3d2: None,
             com_init_count: 0,
+            com_task_allocations: BTreeSet::new(),
             mfc_base_module_state: None,
             app_type: None,
             user_math_error_handler: None,
@@ -7192,6 +7205,84 @@ impl GuestCallRegistry {
             InternalProvider::CrtPurecall => Err(DispatchError::PureVirtualCall {
                 return_address: frame.return_address,
             }),
+            InternalProvider::WinmmDefDriverProc => {
+                // Default processing does not fabricate an opened driver or configuration dialog.
+                Ok(ProviderReturn::U32(u32::from(matches!(frame.arguments[2],1|2|5|6|9|10))))
+            }
+            InternalProvider::KernelLocalHandle => {
+                let p=frame.arguments[0];
+                if p!=0&&io.allocation_size(p).is_ok(){Ok(ProviderReturn::U32(p))}
+                else{crt.last_error=6;Ok(ProviderReturn::U32(0))}
+            }
+            InternalProvider::KernelFreeResource => {
+                // Win32 resources are owned by the mapped image until unload.
+                Ok(ProviderReturn::U32(0))
+            }
+            InternalProvider::KernelFlushFileBuffers => {
+                let h=frame.arguments[0];
+                let result=if h==crt.std_handles[1]{std::io::stdout().flush()}
+                    else if h==crt.std_handles[2]{std::io::stderr().flush()}
+                    else if let Some(file)=crt.file_handles.get_mut(&h){file.file.sync_all()}
+                    else{crt.last_error=6;return Ok(ProviderReturn::U32(0));};
+                if result.is_err(){crt.last_error=29;}
+                Ok(ProviderReturn::U32(u32::from(result.is_ok())))
+            }
+            InternalProvider::OleCoTaskMemAlloc => {
+                let p=io.allocate(frame.arguments[0].max(1)).unwrap_or(0);
+                if p!=0{crt.com_task_allocations.insert(p);}
+                Ok(ProviderReturn::U32(p))
+            }
+            InternalProvider::OleCoTaskMemFree => {
+                let p=frame.arguments[0];
+                if crt.com_task_allocations.contains(&p){
+                    io.free(p).map_err(DispatchError::GuestIo)?;
+                    crt.com_task_allocations.remove(&p);
+                }
+                Ok(ProviderReturn::Void)
+            }
+            InternalProvider::OleCoFreeUnusedLibraries => {
+                // No COM class server is loaded by this compatibility provider.
+                Ok(ProviderReturn::Void)
+            }
+            InternalProvider::OleStringFromGUID2 => {
+                let [p,out,capacity]=frame.arguments[..3] else{unreachable!()};
+                if p==0||out==0||(capacity as i32)<39{return Ok(ProviderReturn::U32(0));}
+                let b=io.read_bytes(p,16).map_err(DispatchError::GuestIo)?;
+                let id=format!("{{{:08X}-{:04X}-{:04X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}}}",
+                    u32::from_le_bytes(b[0..4].try_into().unwrap()),
+                    u16::from_le_bytes(b[4..6].try_into().unwrap()),
+                    u16::from_le_bytes(b[6..8].try_into().unwrap()),b[8],b[9],b[10],b[11],b[12],b[13],b[14],b[15]);
+                let bytes:Vec<u8>=id.encode_utf16().chain(std::iter::once(0)).flat_map(u16::to_le_bytes).collect();
+                io.write_bytes(out,&bytes).map_err(DispatchError::GuestIo)?;
+                Ok(ProviderReturn::U32(39))
+            }
+            InternalProvider::UserIsRectEmpty => {
+                let p=frame.arguments[0];
+                if p==0{return Ok(ProviderReturn::U32(1));}
+                let b=io.read_bytes(p,16).map_err(DispatchError::GuestIo)?;
+                let at=|i:usize|i32::from_le_bytes(b[i..i+4].try_into().unwrap());
+                Ok(ProviderReturn::U32(u32::from(at(0)>=at(8)||at(4)>=at(12))))
+            }
+            InternalProvider::UserMapWindowPoints => {
+                let [from,to,p,count]=frame.arguments[..4] else{unreachable!()};
+                let origin=|h|if h==0||h==DESKTOP_WINDOW_HANDLE{Some((0,0))}else{window_screen_origin(crt,h)};
+                let (Some((fx,fy)),Some((tx,ty)))=(origin(from),origin(to))else{
+                    crt.last_error=1400;return Ok(ProviderReturn::U32(0));
+                };
+                if count>65536||p==0&&count!=0{crt.last_error=87;return Ok(ProviderReturn::U32(0));}
+                let dx=fx.wrapping_sub(tx);let dy=fy.wrapping_sub(ty);
+                if count!=0{
+                    let mut update=|b:&mut [u8]|{
+                        for point in b.chunks_exact_mut(8){
+                            let x=i32::from_le_bytes(point[..4].try_into().unwrap()).wrapping_add(dx);
+                            let y=i32::from_le_bytes(point[4..].try_into().unwrap()).wrapping_add(dy);
+                            point[..4].copy_from_slice(&x.to_le_bytes());point[4..].copy_from_slice(&y.to_le_bytes());
+                        }Ok(())
+                    };
+                    io.update_bytes(p,count as usize*8,&mut update).map_err(DispatchError::GuestIo)?;
+                }
+                Ok(ProviderReturn::U32((dx as u32&65535)|((dy as u32&65535)<<16)))
+            }
             InternalProvider::OleCoInitialize => {
                 if frame.arguments[0] != 0 {
                     return Ok(ProviderReturn::U32(0x8007_0057)); // E_INVALIDARG
@@ -9030,7 +9121,8 @@ impl GuestCallRegistry {
                     .unwrap_or(0);
                 Ok(ProviderReturn::U32(size))
             }
-            InternalProvider::UserLoadStringA => {
+            InternalProvider::UserLoadStringA | InternalProvider::UserLoadStringW => {
+                let wide=matches!(registration.implementation,InternalProvider::UserLoadStringW);
                 let module = frame.arguments[0];
                 let string_id = frame.arguments[1];
                 let buffer = frame.arguments[2];
@@ -9042,7 +9134,7 @@ impl GuestCallRegistry {
                 };
                 let block_id = (string_id / 16) + 1;
                 let index = (string_id % 16) as usize;
-                let Some((data_rva, _)) =
+                let Some((data_rva, data_size)) =
                     find_pe_resource(io, base, &ResourceKey::Id(6), &ResourceKey::Id(block_id))?
                 else {
                     return Ok(ProviderReturn::U32(0));
@@ -9050,13 +9142,16 @@ impl GuestCallRegistry {
                 let data_va = base
                     .checked_add(data_rva)
                     .ok_or_else(|| DispatchError::GuestIo("string resource overflow".into()))?;
+                let end=data_va.checked_add(data_size).ok_or_else(||DispatchError::GuestIo("string resource overflow".into()))?;
                 let mut cursor = data_va;
                 let mut found: Option<(u32, usize)> = None;
                 for current in 0..16usize {
+                    if cursor.checked_add(2).is_none_or(|p|p>end){return Ok(ProviderReturn::U32(0));}
                     let length = io_u16(io, cursor)? as usize;
                     let text_va = cursor
                         .checked_add(2)
                         .ok_or_else(|| DispatchError::GuestIo("string resource overflow".into()))?;
+                    if text_va.checked_add((length*2) as u32).is_none_or(|p|p>end){return Ok(ProviderReturn::U32(0));}
                     if current == index {
                         found = Some((text_va, length));
                         break;
@@ -9068,6 +9163,14 @@ impl GuestCallRegistry {
                 let Some((text_va, length)) = found else {
                     return Ok(ProviderReturn::U32(0));
                 };
+                if wide{
+                    if buffer==0||(frame.arguments[3] as i32)<0{return Ok(ProviderReturn::U32(0));}
+                    if max_chars==0{io.write_u32(buffer,text_va).map_err(DispatchError::GuestIo)?;return Ok(ProviderReturn::U32(length as u32));}
+                    let count=length.min(max_chars-1);
+                    let mut bytes=io.read_bytes(text_va,count*2).map_err(DispatchError::GuestIo)?;
+                    bytes.extend_from_slice(&[0,0]);io.write_bytes(buffer,&bytes).map_err(DispatchError::GuestIo)?;
+                    return Ok(ProviderReturn::U32(count as u32));
+                }
                 if buffer == 0 || max_chars == 0 {
                     return Ok(ProviderReturn::U32(length.min(0xffff) as u32));
                 }
@@ -14783,6 +14886,9 @@ pub fn register_bootstrap_crt(registry: &mut GuestCallRegistry) -> Result<(), St
 }
 
 pub fn register_bootstrap_user32(registry: &mut GuestCallRegistry) -> Result<(), String> {
+    registry.register_internal(ImportIdentity::new("user32.dll",ImportSymbol::Name("IsRectEmpty".into())),ProviderRegistration{address:GuestFunctionAddress(0x7ffe_0e20),convention:CallingConvention::Stdcall{argument_count:1},implementation:InternalProvider::UserIsRectEmpty})?;
+    registry.register_internal(ImportIdentity::new("user32.dll",ImportSymbol::Name("MapWindowPoints".into())),ProviderRegistration{address:GuestFunctionAddress(0x7ffe_0e24),convention:CallingConvention::Stdcall{argument_count:4},implementation:InternalProvider::UserMapWindowPoints})?;
+    registry.register_internal(ImportIdentity::new("user32.dll",ImportSymbol::Name("LoadStringW".into())),ProviderRegistration{address:GuestFunctionAddress(0x7ffe_0e28),convention:CallingConvention::Stdcall{argument_count:4},implementation:InternalProvider::UserLoadStringW})?;
     registry.register_internal(
         ImportIdentity::new("USER32.dll", ImportSymbol::Name("wsprintfA".into())),
         ProviderRegistration {
@@ -15411,6 +15517,7 @@ pub fn register_bootstrap_user32(registry: &mut GuestCallRegistry) -> Result<(),
 }
 
 pub fn register_bootstrap_winmm(registry: &mut GuestCallRegistry) -> Result<(), String> {
+    registry.register_internal(ImportIdentity::new("winmm.dll",ImportSymbol::Name("DefDriverProc".into())),ProviderRegistration{address:GuestFunctionAddress(0x7ffe_0e00),convention:CallingConvention::Stdcall{argument_count:5},implementation:InternalProvider::WinmmDefDriverProc})?;
     let providers = [
         (
             "timeGetTime",
@@ -15653,6 +15760,10 @@ pub fn register_bootstrap_dsound(registry: &mut GuestCallRegistry) -> Result<(),
 /// Minimal OLE32 apartment lifecycle plus an explicit fail-closed
 /// CoCreateInstance provider. No COM class is fabricated or activated.
 pub fn register_bootstrap_ole32(registry: &mut GuestCallRegistry) -> Result<(), String> {
+    registry.register_internal(ImportIdentity::new("ole32.dll",ImportSymbol::Name("CoTaskMemAlloc".into())),ProviderRegistration{address:GuestFunctionAddress(0x7ffe_0e10),convention:CallingConvention::Stdcall{argument_count:1},implementation:InternalProvider::OleCoTaskMemAlloc})?;
+    registry.register_internal(ImportIdentity::new("ole32.dll",ImportSymbol::Name("CoTaskMemFree".into())),ProviderRegistration{address:GuestFunctionAddress(0x7ffe_0e14),convention:CallingConvention::Stdcall{argument_count:1},implementation:InternalProvider::OleCoTaskMemFree})?;
+    registry.register_internal(ImportIdentity::new("ole32.dll",ImportSymbol::Name("CoFreeUnusedLibraries".into())),ProviderRegistration{address:GuestFunctionAddress(0x7ffe_0e18),convention:CallingConvention::Stdcall{argument_count:0},implementation:InternalProvider::OleCoFreeUnusedLibraries})?;
+    registry.register_internal(ImportIdentity::new("ole32.dll",ImportSymbol::Name("StringFromGUID2".into())),ProviderRegistration{address:GuestFunctionAddress(0x7ffe_0e1c),convention:CallingConvention::Stdcall{argument_count:3},implementation:InternalProvider::OleStringFromGUID2})?;
     registry.register_internal(
         ImportIdentity::new("OLE32.dll", ImportSymbol::Name("CoInitialize".into())),
         ProviderRegistration {
@@ -16081,6 +16192,9 @@ fn system_time_fields_to_unix(fields: &[u16; 8]) -> i64 {
 }
 
 pub fn register_bootstrap_kernel32(registry: &mut GuestCallRegistry) -> Result<(), String> {
+    registry.register_internal(ImportIdentity::new("kernel32.dll",ImportSymbol::Name("LocalHandle".into())),ProviderRegistration{address:GuestFunctionAddress(0x7ffe_0e04),convention:CallingConvention::Stdcall{argument_count:1},implementation:InternalProvider::KernelLocalHandle})?;
+    registry.register_internal(ImportIdentity::new("kernel32.dll",ImportSymbol::Name("FreeResource".into())),ProviderRegistration{address:GuestFunctionAddress(0x7ffe_0e08),convention:CallingConvention::Stdcall{argument_count:1},implementation:InternalProvider::KernelFreeResource})?;
+    registry.register_internal(ImportIdentity::new("kernel32.dll",ImportSymbol::Name("FlushFileBuffers".into())),ProviderRegistration{address:GuestFunctionAddress(0x7ffe_0e0c),convention:CallingConvention::Stdcall{argument_count:1},implementation:InternalProvider::KernelFlushFileBuffers})?;
     let providers = [
         (
             "CreateThread",
@@ -19178,6 +19292,44 @@ mod tests {
             sentinel.as_slice()
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn codec_leaf_providers_use_guest_memory_and_coordinates(){
+        let mut registry=GuestCallRegistry::new();
+        register_bootstrap_kernel32(&mut registry).unwrap();
+        register_bootstrap_ole32(&mut registry).unwrap();
+        register_bootstrap_user32(&mut registry).unwrap();
+        register_bootstrap_winmm(&mut registry).unwrap();
+        let mut crt=CrtState::default();
+        crt.window_rect.insert(10,(100,200,300,400));
+        crt.window_rect.insert(11,(20,30,60,90));
+        let mut io=DdrawTestIo::new(0x2000);
+        let mut call=|dll:&str,name:&str,args:Vec<u32>,io:&mut DdrawTestIo|{
+            let identity=ImportIdentity::new(dll,ImportSymbol::Name(name.into()));
+            let target=registry.target_address(&identity).unwrap();
+            registry.invoke_with_io(&identity,target,&GuestCallFrame{return_address:0,ecx:0,argument_base:0,arguments:args},&mut crt,io).unwrap()
+        };
+        io.write_bytes(0x100,&[0x78,0x56,0x34,0x12,0xbc,0x9a,0xf0,0xde,1,2,3,4,5,6,7,8]).unwrap();
+        io.write_bytes(0x200,&[0xaa;80]).unwrap();
+        assert_eq!(call("ole32","StringFromGUID2",vec![0x100,0x200,38],&mut io),ProviderReturn::U32(0));
+        assert_eq!(io.read_u32(0x200).unwrap(),0xaaaaaaaa);
+        assert_eq!(call("ole32","StringFromGUID2",vec![0x100,0x200,39],&mut io),ProviderReturn::U32(39));
+        let units:Vec<u16>=io.read_bytes(0x200,76).unwrap().chunks_exact(2).map(|p|u16::from_le_bytes([p[0],p[1]])).collect();
+        assert_eq!(String::from_utf16(&units).unwrap(),"{12345678-9ABC-DEF0-0102-030405060708}");
+        assert_eq!(io.read_bytes(0x24c,4).unwrap(),[0,0,0xaa,0xaa]);
+        io.write_bytes(0x300,&[0;16]).unwrap();
+        assert_eq!(call("user32","IsRectEmpty",vec![0x300],&mut io),ProviderReturn::U32(1));
+        assert_eq!(call("user32","MapWindowPoints",vec![10,11,0x300,2],&mut io),ProviderReturn::U32(80|(170<<16)));
+        assert_eq!(io.read_u32(0x300).unwrap(),80);assert_eq!(io.read_u32(0x304).unwrap(),170);
+        assert_eq!(io.read_u32(0x308).unwrap(),80);
+        assert_eq!(call("winmm","DefDriverProc",vec![0,0,1,0,0],&mut io),ProviderReturn::U32(1));
+        assert_eq!(call("winmm","DefDriverProc",vec![0,0,3,0,0],&mut io),ProviderReturn::U32(0));
+        let ProviderReturn::U32(p)=call("ole32","CoTaskMemAlloc",vec![32],&mut io)else{panic!("allocation")};
+        assert!(io.allocation_size(p).is_ok());
+        assert_eq!(call("ole32","CoTaskMemFree",vec![p],&mut io),ProviderReturn::Void);
+        assert!(io.allocation_size(p).is_err());
+        assert_eq!(call("kernel32","FreeResource",vec![77],&mut io),ProviderReturn::U32(0));
     }
 
     #[test]

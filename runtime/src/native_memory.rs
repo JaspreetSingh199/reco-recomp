@@ -8959,6 +8959,17 @@ impl NativeDispatch {
             | crate::dispatch::InternalProvider::KernelHeapFree
             | crate::dispatch::InternalProvider::KernelGetVersion
             | crate::dispatch::InternalProvider::KernelGetSystemInfo
+            | crate::dispatch::InternalProvider::WinmmDefDriverProc
+            | crate::dispatch::InternalProvider::KernelLocalHandle
+            | crate::dispatch::InternalProvider::KernelFreeResource
+            | crate::dispatch::InternalProvider::KernelFlushFileBuffers
+            | crate::dispatch::InternalProvider::OleCoTaskMemAlloc
+            | crate::dispatch::InternalProvider::OleCoTaskMemFree
+            | crate::dispatch::InternalProvider::OleCoFreeUnusedLibraries
+            | crate::dispatch::InternalProvider::OleStringFromGUID2
+            | crate::dispatch::InternalProvider::UserIsRectEmpty
+            | crate::dispatch::InternalProvider::UserMapWindowPoints
+            | crate::dispatch::InternalProvider::UserLoadStringW
             | crate::dispatch::InternalProvider::KernelGetOEMCP
             | crate::dispatch::InternalProvider::KernelGetACP
             | crate::dispatch::InternalProvider::KernelGetCPInfo
@@ -9693,6 +9704,11 @@ impl NativeDispatch {
             if !known{self.crt.last_error=6;}
             // Images and opaque provider tokens remain process-lifetime mappings.
             Ok(ProviderReturn::U32(u32::from(known)))
+        }else if r.implementation==crate::dispatch::InternalProvider::KernelLocalHandle{
+            let p=frame.arguments[0];
+            let h=self.local_blocks.iter().find_map(|(&h,&(base,_,_,_))|(p==base).then_some(h)).unwrap_or(0);
+            if h==0{self.crt.last_error=6;}
+            Ok(ProviderReturn::U32(h))
         }else if r.implementation==crate::dispatch::InternalProvider::KernelGlobalHandle{
             let p=frame.arguments[0];
             let h=self.global_blocks.iter().find_map(|(&h,&(base,_,_,_))|if p==base{Some(h)}else{None}).unwrap_or(0);

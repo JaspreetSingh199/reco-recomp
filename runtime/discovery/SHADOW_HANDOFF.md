@@ -4418,3 +4418,24 @@ Metadata audit of supplied AVI files found 32 legitimate zero-byte video samples
 
 ### P2 batch 123 — local mixed-mode CD audio
 Retail MCI OPEN/STATUS/SET/PLAY/STOP/SEEK/CLOSE and MM_MCINOTIFY consumer verified in uploaded Recoil.exe (0x4a2133–0x4a278a). Implement opt-in RECOIL_CD_AUDIO_DIR with four local RIFF PCM tracks named track2.wav–track5.wav, exact 44.1 kHz stereo CD sectors, original five-track numbering including non-playable data track, original data length from supplied disc metadata (override RECOIL_CD_DATA_FRAMES if different), MSF/TMSF, range playback, AUX volume, bounded file reads into existing SDL/DirectSound mixer, completion notification after queued playback and abort/failure handling. No codec or track data committed. Synthetic WAV regression exercises OPEN, format/status, numbered boundaries, stereo resampling output, completion and cancellation. Only retail-observed command subset supported (no generic CD drive, synchronous PLAY or physical disc access); queued audio can have up to roughly two chunks of stop latency. Validation deferred: `cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu cd_audio_preserves_track_numbers_and_sector_lengths`; `env RECOIL_CD_AUDIO_DIR=/path/to/owned/tracks RECOIL_MCI_TRACE=1 fish runtime/tools/play_recoil.fish --frontend --hardware --audio`. P2 status: MCI/CD audio Done for observed retail transport; 8/12 implementation-complete (66.7%), P0 100%, P1 untouched 0%. Remaining: codec dependencies Partial, movie presentation/PCM Partial, synchronization/skip Partial, other retail P2 Pending. Original supplied PE32 Indeo import audit now confirms outstanding KERNEL32/USER32/ADVAPI32/OLE32/WINMM APIs; retain fail-closed codec admission until resolved. No tests executed.
+
+
+### P2 batch 124 — verified Indeo leaf dependencies
+Audited original user-supplied PE32 Ir50_32.dll SHA256 56760e0ea8c8709f4a0c34bee7289a87188aedd8bddfd05f8f62bee2f3f91238 using PE import metadata. Implement shared/natively approved DefDriverProc, LocalHandle (native movable block lookup), FreeResource (image lifetime), FlushFileBuffers, CoTaskMemAlloc/Free (owned guest allocations), CoFreeUnusedLibraries (no loaded COM server), StringFromGUID2 (exact UTF-16), IsRectEmpty, MapWindowPoints (existing non-mirrored window coordinates), and LoadStringW (bounded PE resource copy/pointer). Tests exercise GUID buffer bounds/format, point translation, rect, task memory, driver defaults and resource lifetime. Source-only static review; no tests compiled/executed. Validate `cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu codec_leaf_providers_use_guest_memory_and_coordinates`. Remaining actual codec imports include mapping/semaphore objects, registry CRUD, locale/profile functions, unwind/termination, dialog/control helpers and formatting. Codec remains fail-closed until complete; do not enable an uninitialized driver.
+
+| P2 work package | Implementation |
+|---|---|
+| DirectSound PCM core | Done |
+| AVI container/index | Done |
+| AVI stream metadata and raw sample reads | Done |
+| Explicit VFW registration | Done |
+| Native DriverProc bridge | Done |
+| VFW open/query/close | Done |
+| VFW begin/end/frame | Done |
+| Codec import dependency resolution | Partial |
+| Movie presentation and PCM streaming | Partial |
+| Movie synchronization/skip | Partial |
+| MCI/CD audio | Done (retail command subset) |
+| Other retail P2 changelog bugs | Pending |
+
+P2 8/12 (66.7%); P0 100%; P1 untouched 0%. Validation separately deferred. No proprietary assets, codec binaries or audio committed.
