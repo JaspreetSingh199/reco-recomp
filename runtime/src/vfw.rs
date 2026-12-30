@@ -34,15 +34,18 @@ pub fn icopen_bytes(codec:RegisteredCodec)->[u8;36]{
     bytes
 }
 pub const ICM_DECOMPRESS_END: u32 = 0x400e;
+pub const ICM_DECOMPRESS:u32=0x400d;
+pub const ICDECOMPRESS_SIZE:u32=24;
 /// MSVFW32's direct DriverProc path pushes `1` as `hdrvr`.
 pub const DRIVER_PROC_HDRVR: u32 = 1;
 pub const DRIVER_PROC_ARGUMENT_COUNT: usize = 5;
 
 pub const ICERR_OK: u32 = 0;
 pub const ICERR_UNSUPPORTED: u32 = (-1i32) as u32;
-pub const ICERR_BADHANDLE: u32 = (-2i32) as u32;
-pub const ICERR_BADPARAM: u32 = (-3i32) as u32;
-pub const ICERR_NOTREADY: u32 = (-5i32) as u32;
+pub const ICERR_BADHANDLE: u32 = (-8i32) as u32;
+pub const ICERR_BADPARAM: u32 = (-6i32) as u32;
+// Internal not-ready condition maps to the standard ICERR_ERROR.
+pub const ICERR_NOTREADY: u32 = (-100i32) as u32;
 
 const FIRST_HIC_HANDLE: u32 = 0x7600_0000;
 const MAX_REGISTERED_CODECS: usize = 64;
@@ -95,6 +98,28 @@ pub enum VfwDriverOperation {
 
 /// Validated request for the verified 32-bit `DriverProc` stdcall ABI:
 /// `(dwDriverId, hdrvr, msg, lParam1, lParam2)`, callee-pops 20 bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VfwFrameCall {
+    pub handle:u32,
+    pub flags:u32,
+    pub input_format:u32,
+    pub input_data:u32,
+    pub input_size:u32,
+    pub output_format:u32,
+    pub output_data:u32,
+    pub output_size:u32,
+}
+
+impl VfwFrameCall {
+    pub fn bytes(&self)->[u8;24]{
+        let mut out=[0;24];
+        for (i,v) in [self.flags,self.input_format,self.input_data,self.output_format,self.output_data,0].into_iter().enumerate(){
+            out[i*4..i*4+4].copy_from_slice(&v.to_le_bytes());
+        }
+        out
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VfwDriverCall {
     pub driver_proc: u32,
@@ -258,7 +283,7 @@ impl VfwState {
     }
     pub fn reserve_close(&mut self,handle:u32)->Result<VfwHandle,VfwError>{
         let e=self.handles.get_mut(&handle).ok_or(VfwError::InvalidHandle)?;
-        if e.lifecycle_busy||e.in_flight.is_some()||e.driver_id==0{return Err(VfwError::InvalidState);}
+        if e.lifecycle_busy||e.in_flight.is_some()||e.driver_id==0||e.state==VfwHandleState::Decompressing{return Err(VfwError::InvalidState);}
         e.lifecycle_busy=true;Ok(e.clone())
     }
     pub fn finish_close(&mut self,handle:u32,ended:bool,closed:bool)->Result<(),VfwError>{
@@ -442,6 +467,15 @@ impl VfwState {
             return Err(VfwError::FormatMismatch);
         }
         Ok(())
+    }
+
+    pub fn reserve_frame(&mut self,request:&VfwFrameCall)->Result<VfwHandle,VfwError>{
+        self.ready_to_decompress(request.handle,request.input_format,request.output_format)?;
+        let e=self.hic(request.handle).ok_or(VfwError::InvalidHandle)?;
+        if e.driver_id==0||e.lifecycle_busy||e.in_flight.is_some(){return Err(VfwError::InvalidState);}
+        let e=e.clone();
+        self.begin_frame(request.handle)?;
+        Ok(e)
     }
 
     /// Mark the start of a future frame decompression lifecycle. The current

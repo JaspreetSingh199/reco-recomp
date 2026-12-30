@@ -952,6 +952,7 @@ pub enum ProviderReturn {
     U32(u32),
     VfwDriverCall(crate::vfw::VfwDriverCall),
     VfwClose(u32),
+    VfwFrame(crate::vfw::VfwFrameCall),
     GuestCallSequence {
         calls: Vec<GuestCall>,
         final_eax: Option<u32>,
@@ -13693,9 +13694,15 @@ impl GuestCallRegistry {
                         {
                             crate::vfw::ICERR_BADPARAM
                         } else {
-                            // DriverProc execution and frame decoding are
-                            // deliberately deferred; fail closed until then.
-                            crate::vfw::ICERR_UNSUPPORTED
+                            // A synthetic or unopened HIC cannot authorize a frame.
+                            if crt.msvfw.hic(handle).is_some_and(|e|e.driver_id!=0) {
+                                if let Some((input_size,output_size))=vfw_frame_sizes(io,input_format,output_format) {
+                                    return Ok(ProviderReturn::VfwFrame(crate::vfw::VfwFrameCall{
+                                        handle,flags,input_format,input_data,input_size,output_format,output_data,output_size,
+                                    }));
+                                }
+                                crate::vfw::ICERR_BADPARAM
+                            }else{crate::vfw::ICERR_UNSUPPORTED}
                         }
                     }
                 };
@@ -15563,11 +15570,39 @@ fn validate_vfw_bitmap_header(
     let height = i32::from_le_bytes(header[8..12].try_into().unwrap());
     let planes = u16::from_le_bytes(header[12..14].try_into().unwrap());
     let bit_count = u16::from_le_bytes(header[14..16].try_into().unwrap());
-    Ok(size >= 40
+    Ok((40..=4096).contains(&size)
+        && io.read_bytes_view(pointer,size as usize).is_ok()
         && width > 0
         && height != 0
         && planes == 1
         && matches!(bit_count, 1 | 4 | 8 | 16 | 24 | 32))
+}
+
+// Restrict frame calls to explicitly sized compressed input and unpacked
+// RGB/bitfield output. Never infer compressed length from width*height.
+fn vfw_frame_sizes(io:&dyn GuestIo,input:u32,output:u32)->Option<(u32,u32)>{
+    let src=io.read_bytes_view(input,40).ok()?;
+    let dst=io.read_bytes_view(output,40).ok()?;
+    let u32at=|b:&[u8],i:usize|u32::from_le_bytes(b[i..i+4].try_into().unwrap());
+    let src_size=u32at(&src,20);
+    let w=u32at(&dst,4) as i32;
+    let h=(u32at(&dst,8) as i32).checked_abs()?;
+    let bits=u16::from_le_bytes(dst[14..16].try_into().unwrap()) as u32;
+    let compression=u32at(&dst,16);
+    const LIMIT:u32=64*1024*1024;
+    if src_size==0||src_size>LIMIT||w<=0||h==0||!matches!(bits,16|24|32)||
+       !(compression==0||(compression==3&&matches!(bits,16|32))){return None;}
+    if compression==3 {
+        let header_size=u32at(&dst,0);
+        // Masks are appended to a 40-byte header or contained in >=52.
+        if header_size!=40&&header_size<52{return None;}
+        io.read_bytes_view(output,52).ok()?;
+    }
+    let pitch=(w as u32).checked_mul(bits)?.checked_add(31)?/32*4;
+    let needed=pitch.checked_mul(h as u32)?;
+    let declared=u32at(&dst,20);
+    if needed==0||needed>LIMIT||(declared!=0&&(declared<needed||declared>LIMIT)){return None;}
+    Some((src_size,needed.max(declared)))
 }
 
 pub fn register_bootstrap_dsound(registry: &mut GuestCallRegistry) -> Result<(), String> {
@@ -25668,6 +25703,26 @@ mod injected_command_tests {
             );
         }
         assert_eq!(crt.msvfw.active_hic(), 0);
+    }
+
+    #[test]
+    fn vfw_frame_sizes_reject_unknown_input_and_undersized_output(){
+        let mut io=DdrawTestIo::new(0x1000);
+        let mut input=msvfw_test_header(40,320,240,1,24);
+        let mut output=msvfw_test_header(40,320,240,1,24);
+        io.write_bytes(0x100,&input).unwrap();
+        io.write_bytes(0x200,&output).unwrap();
+        assert_eq!(vfw_frame_sizes(&io,0x100,0x200),None);
+        input[20..24].copy_from_slice(&64u32.to_le_bytes());
+        io.write_bytes(0x100,&input).unwrap();
+        assert_eq!(vfw_frame_sizes(&io,0x100,0x200),Some((64,230400)));
+        output[20..24].copy_from_slice(&32u32.to_le_bytes());
+        io.write_bytes(0x200,&output).unwrap();
+        assert_eq!(vfw_frame_sizes(&io,0x100,0x200),None);
+        output[20..24].copy_from_slice(&0u32.to_le_bytes());
+        output[8..12].copy_from_slice(&i32::MIN.to_le_bytes());
+        io.write_bytes(0x200,&output).unwrap();
+        assert_eq!(vfw_frame_sizes(&io,0x100,0x200),None);
     }
 
     #[test]

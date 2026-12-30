@@ -8598,6 +8598,7 @@ enum NativeBoundaryResult {
     Vfw(crate::vfw::VfwDriverCall),
     VfwOpen(u32),
     VfwClose(u32),
+    VfwFrame(crate::vfw::VfwFrameCall),
     Window(crate::dispatch::WindowCreation),
     Exit(u32),
     Exception{record:[u32;20],context:Vec<u8>,chain:Vec<(u32,u32)>},
@@ -9537,7 +9538,7 @@ impl NativeDispatch {
     pub(crate) fn invoke(&mut self,id:u32,stack:u32,ecx:u32)->Result<u32,String>{
         match self.invoke_boundary(id,stack,ecx)?{
             NativeBoundaryResult::Value(value)=>Ok(value),
-            NativeBoundaryResult::Vfw(_)|NativeBoundaryResult::VfwClose(_)=>Ok(crate::vfw::ICERR_UNSUPPORTED),
+            NativeBoundaryResult::Vfw(_)|NativeBoundaryResult::VfwClose(_)|NativeBoundaryResult::VfwFrame(_)=>Ok(crate::vfw::ICERR_UNSUPPORTED),
             NativeBoundaryResult::VfwOpen(handle)=>{self.crt.msvfw.release_hic(handle);Ok(0)},
             _=>Err("native guest callback requires active bridge".into()),
         }
@@ -9920,6 +9921,7 @@ impl NativeDispatch {
         match outcome{
             Ok(ProviderReturn::U32(handle)) if r.implementation==crate::dispatch::InternalProvider::MsvfwICLocate && handle!=0=>Ok(NativeBoundaryResult::VfwOpen(handle)),
             Ok(ProviderReturn::VfwClose(handle))=>Ok(NativeBoundaryResult::VfwClose(handle)),
+            Ok(ProviderReturn::VfwFrame(frame))=>Ok(NativeBoundaryResult::VfwFrame(frame)),
             Ok(ProviderReturn::U32(v)|ProviderReturn::GuestPointer(v))=>Ok(NativeBoundaryResult::Value(v)),
             Ok(ProviderReturn::Void)=>{
                 if r.implementation==crate::dispatch::InternalProvider::KernelInitializeCriticalSection{
@@ -10294,6 +10296,73 @@ mod bridge {
         let h=d.crt.msvfw.locate(FOURCC_VIDC,handler,ICMODE_DECOMPRESS,0x100,0x200).unwrap();
         assert_eq!(unsafe{open_vfw(p,h)}.unwrap(),0);
         assert_eq!(d.crt.msvfw.active_hic(),0);
+    }
+
+    unsafe fn frame_vfw(p:*mut NativeDispatch,frame:crate::vfw::VfwFrameCall)->Result<u32,String>{
+        use crate::vfw::*;
+        let overlap=|a:u32,n:u32,b:u32,m:u32|{
+            u64::from(a)<u64::from(b)+u64::from(m)&&u64::from(b)<u64::from(a)+u64::from(n)
+        };
+        if frame.input_data==0||frame.output_data==0||frame.input_size==0||frame.output_size==0||
+            frame.input_size>64*1024*1024||frame.output_size>64*1024*1024||
+            overlap(frame.input_data,frame.input_size,frame.output_data,frame.output_size)||
+            overlap(frame.input_format,40,frame.output_data,frame.output_size)||
+            overlap(frame.output_format,40,frame.output_data,frame.output_size){
+            return Ok(ICERR_BADPARAM);
+        }
+        {
+            let d=unsafe{&mut *p};
+            if d.memory.read_bytes_view(frame.input_data,frame.input_size as usize).is_err()||
+               d.memory.update_bytes(frame.output_data,frame.output_size as usize,&mut |_|Ok(())).is_err(){
+                return Ok(ICERR_BADPARAM);
+            }
+        }
+        let entry=match unsafe{(&mut *p).crt.msvfw.reserve_frame(&frame)}{
+            Ok(e)=>e,Err(_)=>return Ok(ICERR_NOTREADY)
+        };
+        let scratch=unsafe{(&mut *p).memory.allocate(ICDECOMPRESS_SIZE)};
+        let result=match scratch{
+            Ok(a)=>{
+                let written=unsafe{(&mut *p).memory.write_bytes(a,&frame.bytes())};
+                let called=match written{
+                    Ok(())=>unsafe{vfw_message(p,entry.codec.driver_proc,entry.driver_id,ICM_DECOMPRESS,a,ICDECOMPRESS_SIZE)},
+                    Err(e)=>Err(e),
+                };
+                let freed=unsafe{(&mut *p).memory.free(a)};
+                match freed{Ok(())=>called,Err(e)=>Err(e)}
+            },
+            Err(e)=>Err(e),
+        };
+        unsafe{(&mut *p).crt.msvfw.end_frame(frame.handle)}.map_err(|e|format!("VFW frame completion: {e:?}"))?;
+        result
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn vfw_frame_marshalling_checks_output_and_restores_state(){
+        use crate::vfw::*;
+        let mut d=NativeDispatch::new(crate::dispatch::GuestCallRegistry::new());
+        // Load ICDECOMPRESS*, then lpOutput, and write one synthetic pixel.
+        let target=d.memory.map_thunks(&[0x8b,0x44,0x24,0x10,0x8b,0x40,0x10,0xc6,0x00,0x7f,0x31,0xc0,0xc2,20,0]).unwrap();
+        d.crt.msvfw.register_codec(FOURCC_VIDC,FOURCC_IV50,target,0x10000000,|a|a==target).unwrap();
+        let h=d.crt.msvfw.locate(FOURCC_VIDC,FOURCC_IV50,ICMODE_DECOMPRESS,0x100,0x200).unwrap();
+        d.crt.msvfw.test_set_open_driver_id(h,1);
+        d.crt.msvfw.begin_decompress(h,0x100,0x200).unwrap();
+        let src=d.memory.allocate(16).unwrap();
+        let dst=d.memory.allocate(16).unwrap();
+        let p=&mut d as *mut NativeDispatch;
+        let request=VfwFrameCall{handle:h,flags:0,input_format:0x100,input_data:src,input_size:16,
+            output_format:0x200,output_data:dst,output_size:16};
+        assert_eq!(unsafe{frame_vfw(p,VfwFrameCall{output_data:src,..request})}.unwrap(),ICERR_BADPARAM);
+        assert_eq!(unsafe{frame_vfw(p,VfwFrameCall{output_size:64*1024*1024,..request})}.unwrap(),ICERR_BADPARAM);
+        assert_eq!(d.crt.msvfw.hic(h).unwrap().state,VfwHandleState::DecompressInitialized);
+        assert_eq!(unsafe{frame_vfw(p,request)}.unwrap(),ICERR_OK);
+        assert_eq!(d.memory.read_bytes(dst,1).unwrap(),[0x7f]);
+        assert_eq!(d.crt.msvfw.hic(h).unwrap().state,VfwHandleState::DecompressInitialized);
+        d.crt.msvfw.reserve_frame(&request).unwrap();
+        assert!(d.crt.msvfw.reserve_close(h).is_err());
+        assert_eq!(unsafe{frame_vfw(p,request)}.unwrap(),ICERR_NOTREADY);
+        d.crt.msvfw.end_frame(h).unwrap();
     }
 
     // No dispatcher borrow survives the guest call. Nested providers may
@@ -10943,6 +11012,7 @@ mod bridge {
                 NativeBoundaryResult::Vfw(call)=>unsafe{finish_vfw(p,call)},
                 NativeBoundaryResult::VfwOpen(handle)=>unsafe{open_vfw(p,handle)},
                 NativeBoundaryResult::VfwClose(handle)=>unsafe{close_vfw(p,handle)},
+                NativeBoundaryResult::VfwFrame(frame)=>unsafe{frame_vfw(p,frame)},
                 NativeBoundaryResult::Window(window)=>unsafe{finish_window(p,window)},
                 NativeBoundaryResult::Exception{record,context,chain}=>unsafe{search_exception(p,record,context,chain)},
                 NativeBoundaryResult::Sleep(ms)=>{
