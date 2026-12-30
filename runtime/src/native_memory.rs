@@ -1824,6 +1824,192 @@ recoil_menu_position_end:
     .popsection
 "#);
 
+
+    // Scale explicit WORDWRAP bounds with the same DPI as fonts and
+    // positions. The original setter consumes the caller-local RECT.
+    core::arch::global_asm!(r#"
+    .pushsection .text.recoil_menu_wrap,"ax",@progbits
+    .global recoil_menu_wrap_start
+    .global recoil_menu_wrap_end
+recoil_menu_wrap_start:
+    push ebx
+    push esi
+    mov esi,ecx
+    mov edx,[esi]
+    cmp dword ptr [edx+0x6c],0x0040bec0
+    jne .Lwrap_tail
+    mov ebx,[esp+12]
+    cmp dword ptr [ebx],0
+    jne .Lwrap_tail
+    cmp dword ptr [ebx+4],0
+    jne .Lwrap_tail
+    mov eax,[ebx+8]
+    test eax,eax
+    jle .Lwrap_tail
+    cmp eax,4096
+    ja .Lwrap_tail
+    mov edx,[ebx+12]
+    test edx,edx
+    jle .Lwrap_tail
+    cmp edx,4096
+    ja .Lwrap_tail
+    push edx
+    call .Lwrap_round
+    .byte 0x3d
+    .global recoil_menu_wrap_width
+recoil_menu_wrap_width:
+    .long 640
+    ja .Lwrap_reject
+    mov ecx,eax
+    pop eax
+    push ecx
+    call .Lwrap_round
+    .byte 0x3d
+    .global recoil_menu_wrap_height
+recoil_menu_wrap_height:
+    .long 480
+    ja .Lwrap_reject
+    pop ecx
+    mov [ebx+8],ecx
+    mov [ebx+12],eax
+    jmp .Lwrap_tail
+.Lwrap_reject:
+    add esp,4
+.Lwrap_tail:
+    mov ecx,esi
+    mov edx,[esi]
+    pop esi
+    pop ebx
+    jmp dword ptr [edx+0x6c]
+.Lwrap_round:
+    .byte 0x69,0xc0
+    .global recoil_menu_wrap_scale
+recoil_menu_wrap_scale:
+    .long 100
+    add eax,50
+    xor edx,edx
+    mov ecx,100
+    div ecx
+    ret
+recoil_menu_wrap_end:
+    .popsection
+"#);
+
+    // Briefing locator keeps its original logical radius and decay state.
+    // Only the draw call, its restore rectangle and its hit test consume
+    // the DPI-adjusted radius; no change to the original animation clock.
+    core::arch::global_asm!(r#"
+    .pushsection .text.recoil_locator,"ax",@progbits
+    .global recoil_locator_start
+    .global recoil_locator_bounds
+    .global recoil_locator_hit
+    .global recoil_locator_end
+recoil_locator_start:
+    push esi
+    mov esi,ecx
+    push dword ptr [esi+0x34]
+    mov eax,[esi+0x34]
+    call .Llocator_round
+    mov [esi+0x34],eax
+    mov ecx,esi
+    .byte 0xb8
+    .global recoil_locator_draw
+recoil_locator_draw:
+    .long 0x004bc4c0
+    call eax
+    pop eax
+    mov [esi+0x34],eax
+    pop esi
+    ret
+recoil_locator_bounds:
+    // Inline entry in the original update, ESI=this. Keep EDI pushed
+    // on the original frame and leave EAX as the new bottom edge.
+    push edi
+    mov eax,[esi+0x34]
+    call .Llocator_round
+    mov edi,eax
+    mov ecx,esi
+    mov edx,[esi]
+    call dword ptr [edx+0x64]
+    sub eax,edi
+    mov [esi+0x20],eax
+    mov ecx,esi
+    mov edx,[esi]
+    call dword ptr [edx+0x68]
+    sub eax,edi
+    mov [esi+0x24],eax
+    mov ecx,esi
+    mov edx,[esi]
+    call dword ptr [edx+0x64]
+    lea eax,[eax+edi+1]
+    mov [esi+0x28],eax
+    mov ecx,esi
+    mov edx,[esi]
+    call dword ptr [edx+0x68]
+    lea eax,[eax+edi+1]
+    // The unchanged tail reloads the *logical* radius for its decay.
+    push 0x00403cfc
+    ret
+recoil_locator_hit:
+    push ebx
+    push esi
+    mov esi,ecx
+    mov eax,[esi+0x34]
+    call .Llocator_round
+    mov ebx,eax
+    test ebx,ebx
+    jle .Llocator_miss
+    cmp ebx,12288
+    ja .Llocator_miss
+    mov eax,[esp+12]
+    sub eax,[esi+0x14]
+    jo .Llocator_miss
+    cmp eax,ebx
+    jge .Llocator_miss
+    mov ecx,ebx
+    neg ecx
+    cmp eax,ecx
+    jle .Llocator_miss
+    mov edx,[esp+16]
+    sub edx,[esi+0x18]
+    jo .Llocator_miss
+    cmp edx,ebx
+    jge .Llocator_miss
+    cmp edx,ecx
+    jle .Llocator_miss
+    imul eax,eax
+    imul edx,edx
+    add eax,edx
+    imul ebx,ebx
+    cmp eax,ebx
+    setl al
+    movzx eax,al
+    jmp .Llocator_return
+.Llocator_miss:
+    xor eax,eax
+.Llocator_return:
+    pop esi
+    pop ebx
+    ret 8
+.Llocator_round:
+    test eax,eax
+    jle .Llocator_identity
+    cmp eax,4096
+    ja .Llocator_identity
+    .byte 0x69,0xc0
+    .global recoil_locator_scale
+recoil_locator_scale:
+    .long 100
+    add eax,50
+    xor edx,edx
+    mov ecx,100
+    div ecx
+.Llocator_identity:
+    ret
+recoil_locator_end:
+    .popsection
+"#);
+
     // Explicitly positioned static custom-screen images have independent owned
     // storage. Resize before retail recomputes the image bounds; never alter
     // unpositioned, shared, animated or out-of-canvas images.
@@ -3712,6 +3898,83 @@ recoil_timer_layout_end:
             Ok(())
         }
 
+        fn menu_wrap_code(scale:u32,width:u32,height:u32)->Result<Vec<u8>,String>{
+            unsafe extern "C" {static recoil_menu_wrap_start:u8;static recoil_menu_wrap_end:u8;
+                static recoil_menu_wrap_scale:u8;static recoil_menu_wrap_width:u8;static recoil_menu_wrap_height:u8;}
+            let start=core::ptr::addr_of!(recoil_menu_wrap_start) as usize;
+            let len=(core::ptr::addr_of!(recoil_menu_wrap_end) as usize).checked_sub(start).ok_or("menu wrap bounds")?;
+            if len==0||len>4096{return Err("menu wrap size".into());}
+            let mut code=unsafe{std::slice::from_raw_parts(start as *const u8,len)}.to_vec();
+            for (sym,v) in [(core::ptr::addr_of!(recoil_menu_wrap_scale),scale),
+                (core::ptr::addr_of!(recoil_menu_wrap_width),width),(core::ptr::addr_of!(recoil_menu_wrap_height),height)]{
+                let off=(sym as usize).checked_sub(start).ok_or("menu wrap operand")?;
+                code.get_mut(off..off+4).ok_or("menu wrap operand bounds")?.copy_from_slice(&v.to_le_bytes());
+            }
+            Ok(code)
+        }
+        fn locator_code(scale:u32,draw:u32)->Result<(Vec<u8>,[u32;2]),String>{
+            unsafe extern "C" {static recoil_locator_start:u8;static recoil_locator_end:u8;
+                static recoil_locator_bounds:u8;static recoil_locator_hit:u8;
+                static recoil_locator_scale:u8;static recoil_locator_draw:u8;}
+            let start=core::ptr::addr_of!(recoil_locator_start) as usize;
+            let len=(core::ptr::addr_of!(recoil_locator_end) as usize).checked_sub(start).ok_or("locator bounds")?;
+            if len==0||len>4096||!(101..=300).contains(&scale)||draw==0{return Err("locator parameters".into());}
+            let mut code=unsafe{std::slice::from_raw_parts(start as *const u8,len)}.to_vec();
+            let mut entries=[0;2];
+            for (i,sym) in [core::ptr::addr_of!(recoil_locator_bounds),core::ptr::addr_of!(recoil_locator_hit)].into_iter().enumerate(){
+                let off=(sym as usize).checked_sub(start).ok_or("locator entry")?;
+                if off>=len{return Err("locator entry bounds".into());}entries[i]=off as u32;
+            }
+            for (sym,v) in [(core::ptr::addr_of!(recoil_locator_scale),scale),(core::ptr::addr_of!(recoil_locator_draw),draw)]{
+                let off=(sym as usize).checked_sub(start).ok_or("locator operand")?;
+                code.get_mut(off..off+4).ok_or("locator operand bounds")?.copy_from_slice(&v.to_le_bytes());
+            }
+            Ok((code,entries))
+        }
+        pub(crate) fn install_menu_briefing_geometry(&mut self,scale:u32,width:u32,height:u32)->Result<(),String>{
+            if !Self::menu_canvas_fits(scale,width,height){return Ok(());}
+            let sites:[(u32,&[u8]);4]=[
+                (0x004ba1ad,&[0x8d,0x44,0x24,0x10,0x50,0xff,0x52,0x6c]),
+                (0x00403c80,&[0xe9,0x3b,0x88,0x0b,0]),
+                (0x00403cc0,&[0x8b,0x16,0x57,0x8b,0x7e,0x34]),
+                (0x00404e6a,&[0xe8,0x71,0x76,0x0b,0]),
+            ];
+            for (site,expected) in sites{
+                let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("briefing geometry image missing")?;
+                let off=(site-base) as usize;
+                if off+expected.len()>*len||off%4096+expected.len()>4096||pages[off/4096]!=5||
+                    unsafe{std::slice::from_raw_parts(site as *const u8,expected.len())}!=expected{
+                    return Err("briefing geometry signature mismatch".into());
+                }
+            }
+            // Replace PUSH rect + virtual CALL using the already computed
+            // caller-local pointer. The wrapper consumes the same argument.
+            // The eight-byte site is too short for LEA+PUSH+CALL, so call
+            // an adapter that reconstructs the pointer from the old frame.
+            let wrap=self.map_thunks(&Self::menu_wrap_code(scale,width,height)?)?;
+            let mut adapter=vec![0x8d,0x44,0x24,0x14,0x87,0x04,0x24,0x50,0xb8];
+            // Entry stack: return, caller locals. XCHG places rect in the
+            // argument slot; PUSH restores the original return on top.
+            adapter.extend_from_slice(&wrap.to_le_bytes());adapter.extend_from_slice(&[0xff,0xe0]);
+            let wrap_entry=self.map_thunks(&adapter)?;
+            let (code,entries)=Self::locator_code(scale,0x004bc4c0)?;
+            let locator=self.map_thunks(&code)?;
+            let pages=[0x004ba000u32,0x00403000,0x00404000];
+            for (i,page) in pages.into_iter().enumerate(){
+                if unsafe{mprotect(page as *mut c_void,4096,3)}!=0{
+                    for p in &pages[..i]{if unsafe{mprotect(*p as *mut c_void,4096,5)}!=0{std::process::abort();}}
+                    return Err("briefing geometry protection failed".into());
+                }
+            }
+            for (i,((site,expected),target)) in sites.into_iter().zip([wrap_entry,locator,locator.wrapping_add(entries[0]),locator.wrapping_add(entries[1])]).enumerate(){
+                let mut patch=vec![0x90;expected.len()];patch[0]=if i==0||i==3{0xe8}else{0xe9};
+                patch[1..5].copy_from_slice(&target.wrapping_sub(site+5).to_le_bytes());
+                unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,patch.len());}
+            }
+            for page in pages{if unsafe{mprotect(page as *mut c_void,4096,5)}!=0{std::process::abort();}}
+            Ok(())
+        }
+
         fn text_layout_code(width:u32,height:u32,layout:u32)->Result<(Vec<u8>,u32),String>{
             unsafe extern "C" {
                 static recoil_text_layout_start:u8;static recoil_text_layout_end:u8;
@@ -5251,6 +5514,60 @@ recoil_timer_layout_end:
             assert_eq!(obj[0x14c/4],0.75f32.to_bits());
             assert_eq!(obj[0x15c/4],3);
         }
+    }
+
+    #[test]
+    fn briefing_wrap_and_locator_scale_raster_geometry_not_animation_state(){
+        use std::cell::Cell;
+        thread_local!{
+            static WRAP:Cell<[i32;4]>=const{Cell::new([0;4])};
+            static RADIUS:Cell<u32>=const{Cell::new(0)};
+        }
+        extern "thiscall" fn wrap(_p:u32,rect:u32){
+            let r=unsafe{std::slice::from_raw_parts(rect as *const i32,4)};
+            WRAP.with(|v|v.set(r.try_into().unwrap()));
+        }
+        extern "fastcall" fn draw(p:u32){RADIUS.with(|v|v.set(unsafe{*(p as *const u32).add(0x34/4)}));}
+        extern "fastcall" fn x(p:u32)->i32{unsafe{*(p as *const i32).add(0x14/4)}}
+        extern "fastcall" fn y(p:u32)->i32{unsafe{*(p as *const i32).add(0x18/4)}}
+        let mut m=LiveMemory::default();
+        let mut page=vec![0u8;4096];page[0xec0]=0xb8;
+        page[0xec1..0xec5].copy_from_slice(&(wrap as *const () as u32).to_le_bytes());
+        page[0xec5..0xec7].copy_from_slice(&[0xff,0xe0]);m.map_image(0x0040b000,&page,&[5]).unwrap();
+        let mut vt=[0u32;33];vt[0x6c/4]=0x0040bec0;
+        vt[0x64/4]=x as *const () as u32;vt[0x68/4]=y as *const () as u32;
+        let mut obj=[0u32;0x40/4];obj[0]=vt.as_ptr() as u32;
+        let w=m.map_thunks(&LiveMemory::menu_wrap_code(200,1920,1080).unwrap()).unwrap();
+        let do_wrap:extern "thiscall" fn(u32,u32)=unsafe{std::mem::transmute(w)};
+        let mut rect=[0i32,0,160,134];let ptr=obj.as_mut_ptr() as u32;
+        do_wrap(ptr,rect.as_mut_ptr() as u32);
+        WRAP.with(|v|assert_eq!(v.get(),[0,0,320,268]));
+        let mut huge=[0i32,0,1000,134];
+        do_wrap(ptr,huge.as_mut_ptr() as u32);
+        WRAP.with(|v|assert_eq!(v.get(),[0,0,1000,134]));
+        let (code,entries)=LiveMemory::locator_code(200,draw as *const () as u32).unwrap();
+        let p=m.map_thunks(&code).unwrap();
+        let run:extern "fastcall" fn(u32)=unsafe{std::mem::transmute(p)};
+        let hit:extern "thiscall" fn(u32,i32,i32)->u32=unsafe{std::mem::transmute(p+entries[1])};
+        obj[0x14/4]=100;obj[0x18/4]=200;obj[0x34/4]=30;obj[0x38/4]=900;
+        run(ptr);RADIUS.with(|v|assert_eq!(v.get(),60));
+        assert_eq!(obj[0x34/4],30);assert_eq!(obj[0x38/4],900);
+        assert_eq!(hit(ptr,159,200),1);assert_eq!(hit(ptr,160,200),0);
+        assert_eq!(hit(ptr,150,250),0);assert_eq!(hit(ptr,i32::MIN,200),0);
+        // The original continuation stores the bottom bound and resumes
+        // logical decay. Stub only that continuation to inspect the hook.
+        let mut page=vec![0u8;4096];
+        page[0xcfc..0xd01].copy_from_slice(&[0x89,0x46,0x2c,0x5f,0xc3]);
+        m.map_image(0x00403000,&page,&[5]).unwrap();
+        let mut shim=vec![0x56,0x89,0xce,0xb8];
+        shim.extend_from_slice(&(p+entries[0]).to_le_bytes());
+        shim.extend_from_slice(&[0xff,0xd0,0x5e,0xc3]);
+        let bounds:extern "fastcall" fn(u32)=unsafe{std::mem::transmute(m.map_thunks(&shim).unwrap())};
+        bounds(ptr);
+        assert_eq!(&obj[0x20/4..0x30/4],&[40,140,161,261]);
+        assert_eq!(obj[0x34/4],30);
+        obj[0x34/4]=3;run(ptr);RADIUS.with(|v|assert_eq!(v.get(),6));
+        assert_eq!(obj[0x34/4],3);
     }
 
     #[test]
