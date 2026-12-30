@@ -5156,6 +5156,71 @@ fn retail_text_effective_scale(io: &dyn GuestIo, frame: &GuestCallFrame, indirec
     if scaled != 12 && height == Some(scaled as i32) { requested } else { 100 }
 }
 
+// The verified briefing binder passes WORDWRAP as a zero-origin RECT to
+// the text object's virtual +0x6c (40bec0), then calls its CreateFontA
+// method. Scale the local wrap extent together with the font so the
+// original line capacity does not shrink solely due to DPI. Keep the
+// retail position, and decline the paired resize if it cannot fit within
+// the actual render area. No generic text controls are reclassified.
+fn retail_briefing_wrap_scale(io:&mut dyn GuestIo,crt:&CrtState,frame:&GuestCallFrame,
+    indirect:bool,requested:u32,original:(i32,i32))->u32 {
+    if indirect || frame.return_address!=0x004b_abf9 || !(101..=300).contains(&requested) {
+        return requested;
+    }
+    let read=|io:&dyn GuestIo,base:u32,off:u32|base.checked_add(off).and_then(|p|io.read_u32(p).ok());
+    let stack=frame.argument_base;
+    // 4ba0e0 reserves 32 bytes and saves four registers. Its seven font
+    // arguments plus saved ESI and fourteen GDI arguments put the binder
+    // return at +140, the object argument at +148 and the local wrap RECT
+    // at +108. Match only MISSION_NAME, OBJECTIVE_SUMMARY, OBJECTIVE_DESC.
+    if read(io,stack,60)!=Some(0x004b_a20e) ||
+        !matches!(read(io,stack,140),Some(0x0040_3abd|0x0040_3ad1|0x0040_3ae5)) {
+        return requested;
+    }
+    let Some(object)=read(io,stack,148).filter(|&p|p!=0) else{return 100;};
+    if read(io,stack,56)!=Some(object) || read(io,object,0)!=Some(0x004d_3a88) {
+        return 100;
+    }
+    if read(io,object,0x278)==Some(0){return requested;}
+    if read(io,object,0x278)!=Some(1){return 100;}
+    // Use the fresh local RECT as the reference; if the same object
+    // already contains that exact scaled extent, keep it without scaling
+    // twice. Do not modify a different or repurposed object rectangle.
+    let Some(address)=object.checked_add(0x27c) else{return 100;};
+    let Some(local)=stack.checked_add(108) else{return 100;};
+    let Ok(raw)=io.read_bytes(address,16) else{return 100;};
+    let Ok(reference)=io.read_bytes(local,16) else{return 100;};
+    if raw.len()!=16 || reference.len()!=16 {return 100;}
+    let word=|i:usize|i32::from_le_bytes(reference[i..i+4].try_into().unwrap());
+    let (w,h)=(word(8),word(12));
+    if word(0)!=0 || word(4)!=0 || w<=0 || h<=0 || w>4096 || h>4096 {return 100;}
+    if retail_text_font_dimensions(frame.return_address,false,requested,original.0,original.1)==original{
+        return 100;
+    }
+    let (Some(x),Some(y))=(read(io,object,0x14),read(io,object,0x18)) else{return 100;};
+    let (x,y)=(x as i32,y as i32);
+    let (width,height)=crt.ddraw.surfaces.get(&crt.ddraw.primary)
+        .map_or((crt.ddraw.display_width,crt.ddraw.display_height),|s|(s.width,s.height));
+    let extent=|n:i32|((i64::from(n)*i64::from(requested)+50)/100) as i32;
+    let (sw,sh)=(extent(w),extent(h));
+    if x<0 || y<0 || sw>4096 || sh>4096 ||
+        i64::from(x)+i64::from(sw)>i64::from(width) ||
+        i64::from(y)+i64::from(sh)>i64::from(height) {
+        return 100;
+    }
+    let mut scaled=reference.clone();
+    scaled[8..12].copy_from_slice(&sw.to_le_bytes());
+    scaled[12..16].copy_from_slice(&sh.to_le_bytes());
+    if raw==scaled{return requested;}
+    if raw!=reference{return 100;}
+    if io.update_bytes(address,16,&mut |bytes|{
+        if &*bytes!=raw.as_slice(){return Err("briefing WORDWRAP changed before DPI publication".into());}
+        bytes.copy_from_slice(&scaled);
+        Ok(())
+    }).is_err(){return 100;}
+    requested
+}
+
 fn retail_text_font_dimensions(caller:u32, indirect:bool, scale:u32, height:i32, width:i32)->(i32,i32) {
     if caller!=0x004b_abf9 || indirect || !(101..=300).contains(&scale) {
         return (height,width);
@@ -9148,6 +9213,7 @@ impl GuestCallRegistry {
                 }
                 let original=(height,width);
                 let font_scale=retail_text_effective_scale(io,frame,is_indirect,crt.retail_ui_scale);
+                let font_scale=retail_briefing_wrap_scale(io,crt,frame,is_indirect,font_scale,original);
                 (height,width)=retail_text_font_dimensions(frame.return_address,is_indirect,font_scale,height,width);
                 if (original!=(height,width) || font_scale!=crt.retail_ui_scale) && gdi_font_trace() {
                     eprintln!("UI_FONT_SCALE caller={:#x} scale={} original={original:?} effective=({height},{width})",frame.return_address,font_scale);
@@ -22468,6 +22534,64 @@ mod injected_command_tests {
             assert!(retail_measured_sprite_origin(Some(origin)));
         }
         assert!(!retail_measured_sprite_origin(None));
+    }
+
+    #[test]
+    fn briefing_wordwrap_and_font_scale_together_at_verified_binder(){
+        let mut crt=CrtState::default();
+        crt.retail_ui_scale=150;
+        crt.ddraw.display_width=1920;
+        crt.ddraw.display_height=1080;
+        let mut io=DdrawTestIo::new(0x2000);
+        let mut registry=GuestCallRegistry::new();
+        register_bootstrap_gdi32(&mut registry).unwrap();
+        let identity=ImportIdentity::new("GDI32.dll",ImportSymbol::Name("CreateFontA".into()));
+        let frame=GuestCallFrame{return_address:0x004b_abf9,ecx:0,argument_base:0x100,
+            arguments:vec![(-12i32) as u32,6,0,0,400,0,0,0,2,0,0,0,0,0]};
+        let object=0x400;
+        io.write_u32(0x100+56,object).unwrap();
+        io.write_u32(0x100+60,0x004b_a20e).unwrap();
+        io.write_u32(0x100+140,0x0040_3ae5).unwrap();
+        io.write_u32(0x100+148,object).unwrap();
+        io.write_u32(object,0x004d_3a88).unwrap();
+        io.write_u32(object+0x14,200).unwrap();
+        io.write_u32(object+0x18,300).unwrap();
+        io.write_u32(object+0x278,1).unwrap();
+        let reset=|io:&mut DdrawTestIo,w:u32,h:u32|{
+            for (i,v) in [0,0,w,h].into_iter().enumerate(){
+                io.write_u32(0x100+108+i as u32*4,v).unwrap();
+                io.write_u32(object+0x27c+i as u32*4,v).unwrap();
+            }
+        };
+        let create=|crt:&mut CrtState,io:&mut DdrawTestIo|{
+            let ProviderReturn::U32(handle)=registry.invoke_with_io(
+                &identity,registry.target_address(&identity).unwrap(),&frame,crt,io
+            ).unwrap() else{panic!("font handle");};
+            let GdiObject::Font(font)=&crt.gdi_objects[&handle] else{panic!("font object");};
+            (font.height,font.width)
+        };
+        reset(&mut io,401,201);
+        assert_eq!(create(&mut crt,&mut io),(-18,9));
+        assert_eq!(io.read_u32(object+0x284).unwrap(),602);
+        assert_eq!(io.read_u32(object+0x288).unwrap(),302);
+        assert_eq!((io.read_u32(object+0x14).unwrap(),io.read_u32(object+0x18).unwrap()),(200,300));
+        // Same stack cannot multiply an already modified rectangle again.
+        assert_eq!(create(&mut crt,&mut io),(-18,9));
+        assert_eq!(io.read_u32(object+0x284).unwrap(),602);
+        // Insufficient room for the paired text expansion: retain both
+        // the original extent and original font, never clip a larger font.
+        reset(&mut io,1200,201);
+        assert_eq!(create(&mut crt,&mut io),(-12,6));
+        assert_eq!(io.read_u32(object+0x284).unwrap(),1200);
+        reset(&mut io,401,201);
+        crt.retail_ui_scale=100;
+        assert_eq!(create(&mut crt,&mut io),(-12,6));
+        assert_eq!(io.read_u32(object+0x284).unwrap(),401);
+        // Unknown binders remain governed by the existing font policy.
+        crt.retail_ui_scale=150;
+        io.write_u32(0x100+140,0x0040_3b0d).unwrap();
+        assert_eq!(create(&mut crt,&mut io),(-18,9));
+        assert_eq!(io.read_u32(object+0x284).unwrap(),401);
     }
 
     #[test]

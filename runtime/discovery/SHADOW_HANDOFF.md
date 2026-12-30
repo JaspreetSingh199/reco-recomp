@@ -3845,3 +3845,31 @@ P0 implementation status (validation separately deferred):
 | Depth and occlusion | Partial | Exact Z16 export integrated on compatible targets; portable fallback still only known clears |
 
 8 Done, 7 Partial, 1 Pending (50%). Fish validation: `cargo test --manifest-path runtime/Cargo.toml raster_depth16_readback_preserves_outside_and_padding`; `cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu --features interactive,d3d2-gpu-test raster_depth16_readback_preserves_occlusion_across_scenes_when_supported -- --nocapture --test-threads=1`. Benchmark uncapped hardware at original and extended resolutions. Keep user-supplied legitimate installation; no retail assets, no CI, no P1/P2.
+
+### P0 batch 56 — paired mission briefing WORDWRAP and font DPI
+- [x] Verified in the user-supplied retail executable: the shared explicit binder at 0x004ba0e0 reads WORDWRAP, builds a local zero-origin RECT, calls virtual +0x6c (0x0040bec0 for text) and creates the font through 0x004babb0. The briefing's MISSION_NAME, OBJECTIVE_SUMMARY and OBJECTIVE_DESC return sites are 0x00403abd/0x00403ad1/0x00403ae5; their plain-text vtable is 0x004d3a88. The later text measurement/raster routine consumes the object's WORDWRAP RECT.
+- [x] At the existing CreateFontA provider, pair the opt-in DPI increase with the verified wrap extent for those three wrapped controls only. Check the exact outer/binder return chain, saved and explicit object identity, vtable, wrap flag, original local RECT, and actual primary/display dimensions; round both extents once and keep the retail origin. If the larger rectangle cannot fit or the layout cannot be established, retain the original font instead. Already scaled extents are not multiplied again. Unwrapped/unrelated controls, indirect font copies, 100% and other font paths retain their existing policy.
+- [x] Integrated provider regression source covers fractional DPI rounding, matching font and wrap, unchanged origin, repeat calls, off-screen fallback, 100%, and unrelated binders. No compilation or regression execution.
+- Remaining: complete briefing background/locator layout, text/control overlap and hitbox checks with actual configuration/retail gameplay; this narrow implementation does not establish all custom-screen DPI geometry.
+
+P0 implementation status (validation deferred):
+| Task | Status | Remaining |
+| --- | --- | --- |
+| HUD semantic anchoring | Partial | Additional semantic objects |
+| Widescreen backgrounds | Done | Retail validation |
+| Weapon panel | Done | Retail validation |
+| Health/shield | Done | Retail validation |
+| Ammunition | Done | Retail validation |
+| Timer | Done | Retail validation |
+| Reticle | Done | Retail validation |
+| Rear-view camera | Partial | Retail lifecycle and portable shared Z |
+| CPU HUD | Partial | Additional CPU-painted objects |
+| Bitmap text | Done | Retail validation |
+| Custom menus | Partial | DPI/image states/horizontal layout |
+| Mission briefing | Partial | Verified title/summary/description wrapped typography integrated; whole-screen geometry/background and overlap checks outstanding |
+| Hitboxes | Partial | Matching custom-control geometry |
+| Signal Lost | Pending | Identify effect-specific failure |
+| Transparency | Done | Retail/provider validation |
+| Depth and occlusion | Partial | Portable arbitrary rasterized Z |
+
+8 Done, 7 Partial, 1 Pending (50%). Fish validation: `cargo test --manifest-path runtime/Cargo.toml briefing_wordwrap_and_font_scale_together_at_verified_binder`; compare briefing at 100% and 150%/200% with original and extended resolutions, including long objective text and navigation. No P1/P2, CI, retail executable or asset distribution.
