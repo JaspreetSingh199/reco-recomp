@@ -5267,6 +5267,65 @@ recoil_timer_layout_end:
             Ok(())
         }
 
+        const SOUND_RESUME_GAIN_SITES:[(u32,&'static [u8]);2]=[
+            (0x004a059b,&[0xd9,2,0x8b,0x47,4,0x8b,8,0xd8,0x61,0x10]),
+            (0x004a0416,&[0x89,0x4e,0x24,0x51,0x8b,0x10]),
+        ];
+        fn sound_resume_gain_code(clamp:bool)->Vec<u8>{
+            let mut code=Vec::new();
+            let jump=|code:&mut Vec<u8>,addr:u32|{code.push(0x68);code.extend(addr.to_le_bytes());code.push(0xc3);};
+            if clamp{
+                // DirectSound volume arguments must remain in [-10000,0].
+                code.extend([0x85,0xc9,0x7e,2,0x33,0xc9,0x81,0xf9,0xf0,0xd8,0xff,0xff,
+                    0x7d,5,0xb9,0xf0,0xd8,0xff,0xff]);
+                code.extend(Self::SOUND_RESUME_GAIN_SITES[1].1);
+                jump(&mut code,0x004a041c);return code;
+            }
+            code.extend([0x83,0x3d,0xac,0xb2,0x56,0,0,0x75,0]);
+            let legacy=code.len()-1;
+            // Snapshot list sentinel stores the pre-menu linear slider; use
+            // the original gain-to-DirectSound conversion for both values.
+            // The old path multiplies this float's value by 10000 before
+            // adding it to the individual stored DirectSound volume.
+            code.extend([0x8b,0x47,4,0x8b,8,0x50,0x51,0x52,
+                0xff,0x32,0xb8,0xa0,0xf9,0x49,0,0xff,0xd0,0x50,
+                0x8b,0x4c,0x24,8,0xff,0x71,0x10,
+                0xb8,0xa0,0xf9,0x49,0,0xff,0xd0,
+                0x5a,0x2b,0xd0,0x52,0xdb,4,0x24,0x83,0xc4,4,
+                0xd8,0x35,0xc0,0x2e,0x4d,0,0x5a,0x59,0x58]);
+            jump(&mut code,0x004a05a5);
+            code[legacy]=(code.len()-legacy-1) as u8;
+            code.extend(Self::SOUND_RESUME_GAIN_SITES[0].1);
+            jump(&mut code,0x004a05a5);code
+        }
+        pub(crate) fn install_sound_resume_gain(&mut self)->Result<(),String>{
+            for (site,expected) in Self::SOUND_RESUME_GAIN_SITES.into_iter().chain([
+                (0x0049f9a0,&[0x55,0x8b,0xec,0xd9,0x45,8,0xd8,0x1d,0xb0,0x2e,0x4d,0][..]),
+                (0x0049f9d2,&[0xd9,5,4,0x22,0x4e,0,0xd9,0x45,8,0xd9,0xf1][..]),
+                (0x004a04d1,&[0xd9,0x44,0x24,0x10,0xd8,0x0d,0xc0,0x2e,0x4d,0][..]),
+                (0x004a040e,&[0x8b,0x4e,0x24,3,0xc8,0x8b,0x46,8][..]),
+                (0x004a05c9,&[0xe8,0xc2,0xfe,0xff,0xff][..]),
+            ]){
+                let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("sound gain image missing")?;
+                let off=(site-base) as usize;
+                if off.checked_add(expected.len()).is_none_or(|end|end>*len)||off%4096+expected.len()>4096||
+                    pages[off/4096]!=5||unsafe{std::slice::from_raw_parts(site as *const u8,expected.len())}!=expected{
+                    return Err("sound resume gain signature mismatch".into());
+                }
+            }
+            if self.read_bytes(0x004d2ec0,4)?!=10000f32.to_le_bytes(){return Err("sound resume gain constant mismatch".into());}
+            let thunks=[self.map_thunks(&Self::sound_resume_gain_code(false))?,self.map_thunks(&Self::sound_resume_gain_code(true))?];
+            for ((site,original),thunk) in Self::SOUND_RESUME_GAIN_SITES.into_iter().zip(thunks){
+                let mut patch=vec![0x90;original.len()];patch[0]=0xe9;
+                patch[1..5].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
+                let page=(site&!4095) as *mut c_void;
+                if unsafe{mprotect(page,4096,3)}!=0{return Err("sound gain protection change failed".into());}
+                unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,patch.len());}
+                if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
+            }
+            Ok(())
+        }
+
         const CD_SELECTION_SITES:[(u32,&'static [u8]);2]=[
             (0x0042f1ea,&[0x83,0xe9,2,0xf7,0xf9]),
             (0x0042f8c0,&[0x83,0xe9,2,0xf7,0xf9]),
@@ -7503,6 +7562,18 @@ recoil_timer_layout_end:
         for (site,_) in LiveMemory::PALETTE_ATTACH_SITES{assert_eq!(m.read_bytes(site,1).unwrap(),[0xe9]);}
     }
 
+
+    #[test]
+    fn sound_resume_gain_uses_log_delta_and_bounded_directsound_volume(){
+        let code=LiveMemory::sound_resume_gain_code(false);
+        let legacy=9+code[8] as usize;
+        assert_eq!(&code[legacy..legacy+10],LiveMemory::SOUND_RESUME_GAIN_SITES[0].1);
+        assert_eq!(code.windows(7).filter(|w|*w==[0xb8,0xa0,0xf9,0x49,0,0xff,0xd0]).count(),2);
+        assert!(code.windows(6).any(|w|w==[0xd8,0x35,0xc0,0x2e,0x4d,0]));
+        let clamp=LiveMemory::sound_resume_gain_code(true);
+        assert_eq!(&clamp[..6],&[0x85,0xc9,0x7e,2,0x33,0xc9]);
+        assert_eq!(&clamp[6..19],&[0x81,0xf9,0xf0,0xd8,0xff,0xff,0x7d,5,0xb9,0xf0,0xd8,0xff,0xff]);
+    }
 
     #[test]
     fn sound_snapshot_cleanup_only_releases_consumed_lists(){
