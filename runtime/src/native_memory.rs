@@ -4816,11 +4816,46 @@ recoil_timer_layout_end:
             code.extend([0x68,0xcc,0x3f,0x46,0,0xc3]);
             code
         }
+        // Both retail movie update paths truncate dwRate/dwScale to integer
+        // FPS. Use the original stream header fraction, and bypass playback
+        // when initialization never published the active video controller.
+        fn movie_clock_guard_code(looping:bool)->Vec<u8>{
+            let mut code=if looping{vec![0x9c]}else{vec![0x8b,0x5e,0x10,0x9c]};
+            let mut failures=Vec::new();
+            if !looping{
+                code.extend([0x85,0xdb,0x74,0]);failures.push(code.len()-1);
+            }
+            let reg=if looping{6}else{3};
+            // Active flag, positive signed scale/rate, and (for the modulo
+            // path) positive stream length. No x87 operation on failure.
+            code.extend([0x83,0x78|reg,0x3c,1,0x75,0]);failures.push(code.len()-1);
+            for field in [0x64,0x68].into_iter().chain(looping.then_some(0x4c)){
+                code.extend([0x83,0x78|reg,field,0,0x7e,0]);failures.push(code.len()-1);
+            }
+            code.push(0x9d);
+            if looping{
+                code.extend([0xdb,0x46,0x68,0xda,0x76,0x64]); // FILD rate; FIDIV scale
+            }else{
+                code.extend([0xdd,0x44,0x24,0x18,0xdc,0x66,0x18,
+                    0xda,0x4b,0x68,0xda,0x73,0x64]); // elapsed * rate / scale
+            }
+            let resume=if looping{0x004bfe5au32}else{0x00463704};
+            code.push(0x68);code.extend(resume.to_le_bytes());code.push(0xc3);
+            let failure=code.len();
+            for off in failures{code[off]=(failure-off-1) as u8;}
+            code.push(0x9d);
+            if !looping{code.extend([0xc7,0x44,0x24,0x10,0,0,0,0]);}
+            let skip=if looping{0x004bfe6eu32}else{0x00463779};
+            code.push(0x68);code.extend(skip.to_le_bytes());code.push(0xc3);
+            code
+        }
         pub(crate) fn install_movie_error_guards(&mut self)->Result<(),String>{
-            let sites:[(u32,&[u8]);3]=[
+            let sites:[(u32,&[u8]);5]=[
                 (0x0046409e,&[0x8b,0x3d,0xac,0xc4,0x4c,0]),
                 (0x004640ea,&[0x8b,0x4d,0x68,0x8b,0x75,0x64]),
                 (0x0046445a,&[0x33,0xc0,0x5f,0x5e,0xc2,4,0]),
+                (0x004636f4,&[0x8b,0x5e,0x10,0xdd,0x44,0x24,0x18,0xdc,0x66,0x18,0xda,0x8b,0xec,0,0,0]),
+                (0x004bfe54,&[0xdb,0x86,0xec,0,0,0]),
             ];
             // Also verify the calls and the matching critical-section success
             // path rather than treating unrelated matching MOVs as patch sites.
@@ -4840,7 +4875,8 @@ recoil_timer_layout_end:
             }
             let blocks=[Self::movie_init_guard_code(false),Self::movie_init_guard_code(true),
                 // The decode failure epilogue omitted the matched leave.
-                vec![0x57,0xff,0x15,0xc4,0xc0,0x4c,0,0x33,0xc0,0x5f,0x5e,0xc2,4,0]];
+                vec![0x57,0xff,0x15,0xc4,0xc0,0x4c,0,0x33,0xc0,0x5f,0x5e,0xc2,4,0],
+                Self::movie_clock_guard_code(false),Self::movie_clock_guard_code(true)];
             let mut thunks=Vec::new();
             for code in &blocks{thunks.push(self.map_thunks(code)?);}
             for ((site,expected),thunk) in sites.into_iter().zip(thunks){
@@ -6478,10 +6514,11 @@ recoil_timer_layout_end:
     fn movie_error_guards_preflight_and_branch_to_cleanup(){
         let base=0x00463000u32;
         let mut image=vec![0u8;8192];
-        let signatures:[(u32,&[u8]);8]=[
+        let signatures:[(u32,&[u8]);9]=[
             (0x0046409e,&[0x8b,0x3d,0xac,0xc4,0x4c,0]),
             (0x004640ea,&[0x8b,0x4d,0x68,0x8b,0x75,0x64]),
             (0x0046445a,&[0x33,0xc0,0x5f,0x5e,0xc2,4,0]),
+            (0x004636f4,&[0x8b,0x5e,0x10,0xdd,0x44,0x24,0x18,0xdc,0x66,0x18,0xda,0x8b,0xec,0,0,0]),
             (0x00464099,&[0xe8,0x10,0x23,0x06,0]),
             (0x004640e5,&[0xe8,0xb8,0x22,0x06,0]),
             (0x00463fcc,&[0x5f,0x5e,0x5d,0x5b,0x59,0xc3]),
@@ -6497,8 +6534,11 @@ recoil_timer_layout_end:
             assert_eq!(code[failure-1],0xc3);
             assert!(code.ends_with(&[0x68,0xcc,0x3f,0x46,0,0xc3]));
         }
+        let mut loop_page=vec![0u8;4096];
+        loop_page[0xe54..0xe5a].copy_from_slice(&[0xdb,0x86,0xec,0,0,0]);
         {
             let mut memory=LiveMemory::default();
+            memory.map_image(0x004bf000,&loop_page,&[5]).unwrap();
             let mut bad=image.clone();bad[(0x00464461-base) as usize]=0x90;
             memory.map_image(base,&bad,&[5,5]).unwrap();
             assert!(memory.install_movie_error_guards().is_err());
@@ -6506,9 +6546,27 @@ recoil_timer_layout_end:
         }
         let mut memory=LiveMemory::default();
         memory.map_image(base,&image,&[5,5]).unwrap();
+        memory.map_image(0x004bf000,&loop_page,&[5]).unwrap();
         memory.install_movie_error_guards().unwrap();
-        for (site,_) in signatures.into_iter().take(3){
+        assert_eq!(memory.read_bytes(0x004bfe54,1).unwrap(),[0xe9]);
+        for (site,_) in signatures.into_iter().take(4){
             assert_eq!(memory.read_bytes(site,1).unwrap(),[0xe9]);
+        }
+    }
+
+    #[test]
+    fn movie_clock_guards_use_fraction_and_skip_before_x87(){
+        for looping in [false,true]{
+            let code=LiveMemory::movie_clock_guard_code(looping);
+            let failure=if looping{code.len()-7}else{code.len()-15};
+            assert_eq!(code[failure],0x9d);
+            let mut at=if looping{1}else{4};
+            if !looping{assert_eq!(at+4+code[at+3] as usize,failure);at+=4;}
+            for _ in 0..if looping{4}else{3}{
+                assert_eq!(at+6+code[at+5] as usize,failure);at+=6;
+            }
+            assert_eq!(code[at],0x9d);
+            assert!(code.windows(3).any(|w|w==if looping{[0xda,0x76,0x64]}else{[0xda,0x73,0x64]}));
         }
     }
 
