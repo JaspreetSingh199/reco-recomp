@@ -2010,6 +2010,260 @@ recoil_locator_end:
     .popsection
 "#);
 
+
+    // The briefing action borrows objective pictures from the mission
+    // image manager. Use synchronous temporary raster storage; never
+    // modify or take ownership of those source image headers.
+    core::arch::global_asm!(r#"
+    .pushsection .text.recoil_brief_picture,"ax",@progbits
+    .global recoil_brief_picture_start
+    .global recoil_brief_picture_bounds
+    .global recoil_brief_picture_end
+recoil_brief_picture_start:
+    push ebp
+    mov ebp,esp
+    push ebx
+    push esi
+    push edi
+    sub esp,96
+    mov esi,ecx
+    mov [ebp-16],esi
+    call .Lbp_plan
+    jc .Lbp_original
+    mov [ebp-24],eax
+    mov [ebp-28],edx
+    mov edi,[esi+0x3c]
+    mov [ebp-20],edi
+    mov [ebp-32],ecx
+    // Copy only the raster header read by the existing image draw.
+    mov esi,edi
+    lea edi,[ebp-108]
+    mov ecx,14
+    cld
+    rep movsd
+    mov eax,[ebp-24]
+    mov [ebp-104],ax
+    mov [ebp-56],eax
+    mov edx,[ebp-28]
+    mov [ebp-102],dx
+    imul eax,edx
+    mov [ebp-108],eax
+    .byte 0xbf
+    .global recoil_brief_picture_scratch
+recoil_brief_picture_scratch:
+    .long 0
+    mov [ebp-92],edi
+    mov dword ptr [ebp-36],0
+.Lbp_row:
+    mov ecx,[ebp-20]
+    movzx eax,word ptr [ecx+6]
+    imul eax,[ebp-36]
+    xor edx,edx
+    div dword ptr [ebp-28]
+    imul eax,[ecx+0x34]
+    imul eax,[ebp-32]
+    add eax,[ecx+0x10]
+    mov esi,eax
+    mov ecx,[ecx+0x34]
+    mov ebx,[ebp-24]
+    xor edx,edx
+.Lbp_pixel:
+    mov al,[esi]
+    stosb
+    cmp dword ptr [ebp-32],1
+    je .Lbp_next
+    mov al,[esi+1]
+    stosb
+.Lbp_next:
+    add edx,ecx
+    cmp edx,[ebp-24]
+    jb .Lbp_continue
+    sub edx,[ebp-24]
+    add esi,[ebp-32]
+.Lbp_continue:
+    dec ebx
+    jnz .Lbp_pixel
+    inc dword ptr [ebp-36]
+    mov eax,[ebp-36]
+    cmp eax,[ebp-28]
+    jb .Lbp_row
+    mov esi,[ebp-16]
+    lea eax,[ebp-108]
+    mov [esi+0x3c],eax
+    call .Lbp_draw
+    mov eax,[ebp-20]
+    mov [esi+0x3c],eax
+    jmp .Lbp_done
+.Lbp_original:
+    call .Lbp_draw
+.Lbp_done:
+    add esp,96
+    pop edi
+    pop esi
+    pop ebx
+    pop ebp
+    ret
+.Lbp_draw:
+    mov ecx,esi
+    .byte 0xb8
+    .global recoil_brief_picture_draw
+recoil_brief_picture_draw:
+    .long 0
+    call eax
+    ret
+recoil_brief_picture_bounds:
+    push esi
+    mov esi,ecx
+    call .Lbp_plan
+    jc .Lbp_original_bounds
+    sub esp,16
+    mov ecx,[esi+0x14]
+    mov [esp],ecx
+    add eax,ecx
+    mov [esp+8],eax
+    mov ecx,[esi+0x18]
+    mov [esp+4],ecx
+    add edx,ecx
+    mov [esp+12],edx
+    mov eax,esp
+    push eax
+    mov ecx,esi
+    mov eax,[esi]
+    call dword ptr [eax+0x1c]
+    add esp,16
+    pop esi
+    ret
+.Lbp_original_bounds:
+    mov ecx,esi
+    mov eax,[esi]
+    pop esi
+    jmp dword ptr [eax+0x74]
+.Lbp_plan:
+    push ebx
+    push edi
+    cmp dword ptr [esi],0x004cc898
+    jne .Lbp_no
+    cmp dword ptr [esi+0x34],0
+    jne .Lbp_no
+    cmp dword ptr [esi+0x38],0
+    jne .Lbp_no
+    cmp dword ptr [esi+0x48],0
+    jne .Lbp_no
+    mov edi,[esi+0x3c]
+    test edi,edi
+    jz .Lbp_no
+    test byte ptr [edi+9],0x20
+    jz .Lbp_no
+    test byte ptr [edi+9],2
+    jnz .Lbp_no
+    cmp dword ptr [edi+20],0
+    jne .Lbp_no
+    cmp dword ptr [edi+48],0
+    jne .Lbp_no
+    cmp dword ptr [edi+16],0
+    je .Lbp_no
+    cmp word ptr [edi+14],256
+    ja .Lbp_no
+    cmp word ptr [edi+14],0
+    je .Lbp_palette_ok
+    cmp dword ptr [edi+24],0
+    je .Lbp_no
+.Lbp_palette_ok:
+    movzx eax,word ptr [edi+4]
+    test eax,eax
+    jz .Lbp_no
+    cmp eax,2048
+    ja .Lbp_no
+    cmp [edi+52],eax
+    jne .Lbp_no
+    movzx ecx,word ptr [edi+6]
+    test ecx,ecx
+    jz .Lbp_no
+    cmp ecx,2048
+    ja .Lbp_no
+    imul eax,ecx
+    cmp [edi],eax
+    jne .Lbp_no
+    mov eax,[esi+0x14]
+    or eax,[esi+0x18]
+    js .Lbp_no
+    .byte 0xbb
+    .global recoil_brief_picture_scale
+recoil_brief_picture_scale:
+    .long 100
+    movzx eax,word ptr [edi+4]
+    call .Lbp_round
+    cmp eax,2048
+    ja .Lbp_no
+    push eax
+    add eax,[esi+0x14]
+    jc .Lbp_pop_no
+    .byte 0x3d
+    .global recoil_brief_picture_width
+recoil_brief_picture_width:
+    .long 640
+    ja .Lbp_pop_no
+    mov edx,[esi+0x1c]
+    test edx,edx
+    jz .Lbp_wfit
+    movsx edx,word ptr [edx+4]
+    test edx,edx
+    jle .Lbp_pop_no
+    cmp eax,edx
+    ja .Lbp_pop_no
+.Lbp_wfit:
+    movzx eax,word ptr [edi+6]
+    call .Lbp_round
+    cmp eax,2048
+    ja .Lbp_pop_no
+    mov ebx,eax
+    add eax,[esi+0x18]
+    jc .Lbp_pop_no
+    .byte 0x3d
+    .global recoil_brief_picture_height
+recoil_brief_picture_height:
+    .long 480
+    ja .Lbp_pop_no
+    mov edx,[esi+0x1c]
+    test edx,edx
+    jz .Lbp_hfit
+    movsx edx,word ptr [edx+6]
+    test edx,edx
+    jle .Lbp_pop_no
+    cmp eax,edx
+    ja .Lbp_pop_no
+.Lbp_hfit:
+    mov ecx,1
+    cmp word ptr [edi+14],0
+    jne .Lbp_bpp
+    movzx ecx,byte ptr [edi+9]
+    and ecx,1
+    inc ecx
+.Lbp_bpp:
+    mov edx,ebx
+    pop eax
+    pop edi
+    pop ebx
+    clc
+    ret
+.Lbp_pop_no:
+    add esp,4
+.Lbp_no:
+    pop edi
+    pop ebx
+    stc
+    ret
+.Lbp_round:
+    imul eax,ebx
+    add eax,50
+    xor edx,edx
+    mov ecx,100
+    div ecx
+    ret
+recoil_brief_picture_end:
+    .popsection
+"#);
+
     // Explicitly positioned static custom-screen images have independent owned
     // storage. Resize before retail recomputes the image bounds; never alter
     // unpositioned, shared, animated or out-of-canvas images.
@@ -3975,6 +4229,66 @@ recoil_timer_layout_end:
             Ok(())
         }
 
+        fn brief_picture_code(scale:u32,width:u32,height:u32,scratch:u32,draw:u32)->Result<(Vec<u8>,u32),String>{
+            unsafe extern "C" {static recoil_brief_picture_start:u8;static recoil_brief_picture_end:u8;
+                static recoil_brief_picture_bounds:u8;static recoil_brief_picture_scale:u8;
+                static recoil_brief_picture_width:u8;static recoil_brief_picture_height:u8;
+                static recoil_brief_picture_scratch:u8;static recoil_brief_picture_draw:u8;}
+            let start=core::ptr::addr_of!(recoil_brief_picture_start) as usize;
+            let len=(core::ptr::addr_of!(recoil_brief_picture_end) as usize).checked_sub(start).ok_or("brief picture bounds")?;
+            let entry=(core::ptr::addr_of!(recoil_brief_picture_bounds) as usize).checked_sub(start).ok_or("brief picture entry")?;
+            if len==0||len>4096||entry>=len||!(101..=300).contains(&scale)||scratch==0||draw==0{return Err("brief picture parameters".into());}
+            let mut code=unsafe{std::slice::from_raw_parts(start as *const u8,len)}.to_vec();
+            for (sym,v) in [(core::ptr::addr_of!(recoil_brief_picture_scale),scale),
+                (core::ptr::addr_of!(recoil_brief_picture_width),width),(core::ptr::addr_of!(recoil_brief_picture_height),height),
+                (core::ptr::addr_of!(recoil_brief_picture_scratch),scratch),(core::ptr::addr_of!(recoil_brief_picture_draw),draw)]{
+                let off=(sym as usize).checked_sub(start).ok_or("brief picture operand")?;
+                code.get_mut(off..off+4).ok_or("brief picture operand bounds")?.copy_from_slice(&v.to_le_bytes());
+            }
+            Ok((code,entry as u32))
+        }
+        pub(crate) fn install_brief_picture_scale(&mut self,scale:u32,width:u32,height:u32)->Result<(),String>{
+            if !Self::menu_canvas_fits(scale,width,height){return Ok(());}
+            let sites:[(u32,&[u8]);2]=[(0x004038a0,&[0x83,0xec,0x10,0x56,0x8b,0xf1]),
+                (0x00404977,&[0x8b,0x4e,0x08,0x8b,0x11,0xff,0x52,0x74])];
+            for (site,expected) in sites{
+                let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("brief picture image missing")?;
+                let off=(site-base) as usize;
+                if off+expected.len()>*len||off%4096+expected.len()>4096||pages[off/4096]!=5||
+                    unsafe{std::slice::from_raw_parts(site as *const u8,expected.len())}!=expected{
+                    return Err("brief picture signature mismatch".into());
+                }
+            }
+            let len=((width.min(2048) as usize)*(height.min(2048) as usize)*2+4095)&!4095;
+            let p=unsafe{mmap(std::ptr::null_mut(),len,3,0x22,-1,0)};
+            if p as usize==usize::MAX{eprintln!("NATIVE_BRIEF_PICTURE_SCALE unavailable: scratch allocation failed");return Ok(());}
+            let scratch=p as u32;
+            if scratch==0||scratch.checked_add(len as u32).is_none(){unsafe{munmap(p,len);}return Ok(());}
+            self.images.insert(scratch,(len,vec![3;len/4096]));
+            // Preserve the exact retail prologue, then resume at its first
+            // call. No copied relative instruction or bundled image.
+            let original=self.map_thunks(&[0x83,0xec,0x10,0x56,0x8b,0xf1,0x68,0xa6,0x38,0x40,0,0xc3])?;
+            let (code,bounds)=Self::brief_picture_code(scale,width,height,scratch,original)?;
+            let thunk=self.map_thunks(&code)?;
+            let pages=[0x00403000u32,0x00404000];
+            for (i,page) in pages.into_iter().enumerate(){
+                if unsafe{mprotect(page as *mut c_void,4096,3)}!=0{
+                    for p in &pages[..i]{if unsafe{mprotect(*p as *mut c_void,4096,5)}!=0{std::process::abort();}}
+                    return Err("brief picture protection failed".into());
+                }
+            }
+            let mut draw_patch=[0xe9,0,0,0,0,0x90];
+            draw_patch[1..5].copy_from_slice(&thunk.wrapping_sub(sites[0].0+5).to_le_bytes());
+            let mut bounds_patch=[0x8b,0x4e,0x08,0xe8,0,0,0,0];
+            bounds_patch[4..8].copy_from_slice(&thunk.wrapping_add(bounds).wrapping_sub(sites[1].0+8).to_le_bytes());
+            unsafe{
+                std::ptr::copy_nonoverlapping(draw_patch.as_ptr(),sites[0].0 as *mut u8,6);
+                std::ptr::copy_nonoverlapping(bounds_patch.as_ptr(),sites[1].0 as *mut u8,8);
+            }
+            for page in pages{if unsafe{mprotect(page as *mut c_void,4096,5)}!=0{std::process::abort();}}
+            Ok(())
+        }
+
         fn text_layout_code(width:u32,height:u32,layout:u32)->Result<(Vec<u8>,u32),String>{
             unsafe extern "C" {
                 static recoil_text_layout_start:u8;static recoil_text_layout_end:u8;
@@ -5620,6 +5934,60 @@ recoil_timer_layout_end:
         assert_eq!(run(ptr),ptr+0xcc);
         assert_eq!(button[0xcc/4] as i32,-5);
         assert_eq!(button[0xd4/4],23);
+    }
+
+    #[test]
+    fn borrowed_brief_picture_scales_pixels_bounds_and_restores_header(){
+        use std::cell::{Cell,RefCell};
+        thread_local!{
+            static BOUNDS:Cell<[u32;4]>=const{Cell::new([0;4])};
+            static PIXELS:RefCell<Vec<u8>>=const{RefCell::new(Vec::new())};
+            static DIMS:Cell<u32>=const{Cell::new(0)};
+        }
+        extern "thiscall" fn bounds(_p:u32,r:u32){
+            BOUNDS.with(|v|v.set(unsafe{*(r as *const [u32;4])}));
+        }
+        extern "fastcall" fn original_bounds(_p:u32){BOUNDS.with(|v|v.set([0;4]));}
+        extern "fastcall" fn draw(p:u32){
+            unsafe{
+                let h=*((p as *const u32).add(0x3c/4)) as *const u32;
+                DIMS.with(|v|v.set(*h.add(1)));
+                let bpp=if *h.add(2)&0x100!=0{2}else{1};
+                let pix=std::slice::from_raw_parts(*h.add(4) as *const u8,*h as usize*bpp);
+                PIXELS.with(|v|*v.borrow_mut()=pix.to_vec());
+            }
+        }
+        let mut m=LiveMemory::default();
+        let mut page=[0u8;4096];
+        page[0x898+0x1c..0x898+0x20].copy_from_slice(&(bounds as *const () as u32).to_le_bytes());
+        page[0x898+0x74..0x898+0x78].copy_from_slice(&(original_bounds as *const () as u32).to_le_bytes());
+        m.map_image(0x004cc000,&page,&[1]).unwrap();
+        let mut scratch=[0u8;48];
+        let (code,entry)=LiveMemory::brief_picture_code(200,1920,1080,scratch.as_mut_ptr() as u32,
+            draw as *const () as u32).unwrap();
+        let thunk=m.map_thunks(&code).unwrap();
+        let render:extern "fastcall" fn(u32)=unsafe{std::mem::transmute(thunk)};
+        let measure:extern "fastcall" fn(u32)=unsafe{std::mem::transmute(thunk+entry)};
+        let mut obj=[0u32;48];obj[0]=0x004cc898;obj[5]=10;obj[6]=20;
+        let mut header=[0u32;14];header[0]=6;header[1]=0x00020003;header[13]=3;
+        obj[0x3c/4]=header.as_mut_ptr() as u32;
+        let ptr=obj.as_mut_ptr() as u32;
+        for bpp in [1usize,2]{
+            let source:Vec<u8>=(0..6*bpp as u8).collect();
+            header[4]=source.as_ptr() as u32;header[2]=if bpp==1{0x2000}else{0x2100};
+            let before=header;
+            measure(ptr);render(ptr);
+            assert_eq!(DIMS.with(|v|v.get()),0x00040006);
+            assert_eq!(BOUNDS.with(|v|v.get()),[10,20,16,24]);
+            let expected:Vec<u8>=(0..4).flat_map(|y|(0..6).flat_map(move |x|{let i=(y/2*3+x/2)*bpp;i..i+bpp})).map(|i|source[i]).collect();
+            PIXELS.with(|v|assert_eq!(*v.borrow(),expected));
+            assert_eq!(header,before);assert_eq!(obj[0x3c/4],header.as_mut_ptr() as u32);
+            // Out-of-bounds image retains its original unscaled draw and bounds.
+            obj[5]=1919;measure(ptr);render(ptr);
+            assert_eq!(DIMS.with(|v|v.get()),before[1]);
+            assert_eq!(BOUNDS.with(|v|v.get()),[0;4]);
+            PIXELS.with(|v|assert_eq!(*v.borrow(),source));obj[5]=10;
+        }
     }
 
     #[test]
