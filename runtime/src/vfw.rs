@@ -274,6 +274,11 @@ impl VfwState {
         (b==buffer&&h==handler).then_some(len)
     }
 
+    pub fn codec_available(&self,stream:u32,handler:u32)->bool{
+        self.codec(stream,handler).is_some_and(|codec|self.attached_modules.contains(&codec.module_base)
+            && !self.handles.values().any(|e|e.codec.module_base==codec.module_base&&(e.lifecycle_busy||e.driver_id!=0)))
+    }
+
     pub fn mark_module_attached(&mut self,module:u32){
         if self.codecs.values().any(|c|c.module_base==module){self.attached_modules.insert(module);}
     }
@@ -609,6 +614,9 @@ mod tests {
             assert_eq!(state.locate(stream, handler, mode, input, output), None);
         }
         assert_eq!(state.active_hic(), 0);
+        assert!(!state.codec_available(FOURCC_VIDC,FOURCC_IV50));
+        state.mark_module_attached(0x1000_0000);
+        assert!(state.codec_available(FOURCC_VIDC,FOURCC_IV50));
         let handle = state
             .locate(FOURCC_VIDC, FOURCC_IV50, ICMODE_DECOMPRESS, 0x100, 0x200)
             .unwrap();

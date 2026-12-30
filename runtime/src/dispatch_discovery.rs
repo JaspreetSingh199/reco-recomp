@@ -17,7 +17,7 @@ pub use audio::{dsound_method_provider_address,dsbuffer_method_provider_address,
 const MMSYSERR_BADDEVICEID: u32 = 2;
 const MCIERR_INVALID_DEVICE_ID: u32 = 257;
 const MCIERR_DEVICE_NOT_INSTALLED: u32 = 306;
-const AVIERR_UNSUPPORTED: u32 = 0x8004_4065;
+pub(crate) const AVIERR_UNSUPPORTED: u32 = 0x8004_4065;
 const AVIERR_BADFORMAT: u32 = 0x8004_4066;
 const AVIERR_MEMORY: u32 = 0x8004_4067;
 const AVIERR_BADPARAM: u32 = 0x8004_406a;

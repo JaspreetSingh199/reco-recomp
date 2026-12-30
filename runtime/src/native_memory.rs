@@ -9535,6 +9535,10 @@ impl NativeDispatch {
         }
         self.memory.write_bytes(teb+0xe10,&bytes[..count*4])
     }
+    fn is_retail_movie_video_open(&self,caller:u32)->bool{
+        caller==0x00463f15 && self.crt.main_module_base==0x00400000
+            && self.memory.read_bytes(0x00463f09,12).is_ok_and(|b|b==[0x68,0x76,0x69,0x64,0x73,0x50,0x56,0xe8,0xb1,0x24,0x06,0x00])
+    }
     pub(crate) fn invoke(&mut self,id:u32,stack:u32,ecx:u32)->Result<u32,String>{
         match self.invoke_boundary(id,stack,ecx)?{
             NativeBoundaryResult::Value(value)=>Ok(value),
@@ -9577,7 +9581,7 @@ impl NativeDispatch {
         // Reject unsupported page protections rather than pretending to enforce them.
         #[cfg(feature="interactive")]
         let primary_copies_before=self.crt.ddraw.primary_copies;
-        let outcome=if r.implementation==crate::dispatch::InternalProvider::NativeGuest || matches!(r.implementation,
+        let mut outcome=if r.implementation==crate::dispatch::InternalProvider::NativeGuest || matches!(r.implementation,
             crate::dispatch::InternalProvider::AdvapiRegOpenKeyExA | crate::dispatch::InternalProvider::AdvapiRegCloseKey){
             let crate::compat::ImportSymbol::Name(name)=&identity.symbol else{return Err("native game API requires named import".into());};
             if name=="WaitForSingleObject"{
@@ -9886,6 +9890,23 @@ impl NativeDispatch {
         }else{
             self.registry.invoke_with_io(&identity,target,&frame,&mut self.crt,&mut self.memory)
         };
+        // Retail video initialization ignores a failed ICLocate/BEGIN and
+        // nevertheless sets playback-active. At the exact original AVI open
+        // call, preserve its earlier null-controller fallback when no attached
+        // codec is available; generic AVI stream consumers remain unaffected.
+        if r.implementation==crate::dispatch::InternalProvider::AvifilAviStreamOpenFromFileA
+            && matches!(&outcome,Ok(ProviderReturn::U32(0)))
+            && self.is_retail_movie_video_open(frame.return_address){
+            let output=frame.arguments[0];
+            let handle=self.memory.read_u32(output)?;
+            let available=self.crt.avi.stream(handle).and_then(|s|s.header())
+                .is_some_and(|header|self.crt.msvfw.codec_available(crate::vfw::FOURCC_VIDC,u32::from_le_bytes(header.codec)));
+            if !available{
+                self.memory.write_u32(output,0)?;
+                self.crt.avi.release_stream(handle);
+                outcome=Ok(ProviderReturn::U32(crate::dispatch::AVIERR_UNSUPPORTED));
+            }
+        }
         if let Some(teb)=self.active_teb{
             self.memory.write_u32(teb+0x34,self.crt.last_error)?;
             // TLS indices are process-wide. Clear reused/freed index storage in
@@ -10000,6 +10021,19 @@ impl NativeDispatch {
         }
     }
 }
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn retail_movie_open_guard_matches_only_verified_call(){
+    let mut d=NativeDispatch::new(crate::dispatch::GuestCallRegistry::new());
+    let mut page=[0u8;4096];
+    page[0xf09..0xf15].copy_from_slice(&[0x68,0x76,0x69,0x64,0x73,0x50,0x56,0xe8,0xb1,0x24,0x06,0x00]);
+    d.memory.map_image(0x00463000,&page,&[5]).unwrap();
+    assert!(!d.is_retail_movie_video_open(0x00463f15));
+    d.crt.main_module_base=0x00400000;
+    assert!(d.is_retail_movie_video_open(0x00463f15));
+    assert!(!d.is_retail_movie_video_open(0x00463f16));
+}
+
 #[cfg(all(test,target_os="linux",target_arch="x86"))]
 #[test]
 fn native_memory_generic_dispatch(){
