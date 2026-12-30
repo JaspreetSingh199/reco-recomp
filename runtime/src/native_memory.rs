@@ -4747,6 +4747,11 @@ recoil_timer_layout_end:
             self.provider_pointers.insert(provider,address);
             Ok(())
         }
+        // Windows pointer probes must not touch bytes or mutate protection.
+        pub(crate) fn probe_data(&self, address:u32, size:u32, write:bool)->bool {
+            size==0 || (address!=0 && address.checked_add(size-1).is_some()
+                && self.check(address,size as usize,write).is_ok())
+        }
         pub(crate) fn is_executable(&self, address: u32) -> bool {
             self.images.range(..=address).next_back().is_some_and(|(&base,(len,pages))|{
                 let offset=(address-base) as usize;
@@ -10273,7 +10278,8 @@ impl NativeDispatch {
             return true;
         }
         self.registry.registration(identity).is_some_and(|r|matches!(r.implementation,
-            crate::dispatch::InternalProvider::KernelInterlockedIncrement
+            crate::dispatch::InternalProvider::KernelIsBadPtr
+            | crate::dispatch::InternalProvider::KernelInterlockedIncrement
             | crate::dispatch::InternalProvider::KernelInterlockedDecrement
             | crate::dispatch::InternalProvider::KernelInterlockedExchange
             | crate::dispatch::InternalProvider::KernelInterlockedCompareExchange
@@ -11196,6 +11202,17 @@ impl NativeDispatch {
                     return Ok(NativeBoundaryResult::Value(u32::MAX));
                 }
             }
+        }
+        if r.implementation==crate::dispatch::InternalProvider::KernelIsBadPtr {
+            let crate::compat::ImportSymbol::Name(name)=&identity.symbol else{return Err("pointer probe requires named import".into());};
+            let address=frame.arguments[0];
+            let valid=match name.as_str(){
+                "IsBadReadPtr"=>self.memory.probe_data(address,frame.arguments[1],false),
+                "IsBadWritePtr"=>self.memory.probe_data(address,frame.arguments[1],true),
+                "IsBadCodePtr"=>self.memory.is_executable(address),
+                _=>return Err("unknown native pointer probe".into()),
+            };
+            return Ok(NativeBoundaryResult::Value(u32::from(!valid)));
         }
         let mut outcome=if r.implementation==crate::dispatch::InternalProvider::NativeGuest || matches!(r.implementation,
             crate::dispatch::InternalProvider::AdvapiRegOpenKeyExA | crate::dispatch::InternalProvider::AdvapiRegCloseKey){
@@ -14028,6 +14045,42 @@ fn native_memory_message_queue_without_synthetic_input(){
     assert_eq!(d.memory.read_u32(msg+4).unwrap(),0x12);
     assert_eq!(d.memory.read_u32(msg+8).unwrap(),7);
     assert!(d.crt.message_queue.is_empty());
+}
+
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn native_codec_pointer_probes_check_guest_permissions_without_mutation(){
+    use crate::dispatch::*;
+    use crate::compat::ImportSymbol;
+    let mut registry=GuestCallRegistry::new();
+    register_bootstrap_kernel32(&mut registry).unwrap();
+    let mut d=NativeDispatch::new(registry);
+    for (id,name) in [(1,"IsBadReadPtr"),(2,"IsBadWritePtr"),(3,"IsBadCodePtr")]{
+        let identity=ImportIdentity::new("kernel32.dll",ImportSymbol::Name(name.into()));
+        assert!(d.approved(&identity));
+        d.bind(id,identity,bridge_address()).unwrap();
+    }
+    let stack=d.memory.allocate(32).unwrap();
+    let data=d.memory.allocate(8).unwrap();
+    d.memory.write_u32(data,0x12345678).unwrap();
+    let code=d.memory.map_thunks(&[0xc3]).unwrap();
+    let call=|d:&mut NativeDispatch,id:u32,address:u32,size:u32|{
+        d.memory.write_u32(stack,1).unwrap();
+        d.memory.write_u32(stack+4,address).unwrap();
+        d.memory.write_u32(stack+8,size).unwrap();
+        d.invoke(id,stack,0).unwrap()
+    };
+    assert_eq!(call(&mut d,1,data,8),0);
+    assert_eq!(call(&mut d,2,data,8),0);
+    assert_eq!(call(&mut d,1,data+7,2),1);
+    assert_eq!(call(&mut d,1,0,0),0);
+    assert_eq!(call(&mut d,2,0,1),1);
+    assert_eq!(call(&mut d,1,u32::MAX,2),1);
+    assert_eq!(call(&mut d,1,code,1),0);
+    assert_eq!(call(&mut d,2,code,1),1);
+    assert_eq!(call(&mut d,3,code,0),0);
+    assert_eq!(call(&mut d,3,data,0),1);
+    assert_eq!(d.memory.read_u32(data).unwrap(),0x12345678);
 }
 
 #[cfg(all(test,target_os="linux",target_arch="x86"))]
