@@ -4984,3 +4984,8 @@ Exact next task (batch 102): add a standalone bounded read-only RIFF/AVI contain
 Added standalone `runtime/src/avi.rs` (registered as `mod avi`) with no dependencies and no provider changes. Parses the `RIFF`/`AVI ` envelope, iterates bounded chunks (8-byte headers, declared payload plus odd-byte pad), and exposes `LIST` containers as typed child iterators. Rejects short headers, wrong signatures, undersized RIFF sizes, truncated headers/payloads/padding, invalid LIST payloads and arithmetic overflow. Synthetic regressions cover padded chunks, nested LIST children, signature rejection, truncation and overflow. No stream metadata, frame indexing, codecs, provider integration, compilation or test execution. Existing AVIFIL32 failure behavior unchanged.
 
 Next: batch 103 bounded AVI stream metadata (`avih`/`strh`/`strf`) parsing over this iterator, fixtures only, still no codec/provider change.
+
+### P2 batch 103 — AVI main header parsing
+Extended `runtime/src/avi.rs` using the bounded chunk iterator to locate `LIST hdrl` and decode its unique 56-byte `avih`. `AviMainHeader` exposes frame duration, total frames, stream count, width, height, raw flags plus HASINDEX/MUSTUSEINDEX/ISINTERLEAVED/TRUSTCKTYPE helpers and checked duration calculation. Rejects missing/duplicate/malformed headers, zero duration/frames/streams/dimensions and width*height overflow. Synthetic fixtures cover traversal, fields/flags, missing/duplicate rejection, bad lengths, zero fields and multiplication overflow. No stream headers, sample indexing, codecs or provider changes; AVIFIL32 behavior unchanged. No compilation or tests run.
+
+Next: batch 104 bounded stream header/layout parsing with synthetic fixtures.

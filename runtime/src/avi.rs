@@ -1,8 +1,9 @@
 //! Bounded RIFF/AVI container primitives.
 //!
-//! This module only validates the RIFF/AVI envelope and iterates bounded
-//! chunks (including LIST children). It intentionally does not interpret AVI
-//! stream headers, index sample tables, decode frames or expose providers.
+//! This module validates the RIFF/AVI envelope, iterates bounded chunks
+//! (including LIST children) and parses the main `avih` header. It
+//! intentionally does not interpret AVI stream headers, index sample tables,
+//! decode frames or expose providers.
 
 const RIFF_HEADER_LEN: usize = 12;
 const CHUNK_HEADER_LEN: usize = 8;
@@ -16,6 +17,50 @@ pub enum AviError {
     SizeOverflow,
     TruncatedChunk,
     InvalidList,
+    MissingMainHeader,
+    DuplicateMainHeader,
+    MalformedMainHeader,
+    InvalidMainHeader,
+    ArithmeticOverflow,
+}
+
+pub const AVIF_HASINDEX: u32 = 0x0000_0010;
+pub const AVIF_MUSTUSEINDEX: u32 = 0x0000_0020;
+pub const AVIF_ISINTERLEAVED: u32 = 0x0000_0100;
+pub const AVIF_TRUSTCKTYPE: u32 = 0x0000_0800;
+
+const AVI_MAIN_HEADER_LEN: usize = 56;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AviMainHeader {
+    pub frame_duration_us: u32,
+    pub total_frames: u32,
+    pub stream_count: u32,
+    pub width: u32,
+    pub height: u32,
+    pub flags: u32,
+}
+
+impl AviMainHeader {
+    pub fn has_index(&self) -> bool {
+        self.flags & AVIF_HASINDEX != 0
+    }
+
+    pub fn must_use_index(&self) -> bool {
+        self.flags & AVIF_MUSTUSEINDEX != 0
+    }
+
+    pub fn is_interleaved(&self) -> bool {
+        self.flags & AVIF_ISINTERLEAVED != 0
+    }
+
+    pub fn trusts_chunk_type(&self) -> bool {
+        self.flags & AVIF_TRUSTCKTYPE != 0
+    }
+
+    pub fn duration_micros(&self) -> u64 {
+        u64::from(self.frame_duration_us) * u64::from(self.total_frames)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,6 +164,67 @@ pub fn parse_avi(data: &[u8]) -> Result<RiffFile<'_>, AviError> {
     Ok(RiffFile {
         chunks: ChunkIter::new(&data[RIFF_HEADER_LEN..end]),
     })
+}
+
+/// Locate `LIST hdrl` in a top-level AVI and parse its unique `avih` chunk.
+pub fn parse_main_header(data: &[u8]) -> Result<AviMainHeader, AviError> {
+    let file = parse_avi(data)?;
+    let mut chunks = file.chunks();
+    let mut main = None;
+    while let Some(chunk) = chunks.next_chunk()? {
+        let Some(list) = chunk.as_list()? else {
+            continue;
+        };
+        if &list.list_type != b"hdrl" {
+            continue;
+        }
+        let mut children = list.chunks();
+        while let Some(child) = children.next_chunk()? {
+            if &child.id != b"avih" {
+                continue;
+            }
+            if main.is_some() {
+                return Err(AviError::DuplicateMainHeader);
+            }
+            main = Some(decode_main_header(child.data)?);
+        }
+    }
+    main.ok_or(AviError::MissingMainHeader)
+}
+
+fn decode_main_header(data: &[u8]) -> Result<AviMainHeader, AviError> {
+    if data.len() != AVI_MAIN_HEADER_LEN {
+        return Err(AviError::MalformedMainHeader);
+    }
+    let word = |offset: usize| {
+        u32::from_le_bytes([
+            data[offset],
+            data[offset + 1],
+            data[offset + 2],
+            data[offset + 3],
+        ])
+    };
+    let header = AviMainHeader {
+        frame_duration_us: word(0),
+        flags: word(12),
+        total_frames: word(16),
+        stream_count: word(24),
+        width: word(32),
+        height: word(36),
+    };
+    if header.frame_duration_us == 0
+        || header.total_frames == 0
+        || header.stream_count == 0
+        || header.width == 0
+        || header.height == 0
+    {
+        return Err(AviError::InvalidMainHeader);
+    }
+    header
+        .width
+        .checked_mul(header.height)
+        .ok_or(AviError::ArithmeticOverflow)?;
+    Ok(header)
 }
 
 fn checked_end(offset: usize, length: usize, limit: usize) -> Result<usize, AviError> {
@@ -274,6 +380,153 @@ mod tests {
         assert_eq!(
             chunk_bounds(usize::MAX - 2, usize::MAX, u32::MAX),
             Err(AviError::SizeOverflow)
+        );
+    }
+
+    fn main_header_bytes(
+        frame_duration: u32,
+        flags: u32,
+        total_frames: u32,
+        streams: u32,
+        width: u32,
+        height: u32,
+    ) -> Vec<u8> {
+        let mut out = vec![0u8; AVI_MAIN_HEADER_LEN];
+        out[0..4].copy_from_slice(&frame_duration.to_le_bytes());
+        out[12..16].copy_from_slice(&flags.to_le_bytes());
+        out[16..20].copy_from_slice(&total_frames.to_le_bytes());
+        out[24..28].copy_from_slice(&streams.to_le_bytes());
+        out[32..36].copy_from_slice(&width.to_le_bytes());
+        out[36..40].copy_from_slice(&height.to_le_bytes());
+        out
+    }
+
+    fn hdrl_body(chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+        let mut body = Vec::new();
+        for (id, data) in chunks {
+            push_chunk(&mut body, id, data);
+        }
+        body
+    }
+
+    fn avi_from_hdrl_parts(parts: &[Vec<u8>]) -> Vec<u8> {
+        let mut body = Vec::new();
+        for part in parts {
+            body.extend_from_slice(part);
+        }
+        let mut list = Vec::new();
+        list.extend_from_slice(b"hdrl");
+        list.extend_from_slice(&body);
+        let mut root = Vec::new();
+        push_chunk(&mut root, b"JUNK", b"pad");
+        push_chunk(&mut root, b"LIST", &list);
+        riff_avi(&root)
+    }
+
+    fn single_avih_file(avih: &[u8]) -> Vec<u8> {
+        let hdrl = hdrl_body(&[(b"avih", avih)]);
+        let mut body = Vec::new();
+        push_chunk(&mut body, b"LIST", &hdrl);
+        riff_avi(&body)
+    }
+
+    #[test]
+    fn avi_main_header_extracts_hdrl_fields_and_flags() {
+        let flags = AVIF_HASINDEX | AVIF_MUSTUSEINDEX | AVIF_ISINTERLEAVED | AVIF_TRUSTCKTYPE;
+        let avih = main_header_bytes(33_333, flags, 2_151, 2, 320, 240);
+        let avih_chunk = {
+            let mut chunk = Vec::new();
+            push_chunk(&mut chunk, b"avih", &avih);
+            chunk
+        };
+        let mut list = Vec::new();
+        list.extend_from_slice(b"hdrl");
+        push_chunk(&mut list, b"strh", b"xx");
+        list.extend_from_slice(&avih_chunk);
+        let mut root = Vec::new();
+        push_chunk(&mut root, b"JUNK", b"outer");
+        push_chunk(&mut root, b"LIST", &list);
+        let file = riff_avi(&root);
+
+        let header = parse_main_header(&file).unwrap();
+        assert_eq!(header.frame_duration_us, 33_333);
+        assert_eq!(header.total_frames, 2_151);
+        assert_eq!(header.stream_count, 2);
+        assert_eq!(header.width, 320);
+        assert_eq!(header.height, 240);
+        assert_eq!(header.flags, flags);
+        assert!(header.has_index());
+        assert!(header.must_use_index());
+        assert!(header.is_interleaved());
+        assert!(header.trusts_chunk_type());
+        assert_eq!(header.duration_micros(), 33_333u64 * 2_151u64);
+    }
+
+    #[test]
+    fn avi_main_header_rejects_missing_or_duplicate_headers() {
+        assert_eq!(parse_main_header(&riff_avi(&[])), Err(AviError::MissingMainHeader));
+
+        let mut no_avih = Vec::new();
+        let list = hdrl_body(&[(b"strh", b"data")]);
+        let mut list_chunk = Vec::new();
+        list_chunk.extend_from_slice(b"hdrl");
+        list_chunk.extend_from_slice(&list);
+        push_chunk(&mut no_avih, b"LIST", &list_chunk);
+        assert_eq!(
+            parse_main_header(&riff_avi(&no_avih)),
+            Err(AviError::MissingMainHeader)
+        );
+
+        let avih = main_header_bytes(40_000, 0, 10, 1, 160, 120);
+        let mut first = Vec::new();
+        push_chunk(&mut first, b"avih", &avih);
+        let mut body = Vec::new();
+        let mut list = Vec::new();
+        list.extend_from_slice(b"hdrl");
+        list.extend_from_slice(&first);
+        push_chunk(&mut body, b"LIST", &list);
+        assert_eq!(parse_main_header(&riff_avi(&body)).unwrap().width, 160);
+
+        let mut duplicate = Vec::new();
+        let mut list = Vec::new();
+        list.extend_from_slice(b"hdrl");
+        push_chunk(&mut list, b"avih", &avih);
+        push_chunk(&mut list, b"avih", &avih);
+        push_chunk(&mut duplicate, b"LIST", &list);
+        assert_eq!(
+            parse_main_header(&riff_avi(&duplicate)),
+            Err(AviError::DuplicateMainHeader)
+        );
+    }
+
+    #[test]
+    fn avi_main_header_rejects_malformed_length_dimensions_and_overflow() {
+        let avih = main_header_bytes(33_333, 0, 100, 1, 320, 240);
+        for length in [0usize, 40, 55, 57, 64] {
+            let mut malformed = avih.clone();
+            malformed.resize(length, 0);
+            let file = single_avih_file(&malformed);
+            assert_eq!(
+                parse_main_header(&file),
+                Err(AviError::MalformedMainHeader),
+                "length {length}"
+            );
+        }
+
+        for offset in [0usize, 16, 24, 32, 36] {
+            let mut malformed = avih.clone();
+            malformed[offset..offset + 4].copy_from_slice(&0u32.to_le_bytes());
+            assert_eq!(
+                parse_main_header(&single_avih_file(&malformed)),
+                Err(AviError::InvalidMainHeader),
+                "zero field at {offset}"
+            );
+        }
+
+        let overflow = main_header_bytes(33_333, 0, 100, 1, u32::MAX, 2);
+        assert_eq!(
+            parse_main_header(&single_avih_file(&overflow)),
+            Err(AviError::ArithmeticOverflow)
         );
     }
 }
