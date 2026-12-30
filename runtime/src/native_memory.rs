@@ -1315,6 +1315,148 @@ recoil_menu_button_end:
     .popsection
 "#);
 
+    // Text-only control bounds are the union of the actual normal-state
+    // label rasters. Preserve explicit MOUSERECT overrides in retail.
+    core::arch::global_asm!(r#"
+    .pushsection .text.recoil_text_button,"ax",@progbits
+    .global recoil_text_button_start
+    .global recoil_text_button_end
+    .global recoil_text_button_getter
+    .global recoil_text_button_binder
+recoil_text_button_start:
+.Ltext_button_core:
+    push ebp
+    mov ebp,esp
+    push ebx
+    push esi
+    push edi
+    sub esp,24
+    mov ebx,ecx
+    mov esi,[ebx+0x110]
+    mov eax,[ebx+0x114]
+    test esi,esi
+    jz .Ltext_button_fail
+    cmp eax,[ebx+0x118]
+    ja .Ltext_button_fail
+    sub eax,esi
+    jbe .Ltext_button_fail
+    test eax,3
+    jnz .Ltext_button_fail
+    cmp eax,128
+    ja .Ltext_button_fail
+    add eax,esi
+    mov [ebp-16],eax
+    mov dword ptr [ebp-20],0x7fffffff
+    mov dword ptr [ebp-24],0x7fffffff
+    mov dword ptr [ebp-28],0x80000000
+    mov dword ptr [ebp-32],0x80000000
+.Ltext_button_next:
+    mov edi,[esi]
+    test edi,edi
+    jz .Ltext_button_fail
+    cmp dword ptr [edi],0x004cd388
+    jne .Ltext_button_fail
+    cmp dword ptr [edi+0x278],0
+    jne .Ltext_button_fail
+    cmp dword ptr [edi+0x270],0
+    je .Ltext_button_measured
+    mov ecx,edi
+    mov eax,[edi]
+    call dword ptr [eax+0x90]
+    cmp dword ptr [edi+0x270],0
+    jne .Ltext_button_fail
+.Ltext_button_measured:
+    mov eax,[edi+0x25c]
+    test eax,eax
+    jle .Ltext_button_fail
+    mov edx,[edi+0x260]
+    test edx,edx
+    jle .Ltext_button_fail
+    mov ecx,[edi+0x14]
+    mov [ebp-36],eax
+    cmp dword ptr [edi+0x144],0
+    je .Ltext_button_left
+    cmp dword ptr [edi+0x144],1
+    jne .Ltext_button_right
+    shr eax,1
+    jmp .Ltext_button_offset
+.Ltext_button_right:
+    cmp dword ptr [edi+0x144],2
+    jne .Ltext_button_fail
+.Ltext_button_offset:
+    sub ecx,eax
+    jo .Ltext_button_fail
+.Ltext_button_left:
+    cmp ecx,[ebp-20]
+    jge .Ltext_button_right_edge
+    mov [ebp-20],ecx
+.Ltext_button_right_edge:
+    add ecx,[ebp-36]
+    jo .Ltext_button_fail
+    cmp ecx,[ebp-28]
+    jle .Ltext_button_top
+    mov [ebp-28],ecx
+.Ltext_button_top:
+    mov ecx,[edi+0x18]
+    cmp ecx,[ebp-24]
+    jge .Ltext_button_bottom
+    mov [ebp-24],ecx
+.Ltext_button_bottom:
+    add ecx,edx
+    jo .Ltext_button_fail
+    cmp ecx,[ebp-32]
+    jle .Ltext_button_advance
+    mov [ebp-32],ecx
+.Ltext_button_advance:
+    add esi,4
+    cmp esi,[ebp-16]
+    jb .Ltext_button_next
+    // No rectangle writes until every label has passed.
+    mov eax,[ebp-20]
+    mov [ebx+0xcc],eax
+    mov eax,[ebp-24]
+    mov [ebx+0xd0],eax
+    mov eax,[ebp-28]
+    mov [ebx+0xd4],eax
+    mov eax,[ebp-32]
+    mov [ebx+0xd8],eax
+    lea eax,[ebx+0xcc]
+    jmp .Ltext_button_return
+.Ltext_button_fail:
+    xor eax,eax
+.Ltext_button_return:
+    add esp,24
+    pop edi
+    pop esi
+    pop ebx
+    pop ebp
+    ret
+recoil_text_button_getter:
+    mov ecx,edi
+    call .Ltext_button_core
+    test eax,eax
+    jz .Ltext_button_getter_fallback
+    push 0x004b5621
+    ret
+.Ltext_button_getter_fallback:
+    mov ecx,[edi+0x110]
+    push 0x004b53a5
+    ret
+recoil_text_button_binder:
+    mov ecx,esi
+    call .Ltext_button_core
+    test eax,eax
+    jz .Ltext_button_binder_fallback
+    push 0x004b89f0
+    ret
+.Ltext_button_binder_fallback:
+    mov eax,[esi+0x110]
+    push 0x004b8914
+    ret
+recoil_text_button_end:
+    .popsection
+"#);
+
     // Explicitly positioned static custom-screen images have independent owned
     // storage. Resize before retail recomputes the image bounds; never alter
     // unpositioned, shared, animated or out-of-canvas images.
@@ -2693,6 +2835,54 @@ recoil_timer_layout_end:
             Ok(())
         }
 
+        fn text_button_code()->Result<(Vec<u8>,[u32;2]),String>{
+            unsafe extern "C" {
+                static recoil_text_button_start:u8;static recoil_text_button_end:u8;
+                static recoil_text_button_getter:u8;static recoil_text_button_binder:u8;
+            }
+            let start=core::ptr::addr_of!(recoil_text_button_start) as usize;
+            let end=core::ptr::addr_of!(recoil_text_button_end) as usize;
+            let len=end.checked_sub(start).ok_or("text button thunk bounds")?;
+            if len==0||len>4096{return Err("text button thunk size".into());}
+            let mut offsets=[0;2];
+            for (i,symbol) in [core::ptr::addr_of!(recoil_text_button_getter),core::ptr::addr_of!(recoil_text_button_binder)].into_iter().enumerate(){
+                let off=(symbol as usize).checked_sub(start).ok_or("text button entry")?;
+                if off>=len{return Err("text button entry bounds".into());}
+                offsets[i]=off as u32;
+            }
+            Ok((unsafe{std::slice::from_raw_parts(start as *const u8,len)}.to_vec(),offsets))
+        }
+
+        pub(crate) fn install_text_button_bounds(&mut self,scale:u32)->Result<(),String>{
+            if scale==100{return Ok(());}
+            let sites=[(0x004b539fu32,[0x8b,0x8f,0x10,0x01,0,0]),
+                (0x004b890eu32,[0x8b,0x86,0x10,0x01,0,0])];
+            for (site,expected) in sites{
+                let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("text button image missing")?;
+                let off=(site-base) as usize;
+                if off+6>*len||off%4096>4090||pages[off/4096]!=5||
+                    unsafe{std::slice::from_raw_parts(site as *const u8,6)}!=expected.as_slice(){
+                    return Err("text button bounds signature mismatch".into());
+                }
+            }
+            let (code,offsets)=Self::text_button_code()?;
+            let thunk=self.map_thunks(&code)?;
+            let pages=sites.map(|(site,_)|(site&!4095) as *mut c_void);
+            for (i,page) in pages.into_iter().enumerate(){
+                if unsafe{mprotect(page,4096,3)}!=0{
+                    for p in &pages[..i]{if unsafe{mprotect(*p,4096,5)}!=0{std::process::abort();}}
+                    return Err("text button code protection failed".into());
+                }
+            }
+            for (i,(site,_)) in sites.into_iter().enumerate(){
+                let mut patch=[0xe9,0,0,0,0,0x90];
+                patch[1..5].copy_from_slice(&thunk.wrapping_add(offsets[i]).wrapping_sub(site+5).to_le_bytes());
+                unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,6);}
+            }
+            for page in pages{if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}}
+            Ok(())
+        }
+
         fn menu_image_code(scale:u32,width:u32,height:u32,resize:u32)->Result<Vec<u8>,String>{
             unsafe extern "C" {
                 static recoil_menu_image_start:u8;static recoil_menu_image_end:u8;
@@ -4009,6 +4199,40 @@ recoil_timer_layout_end:
         assert_eq!(&label[0x14/4..0x1c/4],&[12,20]);
         assert_eq!(&object[0xcc/4..0xdc/4],&[10,20,14,22]);
         REFRESH.with(|v|assert_eq!(v.get(),6));
+    }
+
+    #[test]
+    fn text_button_bounds_use_aligned_raster_union(){
+        extern "fastcall" fn measure(p:u32){
+            let o=unsafe{std::slice::from_raw_parts_mut(p as *mut u32,0x2c0/4)};
+            o[0x25c/4]=5;o[0x260/4]=7;o[0x270/4]=0;
+        }
+        let mut m=LiveMemory::default();
+        let mut page=vec![0u8;4096];
+        page[0x388+0x90..0x388+0x94].copy_from_slice(&(measure as *const () as u32).to_le_bytes());
+        m.map_image(0x004cd000,&page,&[1]).unwrap();
+        let (code,_)=LiveMemory::text_button_code().unwrap();
+        let run:extern "fastcall" fn(u32)->u32=unsafe{std::mem::transmute(m.map_thunks(&code).unwrap())};
+        let mut a=[0u32;0x2c0/4];a[0]=0x004cd388;
+        a[0x14/4]=20;a[0x18/4]=10;a[0x144/4]=1;a[0x270/4]=1;
+        let mut b=a;b[0x14/4]=12;b[0x18/4]=30;b[0x144/4]=2;
+        let mut labels=[a.as_mut_ptr() as u32,b.as_mut_ptr() as u32];
+        let mut button=[0u32;0x17c/4];
+        let base=labels.as_mut_ptr() as u32;
+        button[0x110/4]=base;button[0x114/4]=base+8;button[0x118/4]=base+8;
+        let ptr=button.as_mut_ptr() as u32;
+        assert_eq!(run(ptr),ptr+0xcc);
+        assert_eq!(&button[0xcc/4..0xdc/4],&[7,10,23,37]);
+        assert_eq!(a[0x270/4],0);assert_eq!(b[0x270/4],0);
+        let before=button;
+        b[0x144/4]=3;
+        assert_eq!(run(ptr),0);assert_eq!(button,before);
+        b[0x144/4]=0;b[0x14/4]=i32::MAX as u32;
+        assert_eq!(run(ptr),0);assert_eq!(button,before);
+        b[0x14/4]=(-5i32) as u32;
+        assert_eq!(run(ptr),ptr+0xcc);
+        assert_eq!(button[0xcc/4] as i32,-5);
+        assert_eq!(button[0xd4/4],23);
     }
 
     #[test]
