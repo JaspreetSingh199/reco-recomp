@@ -11642,7 +11642,7 @@ impl NativeDispatch {
             }
         }
         let callback_provider=matches!(r.implementation,
-            crate::dispatch::InternalProvider::UserSendMessageA | crate::dispatch::InternalProvider::UserDispatchMessageA | crate::dispatch::InternalProvider::DdrawEnumerateA | crate::dispatch::InternalProvider::UserCallWindowProcA | crate::dispatch::InternalProvider::UserCreateDialogParamA);
+            crate::dispatch::InternalProvider::UserSendMessageA | crate::dispatch::InternalProvider::UserDispatchMessageA | crate::dispatch::InternalProvider::DdrawEnumerateA | crate::dispatch::InternalProvider::UserCallWindowProcA | crate::dispatch::InternalProvider::UserCreateDialogParamA | crate::dispatch::InternalProvider::UserUpdateWindow);
         #[cfg(feature="d3d2-prototype")]
         let callback_provider=callback_provider || matches!(r.implementation,crate::dispatch::InternalProvider::D3d2Method);
         match outcome{
@@ -12018,16 +12018,24 @@ mod bridge {
                     if !d.crt.window_proc.contains_key(&hwnd){return Ok(u32::MAX);}
                     // Explicitly posted messages to the modal root remain
                     // ordered; unrelated window messages stay queued.
-                    if let Some(i)=d.crt.message_queue.iter().position(|m|m.hwnd==hwnd){
+                    if let Some(i)=d.crt.message_queue.iter().position(|m|m.hwnd==hwnd||
+                        (m.message==0xf&&d.crt.window_parent.get(&m.hwnd)==Some(&hwnd))){
                         let m=d.crt.message_queue.remove(i).unwrap();
-                        Some((m.message,m.wparam,m.lparam))
+                        Some((m.hwnd,m.message,m.wparam,m.lparam))
                     }else{
                         d.window.as_mut().ok_or("modal window unavailable")?.modal_step(&mut d.crt)?
+                            .map(|(msg,w,l)|(hwnd,msg,w,l))
                     }
                 };
-                if let Some((msg,wparam,lparam))=event{
-                    let target=unsafe{(&*p).crt.window_proc.get(&hwnd).copied()}.ok_or("modal procedure disappeared")?;
-                    unsafe{call_guest(p,&crate::dispatch::GuestCall{target,arguments:vec![hwnd,msg,wparam,lparam]})}?;
+                if let Some((recipient,msg,wparam,lparam))=event{
+                    let target=if msg==0xf {
+                        let d=unsafe{&mut *p};
+                        let Some(target)=crate::dispatch::modal_paint_callback(&mut d.crt,recipient) else{continue;};
+                        target
+                    }else{
+                        unsafe{(&*p).crt.window_proc.get(&recipient).copied()}.ok_or("modal procedure disappeared")?
+                    };
+                    unsafe{call_guest(p,&crate::dispatch::GuestCall{target,arguments:vec![recipient,msg,wparam,lparam]})}?;
                     // A close event may be unhandled; cancel rather than
                     // wait forever after the host window was closed.
                     if msg==0x10&&unsafe{(&*p).crt.modal_dialog.as_ref().is_some_and(|m|m.result.is_none())}{return Ok(u32::MAX);}

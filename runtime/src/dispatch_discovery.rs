@@ -766,6 +766,8 @@ pub struct CrtState {
     pub(crate) modal_dialog: Option<ModalDialog>,
     modal_owners:Vec<ModalDialog>,
     modal_canvases: BTreeMap<u32, ModalCanvas>,
+    modal_invalid: BTreeMap<u32, ModalInvalid>,
+    modal_paint_clips: BTreeMap<u32,(i32,i32,i32,i32)>,
     pub window_rect: BTreeMap<u32, (i32, i32, i32, i32)>,
     pub screensaver_active: bool,
     pub window_parent: BTreeMap<u32, u32>,
@@ -940,6 +942,8 @@ impl Default for CrtState {
             modal_dialog:None,
             modal_owners:Vec::new(),
             modal_canvases:BTreeMap::new(),
+            modal_invalid:BTreeMap::new(),
+            modal_paint_clips:BTreeMap::new(),
             window_rect: BTreeMap::new(),
             screensaver_active: true,
             window_parent: BTreeMap::new(),
@@ -1284,6 +1288,52 @@ struct ModalCanvas {
     height: i32,
     pixels: Vec<u8>,
 }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+struct ModalInvalid { rect:(i32,i32,i32,i32), erase:bool }
+fn modal_client_rect(crt:&CrtState,hwnd:u32)->Option<(i32,i32,i32,i32)> {
+    let &(l,t,r,b)=crt.window_rect.get(&hwnd)?;
+    Some((0,0,r.checked_sub(l)?.max(0),b.checked_sub(t)?.max(0)))
+}
+fn modal_intersect(a:(i32,i32,i32,i32),b:(i32,i32,i32,i32))->(i32,i32,i32,i32) {
+    (a.0.max(b.0),a.1.max(b.1),a.2.min(b.2),a.3.min(b.3))
+}
+fn modal_invalidate(crt:&mut CrtState,hwnd:u32,rect:Option<(i32,i32,i32,i32)>,erase:bool) {
+    let Some(client)=modal_client_rect(crt,hwnd) else{return;};
+    let rect=modal_intersect(rect.unwrap_or(client),client);
+    if rect.0>=rect.2||rect.1>=rect.3{return;}
+    crt.modal_invalid.entry(hwnd).and_modify(|p|{
+        p.rect=(p.rect.0.min(rect.0),p.rect.1.min(rect.1),p.rect.2.max(rect.2),p.rect.3.max(rect.3));
+        p.erase|=erase;
+    }).or_insert(ModalInvalid{rect,erase});
+    if !crt.message_queue.iter().any(|m|m.hwnd==hwnd&&m.message==0xf){
+        push_guest_message(crt,hwnd,0xf,0,0);
+    }
+}
+fn modal_validate(crt:&mut CrtState,hwnd:u32) {
+    crt.message_queue.retain(|m|m.hwnd!=hwnd||m.message!=0xf);
+    if let Some(p)=crt.modal_invalid.remove(&hwnd){
+        if p.erase {
+            if let Some(c)=crt.modal_canvases.get_mut(&hwnd){
+                let (l,t,r,b)=modal_intersect(p.rect,(0,0,c.width,c.height));
+                if l<r&&t<b{
+                    for y in t..b{
+                        let start=(y as usize*c.width as usize+l as usize)*4;
+                        c.pixels[start..start+(r-l) as usize*4].fill(0);
+                    }
+                }
+            }
+        }
+    }
+}
+// Built-in controls are already rendered by the host. Subclassed children
+// and the dialog root use their actual guest window procedure instead.
+pub(crate) fn modal_paint_callback(crt:&mut CrtState,hwnd:u32)->Option<u32>{
+    let target=crt.window_proc.get(&hwnd).copied()?;
+    if target==0x7ffe0254 {
+        modal_validate(crt,hwnd);
+        None
+    } else {Some(target)}
+}
 fn modal_owns_window(crt: &CrtState, hwnd: u32) -> bool {
     crt.window_proc.contains_key(&hwnd) &&
         crt.modal_dialog.iter().chain(crt.modal_owners.iter()).any(|m|
@@ -1358,6 +1408,7 @@ pub(crate) fn begin_modal_dialog(crt:&mut CrtState,io:&dyn GuestIo,args:&[u32])-
     crt.focused_window=call.arguments[2];crt.foreground_window=hwnd;
     if let Some(owner)=crt.modal_dialog.take(){crt.modal_owners.push(owner);}
     crt.modal_dialog=Some(ModalDialog{hwnd,result:None,parent,parent_enabled:enabled,focus,foreground});
+    modal_invalidate(crt,hwnd,None,false);
     Ok(call)
 }
 pub(crate) fn finish_modal_dialog(crt:&mut CrtState){
@@ -1406,6 +1457,9 @@ fn destroy_window_state(crt:&mut CrtState,hwnd:u32){
     // Window-owned DCs cannot survive their HWND. Memory DCs and selected
     // shared GDI objects remain independently owned.
     crt.modal_canvases.remove(&hwnd);
+    crt.modal_invalid.remove(&hwnd);
+    let retired:Vec<_>=crt.gdi_objects.iter().filter_map(|(&h,o)|matches!(o,GdiObject::Dc(dc) if dc.is_window_dc&&dc.hwnd==hwnd).then_some(h)).collect();
+    for h in retired {crt.gdi_dc_brushes.remove(&h);crt.modal_paint_clips.remove(&h);}
     crt.paint_contexts.retain(|_,owner|*owner!=hwnd);
     crt.gdi_objects.retain(|_,object|!matches!(object,GdiObject::Dc(dc) if dc.is_window_dc&&dc.hwnd==hwnd));
     crt.window_proc.remove(&hwnd);
@@ -6605,18 +6659,24 @@ fn gdi_draw_text(
         };
 
     let clip = flags & DT_NOCLIP == 0;
-    let clip_left = if clip { bounds.0.max(0) } else { 0 };
-    let clip_right = if clip {
+    let mut clip_left = if clip { bounds.0.max(0) } else { 0 };
+    let mut clip_right = if clip {
         bounds.2.min(target_width)
     } else {
         target_width
     };
-    let clip_top = if clip { bounds.1.max(0) } else { 0 };
-    let clip_bottom = if clip {
+    let mut clip_top = if clip { bounds.1.max(0) } else { 0 };
+    let mut clip_bottom = if clip {
         bounds.3.min(target_height)
     } else {
         target_height
     };
+    if modal_target {
+        if let Some(&(l,t,r,b))=crt.modal_paint_clips.get(&hdc){
+            clip_left=clip_left.max(l);clip_top=clip_top.max(t);
+            clip_right=clip_right.min(r);clip_bottom=clip_bottom.min(b);
+        }
+    }
     if clip_right <= clip_left || clip_bottom <= clip_top {
         return Ok(total_height as u32);
     }
@@ -6794,10 +6854,12 @@ fn gdi_blit(
     } else {
         return Ok(());
     };
-    let x0 = dx.max(0);
-    let y0 = dy.max(0);
-    let x1 = dx.saturating_add(dw).min(dest_w);
-    let y1 = dy.saturating_add(dh).min(dest_h);
+    let (mut x0,mut y0,mut x1,mut y1)=(dx.max(0),dy.max(0),dx.saturating_add(dw).min(dest_w),dy.saturating_add(dh).min(dest_h));
+    if modal_target {
+        if let Some(&(l,t,r,b))=crt.modal_paint_clips.get(&dest_hdc){
+            x0=x0.max(l);y0=y0.max(t);x1=x1.min(r);y1=y1.min(b);
+        }
+    }
     if x1 <= x0 || y1 <= y0 {
         return Ok(());
     }
@@ -12498,6 +12560,13 @@ impl GuestCallRegistry {
             }
             InternalProvider::UserReleaseDC => {
                 let hdc = frame.arguments[1];
+                // BeginPaint DCs are exclusively retired by EndPaint.
+                if crt.paint_contexts.contains_key(&hdc) {return Ok(ProviderReturn::U32(0));}
+                if let Some(GdiObject::Dc(dc))=crt.gdi_objects.get(&hdc){
+                    if dc.is_window_dc && modal_owns_window(crt,dc.hwnd) && dc.hwnd!=frame.arguments[0] {
+                        return Ok(ProviderReturn::U32(0));
+                    }
+                }
                 crt.gdi_objects.remove(&hdc);
                 crt.gdi_dc_brushes.remove(&hdc);
                 Ok(ProviderReturn::U32(1))
@@ -12732,11 +12801,16 @@ impl GuestCallRegistry {
                 let (left, top, right, bottom) =
                     crt.window_rect.get(&hwnd).copied().unwrap_or((0, 0, 0, 0));
                 let hdc = gdi_next_handle(crt);
+                let modal=modal_owns_window(crt,hwnd);
+                let paint=if modal {
+                    crt.modal_invalid.get(&hwnd).copied().unwrap_or(ModalInvalid{rect:(0,0,0,0),erase:false})
+                } else {ModalInvalid{rect:(0,0,right.saturating_sub(left).max(0),bottom.saturating_sub(top).max(0)),erase:true}};
                 let mut bytes=[0u8;64];
-                for (i,value) in [hdc,1,0,0,right.saturating_sub(left).max(0) as u32,bottom.saturating_sub(top).max(0) as u32].into_iter().enumerate(){
+                for (i,value) in [hdc,u32::from(paint.erase),paint.rect.0 as u32,paint.rect.1 as u32,paint.rect.2 as u32,paint.rect.3 as u32].into_iter().enumerate(){
                     bytes[i*4..i*4+4].copy_from_slice(&value.to_le_bytes());
                 }
                 io.write_bytes(paint_struct,&bytes).map_err(DispatchError::GuestIo)?;
+                if modal {modal_validate(crt,hwnd);crt.modal_paint_clips.insert(hdc,paint.rect);}
                 crt.paint_contexts.insert(hdc,hwnd);
                 crt.gdi_objects.insert(hdc,GdiObject::Dc(GdiDc{
                     bitmap:0,hwnd,is_window_dc:true,font:0,text_color:0,bk_color:0x00ff_ffff,bk_mode:2,
@@ -12751,17 +12825,29 @@ impl GuestCallRegistry {
                     0
                 };
                 let hwnd=frame.arguments[0];
-                if hdc==0||crt.paint_contexts.get(&hdc)!=Some(&hwnd){
+                if hdc==0||crt.paint_contexts.get(&hdc)!=Some(&hwnd)||!matches!(crt.gdi_objects.get(&hdc),Some(GdiObject::Dc(dc)) if dc.is_window_dc&&dc.hwnd==hwnd){
                     return Ok(ProviderReturn::U32(0));
                 }
                 crt.paint_contexts.remove(&hdc);
+                crt.modal_paint_clips.remove(&hdc);
+                crt.gdi_dc_brushes.remove(&hdc);
                 crt.gdi_objects.remove(&hdc);
                 if hwnd != 0 && crt.window_menu.contains_key(&hwnd) {
                     let _ = draw_menu_bar_surface(io, crt, hwnd)?;
                 }
                 Ok(ProviderReturn::U32(1))
             }
-            InternalProvider::UserUpdateWindow => Ok(ProviderReturn::U32(1)),
+            InternalProvider::UserUpdateWindow => {
+                let hwnd=frame.arguments[0];
+                if modal_owns_window(crt,hwnd)&&crt.modal_invalid.contains_key(&hwnd){
+                    crt.message_queue.retain(|m|m.hwnd!=hwnd||m.message!=0xf);
+                    if let Some(target)=modal_paint_callback(crt,hwnd){
+                        return Ok(ProviderReturn::GuestCallSequence{
+                            calls:vec![GuestCall{target,arguments:vec![hwnd,0xf,0,0]}],final_eax:Some(1)});
+                    }
+                }
+                Ok(ProviderReturn::U32(1))
+            },
             InternalProvider::KernelOutputDebugStringA => {
                 let pointer = frame.arguments[0];
                 if pointer != 0 {
@@ -15155,6 +15241,11 @@ impl GuestCallRegistry {
                 let hwnd = frame.arguments[0];
                 if hwnd == 0 || !crt.window_proc.contains_key(&hwnd) {
                     return Ok(ProviderReturn::U32(0));
+                }
+                if modal_owns_window(crt,hwnd){
+                    let rect=ddraw_rect_bounds(io,frame.arguments[1])?;
+                    modal_invalidate(crt,hwnd,rect,frame.arguments[2]!=0);
+                    return Ok(ProviderReturn::U32(1));
                 }
                 let has_paint = crt
                     .message_queue
@@ -20125,6 +20216,37 @@ mod tests {
         assert_eq!(write_codec_profile(&root,"bad\n[other]",Some("x"),Some("z")),Err(87));
         assert_eq!(std::fs::read_to_string(&path).unwrap(),updated);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn dialog_modal_invalidation_coalesces_and_erase_is_clipped(){
+        let mut crt=CrtState::default();
+        crt.window_proc.insert(10,0x401000);
+        crt.window_rect.insert(10,(20,30,24,34));
+        crt.modal_dialog=Some(ModalDialog{hwnd:10,result:None,parent:0,parent_enabled:true,focus:0,foreground:0});
+        modal_canvas(&mut crt,10).unwrap().pixels.fill(255);
+        modal_invalidate(&mut crt,10,Some((-2,-2,2,2)),false);
+        modal_invalidate(&mut crt,10,Some((1,1,3,3)),true);
+        assert_eq!(crt.message_queue.len(),1);
+        assert_eq!(crt.modal_invalid[&10],ModalInvalid{rect:(0,0,3,3),erase:true});
+        let mut registry=GuestCallRegistry::new();
+        register_bootstrap_user32(&mut registry).unwrap();
+        let mut io=DdrawTestIo::new(0x4000);
+        let mut call=|name:&str,args:Vec<u32>|{
+            let id=ImportIdentity::new("user32",ImportSymbol::Name(name.into()));
+            registry.invoke_with_io(&id,registry.target_address(&id).unwrap(),&GuestCallFrame{return_address:0,ecx:0,argument_base:0,arguments:args},&mut crt,&mut io).unwrap()
+        };
+        let ProviderReturn::GuestCallSequence{calls,final_eax:Some(1)}=call("UpdateWindow",vec![10]) else{panic!("paint callback");};
+        assert_eq!(calls[0].arguments,vec![10,0xf,0,0]);
+        let ProviderReturn::U32(hdc)=call("BeginPaint",vec![10,0x100]) else{panic!("paint context");};
+        assert_eq!(call("ReleaseDC",vec![10,hdc]),ProviderReturn::U32(0));
+        assert_eq!(call("EndPaint",vec![10,0x100]),ProviderReturn::U32(1));
+        assert!(crt.modal_invalid.is_empty());
+        assert!(crt.message_queue.is_empty());
+        assert!(crt.modal_paint_clips.is_empty());
+        assert_eq!(io.read_u32(0x110).unwrap(),3);
+        assert_eq!(&crt.modal_canvases[&10].pixels[..4],&[0;4]);
+        assert_eq!(&crt.modal_canvases[&10].pixels[12..16],&[255;4]);
     }
 
     #[test]
