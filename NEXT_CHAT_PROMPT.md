@@ -5336,3 +5336,8 @@ env RECOIL_CD_AUDIO_DIR=/path/to/owned/tracks fish runtime/tools/play_recoil.fis
 ### P2 batch 165 — PCM playback epoch cleanup
 
 Source commit `7a18465cf18e1f59c0352eda14e765b4591200d0`: retire playback clock entries when one-shot buffers naturally finish, retaining active looping clocks. Added `directsound_natural_completion_retires_only_finished_playback_epochs`. Compilation and tests deferred. This is a source-only cleanup, not the retail saturated pre-mute gain fix. RGB565 and exact gain restoration still require verified retail disassembly; P2 remains 10/12 (83.3%). Next: verified retail gain snapshot layout or actionable codec dialog/SEH work. Preserve user-supplied assets policy and existing architecture.
+
+
+### P2 batch 166 — host audio failure cleanup
+
+Source commit `61e9e92a79aed0aecd021df6368aace44dc9cc8e`. Host queue failure now stops buffers, clears playback epochs and fails CD transport through a shared cleanup method. Synthetic regression checks clock retirement and PCM storage retention. Tests deferred. Retail executable inspection unavailable in this session (container ClientError); exact pre-mute gain and RGB565 fixes remain open. P2 10/12 implementation packages (83.3%), unchanged. Next actionable codec dependency or verified retail fix.
