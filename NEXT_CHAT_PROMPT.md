@@ -5331,3 +5331,8 @@ cargo test --manifest-path runtime/Cargo.toml retail_warning_formats_checked_gue
 env RECOIL_CD_AUDIO_DIR=/path/to/owned/tracks fish runtime/tools/play_recoil.fish --frontend --hardware --codec /path/to/Ir50_32.dll IV50 --codec /path/to/iccvid.dll cvid
 ```
 
+
+
+### P2 batch 165 — PCM playback epoch cleanup
+
+Source commit `7a18465cf18e1f59c0352eda14e765b4591200d0`: retire playback clock entries when one-shot buffers naturally finish, retaining active looping clocks. Added `directsound_natural_completion_retires_only_finished_playback_epochs`. Compilation and tests deferred. This is a source-only cleanup, not the retail saturated pre-mute gain fix. RGB565 and exact gain restoration still require verified retail disassembly; P2 remains 10/12 (83.3%). Next: verified retail gain snapshot layout or actionable codec dialog/SEH work. Preserve user-supplied assets policy and existing architecture.
