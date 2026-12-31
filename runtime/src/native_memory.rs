@@ -5151,6 +5151,41 @@ recoil_timer_layout_end:
         // image. Its original embedded palette may have been allocated by
         // the image reader; release only owned storage, never shared palette
         // or the independent alpha mask. Preserve all other flags.
+        // Verified RGB565 keyed indexed uniform-alpha spans: the partial
+        // alpha branch discarded the texel index and indexed the palette
+        // with the signed destination RGB565 word. Zero-extend the texel
+        // into EAX and use it for the palette read; preserve color blending,
+        // key rejection, alpha endpoints and original instruction extents.
+        const PALETTED_ALPHA_PATCHES:[(u32,&'static [u8],&'static [u8]);4]=[
+            (0x0049c070,&[0x66,0x0f,0xb6,0x04,0x01],&[0x0f,0xb6,0x04,0x01,0x90]),
+            (0x0049c0a2,&[0x0f,0xbf,0x7d,0,0x33,0xc0,0x8b,0xcf,0x66,0x8b,0x04,0x7e],
+                &[0x0f,0xbf,0x7d,0,0x8b,0xcf,0x0f,0xb7,0x04,0x46,0x90,0x90]),
+            (0x0049c280,&[0x66,0x0f,0xb6,0x04,0x01],&[0x0f,0xb6,0x04,0x01,0x90]),
+            (0x0049c2b2,&[0x0f,0xbf,0x7d,0,0x33,0xc0,0x8b,0xcf,0x66,0x8b,0x04,0x7e],
+                &[0x0f,0xbf,0x7d,0,0x8b,0xcf,0x0f,0xb7,0x04,0x46,0x90,0x90]),
+        ];
+        pub(crate) fn install_paletted_uniform_alpha_fix(&mut self)->Result<(),String>{
+            for (site,expected,replacement) in Self::PALETTED_ALPHA_PATCHES{
+                let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("paletted alpha image missing")?;
+                let off=(site-base) as usize;
+                if expected.len()!=replacement.len()||
+                    off.checked_add(expected.len()).is_none_or(|end|end>*len)||
+                    off%4096+expected.len()>4096||pages[off/4096]!=5||
+                    unsafe{std::slice::from_raw_parts(site as *const u8,expected.len())}!=expected{
+                    return Err("paletted alpha signature mismatch".into());
+                }
+            }
+            // All four replacements share this one executable page. Check
+            // every signature before enabling writes or publishing a patch.
+            let page=0x0049c000 as *mut c_void;
+            if unsafe{mprotect(page,4096,3)}!=0{return Err("paletted alpha protection change failed".into());}
+            for (site,_,replacement) in Self::PALETTED_ALPHA_PATCHES{
+                unsafe{std::ptr::copy_nonoverlapping(replacement.as_ptr(),site as *mut u8,replacement.len());}
+            }
+            if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
+            Ok(())
+        }
+
         const PALETTE_ATTACH_SITES:[(u32,&'static [u8]);2]=[
             (0x0046ddd0,&[0x8b,0x46,0x18,0x85,0xc0,0x74,0x19]),
             (0x0046d9ea,&[0xa1,0x7c,0xd7,0x53,0,0x8b,0x0c,0x90,0x89,0x4b,0x18]),
@@ -7607,6 +7642,50 @@ recoil_timer_layout_end:
         for (site,_) in LiveMemory::MOVIE_AUDIO_SITES{assert_eq!(m.read_bytes(site,1).unwrap(),[0xe9]);}
     }
 
+
+    #[test]
+    fn paletted_uniform_alpha_uses_texel_not_destination_for_rgb565(){
+        let base=0x0049c000u32;
+        let mut image=vec![0u8;4096];
+        for (site,original,_) in LiveMemory::PALETTED_ALPHA_PATCHES{
+            let off=(site-base) as usize;
+            image[off..off+original.len()].copy_from_slice(original);
+        }
+        // Reject a missing second-path signature before modifying first path.
+        {
+            let mut bad=image.clone();bad[0x2b2]=0x90;
+            let mut m=LiveMemory::default();m.map_image(base,&bad,&[5]).unwrap();
+            assert!(m.install_paletted_uniform_alpha_fix().is_err());
+            let (site,original,_)=LiveMemory::PALETTED_ALPHA_PATCHES[0];
+            assert_eq!(m.read_bytes(site,original.len()).unwrap(),original);
+        }
+        let mut m=LiveMemory::default();m.map_image(base,&image,&[5]).unwrap();
+        m.install_paletted_uniform_alpha_fix().unwrap();
+        for (site,_,replacement) in LiveMemory::PALETTED_ALPHA_PATCHES{
+            assert_eq!(m.read_bytes(site,replacement.len()).unwrap(),replacement);
+        }
+        // Exercise the installed instruction pairs in a synthetic cdecl
+        // fixture. EAX initially contains the full source address; ECX
+        // returns the destination word, EAX the actual palette color.
+        for pair in LiveMemory::PALETTED_ALPHA_PATCHES.chunks_exact(2){
+            let mut code=vec![0x55,0x56,0x57,0x8b,0x44,0x24,0x10,
+                0x8b,0x74,0x24,0x14,0x8b,0x6c,0x24,0x18,0x33,0xc9];
+            for &(site,_,replacement) in pair{
+                code.extend(m.read_bytes(site,replacement.len()).unwrap());
+            }
+            code.extend([0xc1,0xe1,0x10,0x09,0xc8,0x5f,0x5e,0x5d,0xc3]);
+            let thunk=m.map_thunks(&code).unwrap();
+            let run:extern "C" fn(*const u8,*const u16,*const u16)->u32=
+                unsafe{std::mem::transmute(thunk as usize)};
+            let mut palette=[0u16;256];palette[7]=0x07e0;palette[255]=0xf81f;
+            for (texel,color) in [(7u8,0x07e0u16),(255,0xf81f)]{
+                for dest in [0u16,0xffff,0xf800,0x001f,0x07e0]{
+                    assert_eq!(run(&texel,palette.as_ptr(),&dest),
+                        (u32::from(dest)<<16)|u32::from(color));
+                }
+            }
+        }
+    }
 
     #[test]
     fn palette_attachment_guards_preserve_alpha_flags_and_shared_storage(){

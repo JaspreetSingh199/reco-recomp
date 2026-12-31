@@ -537,6 +537,7 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
         d.memory.install_scene_skip_input_fix()?;
         d.memory.install_finale_skip()?;
         d.memory.install_palette_attachment_fix()?;
+        d.memory.install_paletted_uniform_alpha_fix()?;
         d.memory.install_cd_selection_guard()?;
         d.memory.install_sound_snapshot_cleanup()?;
         d.install_sound_source_gain()?;
