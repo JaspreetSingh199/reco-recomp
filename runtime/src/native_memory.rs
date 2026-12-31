@@ -12148,6 +12148,41 @@ mod bridge {
     use super::*;
     use std::cell::Cell;
     thread_local! {static ACTIVE:Cell<*mut NativeDispatch>=const{Cell::new(std::ptr::null_mut())};}
+    // Track synchronous guest calls by TEB, not host thread alone: guest
+    // fibers can suspend and resume in a different global nesting order.
+    thread_local! {
+        static CALLBACK_FRAMES: std::cell::RefCell<Vec<(usize,Option<u32>,u32)>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+    struct CallbackFrame(usize,Option<u32>,u32);
+    impl CallbackFrame {
+        fn enter(dispatch:usize,teb:Option<u32>,target:u32)->Self {
+            CALLBACK_FRAMES.with(|frames|frames.borrow_mut().push((dispatch,teb,target)));
+            Self(dispatch,teb,target)
+        }
+    }
+    impl Drop for CallbackFrame {
+        fn drop(&mut self){
+            CALLBACK_FRAMES.with(|frames|{
+                let mut frames=frames.borrow_mut();
+                if let Some(index)=frames.iter().rposition(|f|f.0==self.0&&f.1==self.1){
+                    debug_assert_eq!(frames[index].2,self.2);
+                    frames.remove(index);
+                }
+            });
+        }
+    }
+    #[test]
+    fn callback_frames_allow_interleaved_guest_threads(){
+        let a=CallbackFrame::enter(1,Some(10),100);
+        let b=CallbackFrame::enter(1,Some(20),200);
+        let nested=CallbackFrame::enter(1,Some(10),300);
+        drop(nested);
+        drop(a);
+        CALLBACK_FRAMES.with(|f|assert_eq!(&*f.borrow(),&[(1,Some(20),200)]));
+        drop(b);
+        CALLBACK_FRAMES.with(|f|assert!(f.borrow().is_empty()));
+    }
     #[derive(Clone,Copy)]
     enum GuestCallAbi { Stdcall, Cdecl0, Cdecl1, Thiscall(u32) }
     // Call only validated synchronous guest procedures/hooks.
@@ -12160,6 +12195,7 @@ mod bridge {
         if !(unsafe{(&*p).memory.is_executable(call.target)}){
             return Err(format!("native callback target not executable: {:08x}",call.target));
         }
+        let _callback_frame=CallbackFrame::enter(p as usize,unsafe{(&*p).active_teb},call.target);
         let result=match (abi,call.arguments.as_slice()){
             (GuestCallAbi::Cdecl0,[])=>{
                 let f:extern "C" fn()->u32=unsafe{std::mem::transmute(call.target)};
