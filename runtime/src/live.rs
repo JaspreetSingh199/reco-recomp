@@ -459,6 +459,8 @@ impl Window {
             }
         }
         fill(&mut pixels,&panel,205);
+        let panel_clip=(panel.x,panel.y,panel.x.saturating_add(panel.w),panel.y.saturating_add(panel.h));
+        dispatch::composite_modal_canvas(crt,hwnd,&mut pixels,(W,H),origin,scale,panel_clip);
         let title=Rect{x:panel.x,y:panel.y-20,w:panel.w,h:20};
         fill(&mut pixels,&title,65);
         if let Some(text)=crt.window_text.get(&hwnd){label(&mut pixels,&title,text,1,255,1);}
@@ -468,6 +470,8 @@ impl Window {
             fill(&mut pixels,&rect,120);
             fill(&mut pixels,&Rect{x:rect.x+1,y:rect.y+1,w:rect.w-2,h:rect.h-2},205);
             if let Some(text)=crt.window_text.get(&child){label(&mut pixels,&Rect{x:rect.x+4,y:rect.y-5*scale,w:rect.w-8,h:10*scale},text,0,0,scale);}
+            dispatch::composite_modal_canvas(crt,child,&mut pixels,(W,H),(rect.x,rect.y),scale,
+                (panel_clip.0.max(rect.x),panel_clip.1.max(rect.y),panel_clip.2.min(rect.x.saturating_add(rect.w)),panel_clip.3.min(rect.y.saturating_add(rect.h))));
         }
         for &(child,_,rect,kind,enabled) in &controls{
             if kind==3{continue;}
@@ -493,6 +497,8 @@ impl Window {
             if let Some(text)=crt.window_text.get(&child){
                 label(&mut pixels,&text_rect,text,if kind==1{1}else if kind==0{style&0x1f}else{0},if enabled{0}else{120},scale);
             }
+            dispatch::composite_modal_canvas(crt,child,&mut pixels,(W,H),(rect.x,rect.y),scale,
+                (panel_clip.0.max(rect.x),panel_clip.1.max(rect.y),panel_clip.2.min(rect.x.saturating_add(rect.w)),panel_clip.3.min(rect.y.saturating_add(rect.h))));
         }
         let mut dropdown=Vec::new();
         if let Some(child)=self.modal_combo{

@@ -4664,3 +4664,7 @@ Source commit `1bd321eda9a0a43a796707084fd46f02c42f5d11`. BeginPaint writes a co
 ### P2 batch 167B — window-owned GDI context cleanup
 
 Source commit `a60d14005712075585a7472a49b2bbe8e84b380a`. Shared window destruction retires owned window DCs and paint contexts while preserving unrelated and memory DCs. Added `dialog_destroy_retires_owned_window_dcs_only`. This is lifecycle groundwork, not custom drawing completion. Next split: modal drawing target, coordinate clipping, text raster integration, redraw callbacks, regression review. P2 10/12 (83.3%). Compilation and tests deferred; no retail assets bundled.
+
+### P2 batch 167B.2–B.4 — isolated modal GDI client drawing
+
+Window DCs belonging to live modal roots and direct controls (including suspended owners) use bounded retained BGRA client layers, not the game primary. Existing DrawTextA raster and memory-bitmap SRCCOPY destination path share the layer; host scales and clips it to the panel/control and displays untouched pixels transparently. DestroyWindow retires the layer. Added dialog_modal_canvas_text_blit_and_composition_are_isolated. This is not arbitrary owner-draw support or full Win32 GDI; next integrate paint/redraw callbacks and DC lifecycle, then assess additional codec APIs and verified retail fixes. P0 100%; P1 0%; P2 10/12 (83.3%), unchanged: codec dependencies and retail fixes Partial. Compilation/tests deferred; cargo test --manifest-path runtime/Cargo.toml dialog_modal_canvas. User supplies legitimately acquired installation; no retail assets bundled or ownership bypass.

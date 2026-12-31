@@ -765,6 +765,7 @@ pub struct CrtState {
     hidden_dialogs: BTreeSet<u32>,
     pub(crate) modal_dialog: Option<ModalDialog>,
     modal_owners:Vec<ModalDialog>,
+    modal_canvases: BTreeMap<u32, ModalCanvas>,
     pub window_rect: BTreeMap<u32, (i32, i32, i32, i32)>,
     pub screensaver_active: bool,
     pub window_parent: BTreeMap<u32, u32>,
@@ -938,6 +939,7 @@ impl Default for CrtState {
             hidden_dialogs:BTreeSet::new(),
             modal_dialog:None,
             modal_owners:Vec::new(),
+            modal_canvases:BTreeMap::new(),
             window_rect: BTreeMap::new(),
             screensaver_active: true,
             window_parent: BTreeMap::new(),
@@ -1274,6 +1276,62 @@ pub(crate) struct ModalDialog{
     focus:u32,
     foreground:u32,
 }
+// Retained client-coordinate BGRA drawing, separate from DirectDraw. A zero
+// alpha byte means untouched; GDI text and SRCCOPY publish opaque pixels.
+#[derive(Debug)]
+struct ModalCanvas {
+    width: i32,
+    height: i32,
+    pixels: Vec<u8>,
+}
+fn modal_owns_window(crt: &CrtState, hwnd: u32) -> bool {
+    crt.window_proc.contains_key(&hwnd) &&
+        crt.modal_dialog.iter().chain(crt.modal_owners.iter()).any(|m|
+            m.hwnd == hwnd || crt.window_parent.get(&hwnd) == Some(&m.hwnd))
+}
+fn modal_canvas(crt: &mut CrtState, hwnd: u32) -> Option<&mut ModalCanvas> {
+    if !modal_owns_window(crt, hwnd) { return None; }
+    let (l,t,r,b) = *crt.window_rect.get(&hwnd)?;
+    let width = r.checked_sub(l)?;
+    let height = b.checked_sub(t)?;
+    if !(1..=1024).contains(&width) || !(1..=1024).contains(&height) { return None; }
+    if crt.modal_canvases.get(&hwnd).is_some_and(|c| c.width != width || c.height != height) {
+        crt.modal_canvases.remove(&hwnd);
+    }
+    let length = width as usize * height as usize * 4;
+    if !crt.modal_canvases.contains_key(&hwnd) {
+        let used: usize = crt.modal_canvases.values().map(|c| c.pixels.len()).sum();
+        if used + length > 16 * 1024 * 1024 { return None; }
+        crt.modal_canvases.insert(hwnd, ModalCanvas{width,height,pixels:vec![0;length]});
+    }
+    crt.modal_canvases.get_mut(&hwnd)
+}
+// The host supplies the current panel/control geometry. Intersect the target
+// with both its parent client and the host framebuffer before indexing.
+pub(crate) fn composite_modal_canvas(crt: &CrtState, hwnd: u32, dest: &mut [u8],
+    size: (i32,i32), origin: (i32,i32), scale: i32, clip: (i32,i32,i32,i32)) {
+    let Some(canvas) = crt.modal_canvases.get(&hwnd) else { return; };
+    let (w,h) = size;
+    if scale <= 0 || w <= 0 || h <= 0 ||
+        (w as usize).checked_mul(h as usize).and_then(|n|n.checked_mul(4)) != Some(dest.len()) { return; }
+    let (ox,oy) = origin;
+    let l=clip.0.max(ox).max(0);
+    let t=clip.1.max(oy).max(0);
+    let r=clip.2.min(ox.saturating_add(canvas.width.saturating_mul(scale))).min(w);
+    let b=clip.3.min(oy.saturating_add(canvas.height.saturating_mul(scale))).min(h);
+    for y in t..b {
+        for x in l..r {
+            let sx=(i64::from(x)-i64::from(ox))/i64::from(scale);
+            let sy=(i64::from(y)-i64::from(oy))/i64::from(scale);
+            let at=(sy as usize*canvas.width as usize+sx as usize)*4;
+            let p=&canvas.pixels[at..at+4];
+            if p[3]!=0 {
+                let out=(y as usize*w as usize+x as usize)*4;
+                dest[out..out+4].copy_from_slice(p);
+            }
+        }
+    }
+}
 /// The real modal loop runs only with a native interactive host. Reject
 /// unsupported controls before publishing HWNDs or invoking guest code.
 pub(crate) fn begin_modal_dialog(crt:&mut CrtState,io:&dyn GuestIo,args:&[u32])->Result<GuestCall,u32>{
@@ -1347,6 +1405,7 @@ pub(crate) fn modal_numeric_key(crt:&mut CrtState,hwnd:u32,key:i32)->bool{
 fn destroy_window_state(crt:&mut CrtState,hwnd:u32){
     // Window-owned DCs cannot survive their HWND. Memory DCs and selected
     // shared GDI objects remain independently owned.
+    crt.modal_canvases.remove(&hwnd);
     crt.paint_contexts.retain(|_,owner|*owner!=hwnd);
     crt.gdi_objects.retain(|_,object|!matches!(object,GdiObject::Dc(dc) if dc.is_window_dc&&dc.hwnd==hwnd));
     crt.window_proc.remove(&hwnd);
@@ -6441,7 +6500,7 @@ fn gdi_unclipped_text_bounds(lines:&[GdiTextLine],bounds:(i32,i32,i32,i32),flags
 
 fn gdi_draw_text(
     io: &mut dyn GuestIo,
-    crt: &CrtState,
+    crt: &mut CrtState,
     hdc: u32,
     raw: &[u8],
     mut bounds: (i32, i32, i32, i32),
@@ -6451,7 +6510,7 @@ fn gdi_draw_text(
     const DT_NOCLIP: u32 = 0x0000_0100;
     const DT_CALCRECT: u32 = 0x0000_0400;
 
-    let Some(GdiObject::Dc(dc)) = crt.gdi_objects.get(&hdc) else {
+    let Some(GdiObject::Dc(dc)) = crt.gdi_objects.get(&hdc).cloned() else {
         return Ok(0);
     };
     let (fallback_height, nominal_width) = gdi_font_metrics(crt, hdc);
@@ -6488,8 +6547,12 @@ fn gdi_draw_text(
     // Memory DCs draw into their selected 32-bit bitmap. Window DCs use the
     // guest's primary DirectDraw surface as their backing store, converted to
     // BGRA for rasterization and packed back through the surface's real masks.
+    let modal_target=dc.is_window_dc && modal_owns_window(crt,dc.hwnd);
     let (target_width, target_height, mut pixels, bitmap_pixels, primary_region) =
-        if let Some(GdiObject::Bitmap(bitmap)) = crt.gdi_objects.get(&dc.bitmap) {
+        if modal_target {
+            let Some(canvas)=modal_canvas(crt,dc.hwnd) else {return Ok(0);};
+            (canvas.width,canvas.height,canvas.pixels.clone(),None,None)
+        } else if let Some(GdiObject::Bitmap(bitmap)) = crt.gdi_objects.get(&dc.bitmap) {
             if bitmap.bpp != 32 || bitmap.width <= 0 || bitmap.height <= 0 {
                 return Err(DispatchError::GuestIo(
                     "DrawTextA memory DC requires a 32-bit GDI bitmap".into(),
@@ -6644,7 +6707,9 @@ fn gdi_draw_text(
             |b|gdi_character_width(b,nominal_width),text_color);
     }
 
-    if let Some(pixel_address) = bitmap_pixels {
+    if modal_target {
+        if let Some(canvas)=modal_canvas(crt,dc.hwnd) {canvas.pixels=pixels;}
+    } else if let Some(pixel_address) = bitmap_pixels {
         io.write_bytes(pixel_address, &pixels)
             .map_err(DispatchError::GuestIo)?;
     } else if let Some(target) = primary_region {
@@ -6710,13 +6775,19 @@ fn gdi_blit(
         Some(GdiObject::Bitmap(bitmap)) => Some(bitmap.clone()),
         _ => None,
     };
-    let primary = if dest_dc.is_window_dc {
+    // Modal SRCCOPY must never fall through to the gameplay primary, even
+    // if a malformed or oversized client rectangle cannot be allocated.
+    let modal_target=dest_dc.is_window_dc && modal_owns_window(crt,dest_dc.hwnd);
+    let primary = if dest_dc.is_window_dc && !modal_target {
         crt.ddraw.surfaces.get(&crt.ddraw.primary).cloned()
     } else {
         None
     };
     // Clip to destination bounds.
-    let (dest_w, dest_h) = if let Some(bitmap) = &dest_bitmap {
+    let (dest_w, dest_h) = if modal_target {
+        let Some(canvas)=modal_canvas(crt,dest_dc.hwnd) else {return Err(DispatchError::GuestIo("invalid modal blit target".into()));};
+        (canvas.width,canvas.height)
+    } else if let Some(bitmap) = &dest_bitmap {
         (bitmap.width, bitmap.height)
     } else if let Some(surface) = &primary {
         (surface.width as i32, surface.height as i32)
@@ -6743,7 +6814,17 @@ fn gdi_blit(
             src_bytes[offset + 3],
         ]
     };
-    if let Some(bitmap) = dest_bitmap {
+    if modal_target {
+        let canvas=modal_canvas(crt,dest_dc.hwnd).ok_or_else(||DispatchError::GuestIo("modal blit target unavailable".into()))?;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let mut pixel=sample(x,y);
+                pixel[3]=255;
+                let at=(y as usize*canvas.width as usize+x as usize)*4;
+                canvas.pixels[at..at+4].copy_from_slice(&pixel);
+            }
+        }
+    } else if let Some(bitmap) = dest_bitmap {
         let mut rows = Vec::new();
         for y in y0..y1 {
             let mut row = Vec::with_capacity(((x1 - x0) * 4) as usize);
@@ -20047,6 +20128,31 @@ mod tests {
     }
 
     #[test]
+    fn dialog_modal_canvas_text_blit_and_composition_are_isolated(){
+        let mut crt=CrtState::default();
+        let mut io=DdrawTestIo::new(0x4000);
+        crt.window_proc.insert(10,1);
+        crt.window_rect.insert(10,(50,60,66,76));
+        crt.modal_dialog=Some(ModalDialog{hwnd:10,result:None,parent:0,parent_enabled:true,focus:0,foreground:0});
+        crt.gdi_objects.insert(100,GdiObject::Dc(GdiDc{bitmap:0,hwnd:10,is_window_dc:true,font:0,text_color:0xff,bk_color:0,bk_mode:1}));
+        // No primary surface exists; text still draws into the modal client.
+        assert_eq!(gdi_draw_text(&mut io,&mut crt,100,b"A",(0,0,16,16),0,0).unwrap(),16);
+        assert!(crt.modal_canvases[&10].pixels.chunks_exact(4).any(|p|p==[0,0,255,255]));
+        crt.gdi_objects.insert(104,GdiObject::Bitmap(GdiBitmap{width:2,height:2,bpp:32,pixels:0x1000}));
+        crt.gdi_objects.insert(108,GdiObject::Dc(GdiDc{bitmap:104,hwnd:0,is_window_dc:false,font:0,text_color:0,bk_color:0,bk_mode:1}));
+        io.write_bytes(0x1000,&[7,8,9,0].repeat(4)).unwrap();
+        gdi_blit(&mut io,&mut crt,100,-1,-1,2,2,108,0,0,2,2).unwrap();
+        assert_eq!(&crt.modal_canvases[&10].pixels[..4],&[7,8,9,255]);
+        let mut host=vec![42;8*8*4];
+        composite_modal_canvas(&crt,10,&mut host,(8,8),(2,2),2,(3,3,4,4));
+        assert_eq!(&host[(3*8+3)*4..(3*8+4)*4],&[7,8,9,255]);
+        assert_eq!(&host[(2*8+2)*4..(2*8+3)*4],&[42;4]);
+        assert_eq!(&host[..4],&[42;4]);
+        finish_modal_dialog(&mut crt);
+        assert!(crt.modal_canvases.is_empty());
+    }
+
+    #[test]
     fn dialog_destroy_retires_owned_window_dcs_only(){
         let mut crt=CrtState::default();
         for (handle,hwnd,is_window_dc) in [(100,10,true),(104,10,true),(108,20,true),(112,10,false)]{
@@ -25788,7 +25894,7 @@ mod injected_command_tests {
         let mut io = DdrawTestIo::new(0x2000);
         io.write_bytes(0x1000, &vec![0; 16 * 10 * 4]).unwrap();
 
-        let height = gdi_draw_text(&mut io, &crt, hdc, b"A", (0, 0, 8, 8), 0x180, 0).unwrap();
+        let height = gdi_draw_text(&mut io, &mut crt, hdc, b"A", (0, 0, 8, 8), 0x180, 0).unwrap();
         assert_eq!(height, 10);
         // The top row of the A has lit center columns; COLORREF red is BGRA [0,0,255,255].
         assert_eq!(io.read_bytes(0x1000 + 1 * 4, 4).unwrap(), [0, 0, 255, 255]);
@@ -25799,7 +25905,7 @@ mod injected_command_tests {
             f.width=6; f.weight=700;
         }
         io.write_bytes(0x1000,&vec![0;16*10*4]).unwrap();
-        gdi_draw_text(&mut io,&crt,hdc,b"HH",(0,0,16,10),0x180,0).unwrap();
+        gdi_draw_text(&mut io, &mut crt,hdc,b"HH",(0,0,16,10),0x180,0).unwrap();
         // The horizontal bar may be solid but the measured bearing separates letters.
         let row=io.read_bytes(0x1000+5*16*4,16*4).unwrap();
         assert_eq!(&row[5*4..6*4],&[0,0,0,0]);
@@ -25850,7 +25956,7 @@ mod injected_command_tests {
         io.write_bytes(0x1000, &vec![0; 8 * 8 * 2]).unwrap();
 
         assert_eq!(
-            gdi_draw_text(&mut io, &crt, hdc, b"A", (0, 0, 8, 8), 0x180, 0).unwrap(),
+            gdi_draw_text(&mut io, &mut crt, hdc, b"A", (0, 0, 8, 8), 0x180, 0).unwrap(),
             16
         );
         let output = io.read_bytes(0x1000, 8 * 8 * 2).unwrap();
@@ -25913,7 +26019,7 @@ mod injected_command_tests {
         // surface and to a rectangle whose origin is not zero.
         let bounds=(7,11,35,25);
         for handle in [hdc,mem_dc] {
-            assert_eq!(gdi_draw_text(&mut io,&crt,handle,b"AB",bounds,0,0x22).unwrap(),16);
+            assert_eq!(gdi_draw_text(&mut io, &mut crt,handle,b"AB",bounds,0,0x22).unwrap(),16);
         }
         let actual=io.read_bytes(address,initial.len()).unwrap();
         let expected=io.read_bytes(bitmap_address,(width*height*4) as usize).unwrap();
@@ -25931,7 +26037,7 @@ mod injected_command_tests {
                 &initial[y*pitch as usize+width as usize*4..(y+1)*pitch as usize]);
         }
         // A completely clipped rectangle performs no guest framebuffer I/O.
-        assert_eq!(gdi_draw_text(&mut io,&crt,hdc,b"AB",(40,2,50,20),0,0x20).unwrap(),16);
+        assert_eq!(gdi_draw_text(&mut io, &mut crt,hdc,b"AB",(40,2,50,20),0,0x20).unwrap(),16);
         assert_eq!(io.read_bytes(address,initial.len()).unwrap(),actual);
         // NOCLIP permits glyphs outside the tiny request RECT but not the
         // surface. Signed vertical centering must match a memory DC.
@@ -25941,7 +26047,7 @@ mod injected_command_tests {
         let flags=0x126;
         assert_eq!(gdi_text_start_y(tiny,flags,16),-1);
         for handle in [hdc,mem_dc] {
-            assert_eq!(gdi_draw_text(&mut io,&crt,handle,b"AB",tiny,0,flags).unwrap(),16);
+            assert_eq!(gdi_draw_text(&mut io, &mut crt,handle,b"AB",tiny,0,flags).unwrap(),16);
         }
         let actual=io.read_bytes(address,initial.len()).unwrap();
         let expected=io.read_bytes(bitmap_address,(width*height*4) as usize).unwrap();
@@ -26055,14 +26161,14 @@ mod injected_command_tests {
 
     #[test]
     fn draw_text_a_rejects_invalid_dc_without_changing_bounds() {
-        let crt = CrtState::default();
+        let mut crt = CrtState::default();
         let mut io = DdrawTestIo::new(0x2000);
         let rect = 0x100;
         let original = [0xa5; 16];
         io.write_bytes(rect, &original).unwrap();
         for flags in [0, 0x400] {
             assert_eq!(
-                gdi_draw_text(&mut io, &crt, 0, b"Test", (0, 0, 20, 20), rect, flags).unwrap(),
+                gdi_draw_text(&mut io, &mut crt, 0, b"Test", (0, 0, 20, 20), rect, flags).unwrap(),
                 0
             );
             assert_eq!(io.read_bytes(rect, 16).unwrap(), original);
@@ -26112,17 +26218,17 @@ mod injected_command_tests {
             bk_color:0,bk_mode:1,
         }));
         let rect=(1,1,31,19);
-        assert_eq!(gdi_draw_text(&mut io,&crt,hdc,b"&A",rect,0x180,0x400).unwrap(),16);
+        assert_eq!(gdi_draw_text(&mut io, &mut crt,hdc,b"&A",rect,0x180,0x400).unwrap(),16);
         assert_eq!(io.read_u32(0x188).unwrap(),9);
-        assert_eq!(gdi_draw_text(&mut io,&crt,hdc,b"&A",rect,0x180,0xc00).unwrap(),16);
+        assert_eq!(gdi_draw_text(&mut io, &mut crt,hdc,b"&A",rect,0x180,0xc00).unwrap(),16);
         assert_eq!(io.read_u32(0x188).unwrap(),17);
         let initial=vec![0;32*20*4];
         let point=pixels+(16*32+8)*4;
         io.write_bytes(pixels,&initial).unwrap();
-        gdi_draw_text(&mut io,&crt,hdc,b"&A",rect,0x180,0).unwrap();
+        gdi_draw_text(&mut io, &mut crt,hdc,b"&A",rect,0x180,0).unwrap();
         assert_eq!(io.read_bytes(point,4).unwrap(),[0,255,0,255]);
         io.write_bytes(pixels,&initial).unwrap();
-        gdi_draw_text(&mut io,&crt,hdc,b"&A",rect,0x180,0x0010_0000).unwrap();
+        gdi_draw_text(&mut io, &mut crt,hdc,b"&A",rect,0x180,0x0010_0000).unwrap();
         assert_eq!(io.read_bytes(point,4).unwrap(),[0,0,0,0]);
     }
 
@@ -26143,13 +26249,13 @@ mod injected_command_tests {
         io.write_bytes(pixels,&initial).unwrap();
         let text = b"AA BB";
         let rect = (1,1,21,33);
-        assert_eq!(gdi_draw_text(&mut io,&crt,hdc,text,rect,0x180,0x410).unwrap(),32);
+        assert_eq!(gdi_draw_text(&mut io, &mut crt,hdc,text,rect,0x180,0x410).unwrap(),32);
         assert_eq!(io.read_u32(0x188).unwrap(),17);
         assert_eq!(io.read_u32(0x18c).unwrap(),33);
         assert_eq!(io.read_bytes(pixels,initial.len()).unwrap(),initial);
-        assert_eq!(gdi_draw_text(&mut io,&crt,hdc,text,rect,0x180,0x10).unwrap(),32);
+        assert_eq!(gdi_draw_text(&mut io, &mut crt,hdc,text,rect,0x180,0x10).unwrap(),32);
         if let Some(GdiObject::Dc(dc))=crt.gdi_objects.get_mut(&hdc) { dc.text_color=0x0000_00ff; }
-        assert_eq!(gdi_draw_text(&mut io,&crt,hdc,text,(2,2,22,34),0x180,0x10).unwrap(),32);
+        assert_eq!(gdi_draw_text(&mut io, &mut crt,hdc,text,(2,2,22,34),0x180,0x10).unwrap(),32);
         let output = io.read_bytes(pixels,initial.len()).unwrap();
         for (from,to) in [(1,17),(17,34)] {
             let rows = &output[from*40*4..to*40*4];
@@ -26198,7 +26304,7 @@ mod injected_command_tests {
         io.write_bytes(0x100, &[0, 0, 40, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
             .unwrap();
         let height =
-            gdi_draw_text(&mut io, &crt, hdc, b"HI", (0, 0, 40, 20), 0x100, 0x400).unwrap();
+            gdi_draw_text(&mut io, &mut crt, hdc, b"HI", (0, 0, 40, 20), 0x100, 0x400).unwrap();
         assert_eq!(height, 16);
         assert_eq!(
             io.read_bytes(0x100, 16).unwrap(),
@@ -26236,7 +26342,7 @@ mod injected_command_tests {
         assert_eq!(invoke(&registry,&mut crt,&mut io,"GetTextExtentPoint32A",0x004b_b31c,vec![dc,0x200,2,0x220]),ProviderReturn::U32(1));
         assert_eq!(io.read_u32(0x220).unwrap(),24);
         assert_eq!(io.read_u32(0x224).unwrap(),24);
-        assert_eq!(gdi_draw_text(&mut io,&crt,dc,b"AB",(0,0,100,100),0x240,0x400).unwrap(),24);
+        assert_eq!(gdi_draw_text(&mut io, &mut crt,dc,b"AB",(0,0,100,100),0x240,0x400).unwrap(),24);
         assert_eq!(io.read_u32(0x248).unwrap(),24);
         assert_eq!(io.read_u32(0x24c).unwrap(),24);
         assert_eq!(retail_text_font_dimensions(0x004b_abf9,false,100,-12,0),(-12,0));
