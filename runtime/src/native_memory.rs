@@ -13082,6 +13082,7 @@ mod bridge {
     // unlinked, and nested/collided unwind or unexpected context is fail-closed.
     unsafe fn unwind_exception(p:*mut NativeDispatch,teb:u32,target:u32,record_ptr:u32,context:Vec<u8>,chain:Vec<(u32,u32)>,value:u32)->Result<u32,String>{
         if context.len()!=716{return Err("invalid native unwind context".into());}
+        eprintln!("NATIVE_SEH_UNWIND target={target:08x} teb={teb:08x} eip={:08x} esp={:08x} frames={}", u32::from_le_bytes(context[184..188].try_into().unwrap()), u32::from_le_bytes(context[196..200].try_into().unwrap()), chain.len());
         let scratch={
             let d=unsafe{&mut *p};
             if d.seh_search_active||d.active_teb!=Some(teb){return Err("native unwind no longer active".into());}
@@ -13118,7 +13119,9 @@ mod bridge {
                     d.memory.write_u32(dc,0)?;
                 }
                 let f:extern "C" fn(u32,u32,u32,u32)->u32=unsafe{std::mem::transmute(handler)};
+                eprintln!("NATIVE_SEH_UNWIND_HANDLER frame={frame:08x} handler={handler:08x} next={next:08x}");
                 let disposition=f(r,frame,c,dc);
+                eprintln!("NATIVE_SEH_UNWIND_DISPOSITION frame={frame:08x} handler={handler:08x} disposition={disposition}");
                 let d=unsafe{&mut *p};
                 if disposition!=1||d.active_teb!=Some(teb)||d.memory.read_u32(teb)?!=frame||
                     d.memory.read_u32(frame)?!=next||d.memory.read_bytes(c,context.len())?!=context{
