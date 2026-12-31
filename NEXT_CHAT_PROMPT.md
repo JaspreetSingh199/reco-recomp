@@ -5477,3 +5477,293 @@ P0 100%, P1 0%, P2 10/12 (83.3%). Batches 175–180 only on work/native-x86. Sup
 ### Batches 181–182 — Native unwind evidence capture
 
 Source commits c3314c73bc3f2a05fb18fa63d2b44a6902cf2c67 and ea99347dbdcc7ff7d3a46b9d3d238852d0f3a745 add NATIVE_SEH_UNWIND_REQUEST before rejection guards, plus NATIVE_SEH_UNWIND, NATIVE_SEH_UNWIND_HANDLER and NATIVE_SEH_UNWIND_DISPOSITION. Capture target frame/IP, caller, ESP, TEB, active search state and handler outcomes from local codec reproduction. No change to transfer semantics. Existing targeted unwind regression should be rerun locally; no new regression or compilation performed. P2 remains 10/12 (83.3%). Resume batch 183; remaining evidence gates from batch 180 still apply.
+
+
+# Current Instant execution backlog — supersedes earlier next-task pointers
+
+P0 recorded implementation 100%; P1 0%; P2 10/12 (83.3%). Implementation is not validation. Source checkpoint 2db7d9abac2d3e8caed9ded891b0bc16782d8200. Proposed tasks are not confirmed defects; merge overlaps, require evidence before retail patches, and never inflate percentages.
+
+- [x] 181–182 unwind diagnostics (c3314c7, ea99347)
+- [x] 183 empty/malformed unwind regression source (7f9dc00)
+- [x] 184 stale unwind snapshot safeguards and regression source (2db7d9a)
+- [ ] Local validation of 181–184
+
+### 185 — SEH transfer (P2)
+
+- [ ] 185A Map callback boundaries
+- [ ] 185B Track active callback frames
+- [ ] 185C Track per-thread ownership
+- [ ] 185D Define pending transfer state
+- [ ] 185E Validate stack bounds
+- [ ] 185F Validate target IP
+- [ ] 185G Validate registration ownership
+- [ ] 185H Propagate through supported boundaries
+- [ ] 185I Release host resources
+- [ ] 185J Restore registers
+- [ ] 185K Restore flags
+- [ ] 185L Resume safely
+- [ ] 185M Test successful transfer
+- [ ] 185N Test rejected and cross-thread transfers
+
+### 186 — Handler unwind (P2)
+
+- [ ] 186A Integrate handler RtlUnwind
+- [ ] 186B Handle termination
+- [ ] 186C Verify nested exceptions
+- [ ] 186D Verify collided unwind
+- [ ] 186E Test cleanup
+
+### 187 — Owner drawing (P2)
+
+- [ ] 187A Audit styles
+- [ ] 187B Define MEASUREITEMSTRUCT
+- [ ] 187C Route WM_MEASUREITEM
+- [ ] 187D Define DRAWITEMSTRUCT
+- [ ] 187E Route WM_DRAWITEM
+- [ ] 187F Integrate modal DC
+- [ ] 187G Clip controls
+- [ ] 187H Selection/focus states
+- [ ] 187I Disabled states
+- [ ] 187J Redraw invalidation
+- [ ] 187K Regression
+
+### 188 — Dialog lifecycle (P2)
+
+- [ ] 188A Initialization ordering
+- [ ] 188B Command ordering
+- [ ] 188C Modal termination
+- [ ] 188D Nested lifetime
+- [ ] 188E GDI cleanup
+- [ ] 188F Failure cleanup
+
+### 189 — Codec audit (P2)
+
+- [ ] 189A Static imports
+- [ ] 189B Dynamic dependencies
+- [ ] 189C Configuration dialog
+- [ ] 189D About dialog
+- [ ] 189E Open/close lifecycle
+- [ ] 189F Regression review
+
+### 190 — Vehicle delta (P2)
+
+- [ ] 190A Locate movement update
+- [ ] 190B Identify zero-delta consumer
+- [ ] 190C Correct zero-delta movement
+- [ ] 190D Test zero/short intervals
+
+### 191 — Physics timing (P2)
+
+- [ ] 191A Identify frame-dependent consumers
+- [ ] 191B Correct verified time scaling
+- [ ] 191C Test elapsed-time equivalence
+
+### 192 — Mines (P2)
+
+- [ ] 192A Locate trigger
+- [ ] 192B Identify destroyed state
+- [ ] 192C Correct activation
+- [ ] 192D Test targets
+
+### 193 — Turrets (P2)
+
+- [ ] 193A Locate aiming
+- [ ] 193B Correct aiming
+- [ ] 193C Locate effects
+- [ ] 193D Correct effects
+- [ ] 193E Test
+
+### 194 — HOVER (P2)
+
+- [ ] 194A Map transitions
+- [ ] 194B Identify invalid transition
+- [ ] 194C Correct conditions
+- [ ] 194D Test
+
+### 195 — Warnings (P2)
+
+- [ ] 195A Locate triggers
+- [ ] 195B Identify silence cause
+- [ ] 195C Correct playback
+- [ ] 195D Test
+
+### 196 — Projection (P1)
+
+- [ ] 196A Locate initialization
+- [ ] 196B Horizontal FOV
+- [ ] 196C Vertical FOV
+- [ ] 196D Aspect calculation
+- [ ] 196E Aspect-aware projection
+- [ ] 196F Preserve 4:3
+- [ ] 196G Clipping
+- [ ] 196H Regression
+
+### 197 — Secondary cameras (P1)
+
+- [ ] 197A Map rear view
+- [ ] 197B Correct rear aspect
+- [ ] 197C Map targeting camera
+- [ ] 197D Correct targeting aspect
+- [ ] 197E Crosshair alignment
+- [ ] 197F Scripted cameras
+- [ ] 197G Map minimap XY
+- [ ] 197H Correct map scaling
+- [ ] 197I Regression
+
+### 198 — Timing foundation (P1)
+
+- [ ] 198A Map update entry
+- [ ] 198B Elapsed sources
+- [ ] 198C Fixed-step consumers
+- [ ] 198D Variable-step consumers
+- [ ] 198E Separate presentation cadence
+- [ ] 198F Preserve cap
+- [ ] 198G 25 Hz equivalence
+- [ ] 198H Deterministic fixtures
+- [ ] 198I Compare 25/60/120/200 FPS
+
+### 199 — Handling (P1)
+
+- [ ] 199A Map acceleration
+- [ ] 199B Map braking
+- [ ] 199C Map steering
+- [ ] 199D Map damping
+- [ ] 199E Correct acceleration
+- [ ] 199F Correct braking
+- [ ] 199G Correct steering
+- [ ] 199H Correct damping
+- [ ] 199I Regression
+
+### 200 — Environment (P1)
+
+- [ ] 200A Map heat
+- [ ] 200B Correct heat
+- [ ] 200C Map freezing
+- [ ] 200D Correct freezing
+- [ ] 200E Map weather
+- [ ] 200F Correct weather
+- [ ] 200G Regression
+
+### 201 — Weapons (P1)
+
+- [ ] 201A Cooldown state
+- [ ] 201B Firing intervals
+- [ ] 201C Correct rates
+- [ ] 201D Ammo consumption
+- [ ] 201E Switch cooldown
+- [ ] 201F Continuous fire
+- [ ] 201G Regression
+
+### 202 — Projectiles (P1)
+
+- [ ] 202A Creation
+- [ ] 202B Movement
+- [ ] 202C Expiration
+- [ ] 202D Correct movement
+- [ ] 202E Correct lifetime
+- [ ] 202F Impact cleanup
+- [ ] 202G Ownership
+- [ ] 202H Regression
+
+### 203 — Beams (P1)
+
+- [ ] 203A Activation
+- [ ] 203B Damage intervals
+- [ ] 203C Termination
+- [ ] 203D Correct damage timing
+- [ ] 203E Correct lifecycle
+- [ ] 203F Regression
+
+### 204 — Collision (P1)
+
+- [ ] 204A Candidate selection
+- [ ] 204B Nearest hit
+- [ ] 204C Correct nearest hit
+- [ ] 204D Swept motion
+- [ ] 204E High-speed misses
+- [ ] 204F Correct swept motion
+- [ ] 204G Response
+- [ ] 204H Overlapping candidates test
+- [ ] 204I High-speed test
+
+### 205 — Modes (P1)
+
+- [ ] 205A Mode state
+- [ ] 205B Underwater detection
+- [ ] 205C Underwater movement
+- [ ] 205D Weapon restrictions
+- [ ] 205E Correct underwater defects
+- [ ] 205F Correct transitions
+- [ ] 205G Regression
+
+### 206 — AI (P1)
+
+- [ ] 206A Update cadence
+- [ ] 206B Activation
+- [ ] 206C Targeting
+- [ ] 206D Range
+- [ ] 206E Correct activation
+- [ ] 206F Correct targeting
+- [ ] 206G Correct range
+- [ ] 206H Correct timing
+- [ ] 206I Regression
+
+### 207 — Turrets/carriers (P1)
+
+- [ ] 207A Rotation speed
+- [ ] 207B Correct rotation
+- [ ] 207C Carrier ownership
+- [ ] 207D Self-hit conditions
+- [ ] 207E Correct self-hit
+- [ ] 207F Regression
+
+### 208 — Pickups/animation (P1)
+
+- [ ] 208A Pickup movement
+- [ ] 208B Correct timing
+- [ ] 208C Collection
+- [ ] 208D Reward application
+- [ ] 208E Correct reward
+- [ ] 208F Animation advancement
+- [ ] 208G Correct timing
+- [ ] 208H Regression
+
+### 209 — Keyboard/focus (P1)
+
+- [ ] 209A Acquisition
+- [ ] 209B Focus loss
+- [ ] 209C Focus restoration
+- [ ] 209D Stuck keys
+- [ ] 209E Modifiers
+- [ ] 209F Simultaneous keys
+- [ ] 209G Binding persistence
+- [ ] 209H Regression
+
+### 210 — Mouse (P1)
+
+- [ ] 210A Relative motion
+- [ ] 210B Sensitivity
+- [ ] 210C Mouse-only bindings
+- [ ] 210D Steering
+- [ ] 210E Correct steering timing
+- [ ] 210F Capture/release
+- [ ] 210G Regression
+
+### 211 — Controller (P1)
+
+- [ ] 211A Enumeration
+- [ ] 211B Acquisition
+- [ ] 211C Axis normalization
+- [ ] 211D Ranges
+- [ ] 211E Dead zones
+- [ ] 211F Buttons
+- [ ] 211G POV
+- [ ] 211H Force feedback audit
+- [ ] 211I Verified missing force feedback
+- [ ] 211J Regression
+
+Evidence gates: nonlocal transfer must not abandon active Rust frames; codec owner drawing requires actual callback evidence; retail fixes require verified routine mapping and behavioral fixtures. Do not invent addresses or implement speculative balance changes. Existing P2 batch 180 gates remain applicable. Shared P1/P2 fixes are implemented once.
+
+## Next chat prompt (copy verbatim)
+
+Continue JaspreetSingh199/reco-recomp on work/native-x86 using Instant only. Verify remote HEAD and read the latest Instant backlog in NEXT_CHAT_PROMPT.md and checkpoint in runtime/discovery/SHADOW_HANDOFF.md. Resume at 185A or first actionable unchecked item. Complete as many independent atomic tasks as possible, implementing actual source changes and focused regressions; push with [skip ci]. Tick only verified implementation tasks, record commit IDs and pending local validation, and update both handoffs and next prompt. Skip evidence-blocked items with precise reasons and continue independent work, including P1. No repeated planning, arbitrary batch stops, Codex, Medium, Astra, CI, main or work/discovery-shadow changes. Preserve existing providers, native performance, original resolutions and software rendering. Ask before architectural changes. User runs local compilation/tests/gameplay. Preservation compatibility runtime requires legitimately acquired user-supplied game; no bundled retail binaries/assets or ownership bypass; respect upstream licensing.
