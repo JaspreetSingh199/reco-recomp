@@ -1339,6 +1339,43 @@ fn modal_owns_window(crt: &CrtState, hwnd: u32) -> bool {
         crt.modal_dialog.iter().chain(crt.modal_owners.iter()).any(|m|
             m.hwnd == hwnd || crt.window_parent.get(&hwnd) == Some(&m.hwnd))
 }
+// Geometry changes must update retained drawing and invalid regions
+// together. Preserve overlapping client pixels on no-redraw resize, and
+// never leave a stale oversized BeginPaint rectangle or queued WM_PAINT.
+fn modal_geometry_changed(crt:&mut CrtState,hwnd:u32,old:(i32,i32,i32,i32),repaint:bool){
+    let Some(client)=modal_client_rect(crt,hwnd) else{return;};
+    let resized=old.2.checked_sub(old.0)!=Some(client.2)||old.3.checked_sub(old.1)!=Some(client.3);
+    if resized {
+        if let Some(previous)=crt.modal_canvases.remove(&hwnd){
+            if let Some(canvas)=modal_canvas(crt,hwnd){
+                let width=previous.width.min(canvas.width) as usize*4;
+                for row in 0..previous.height.min(canvas.height) as usize{
+                    let source=row*previous.width as usize*4;
+                    let dest=row*canvas.width as usize*4;
+                    canvas.pixels[dest..dest+width].copy_from_slice(&previous.pixels[source..source+width]);
+                }
+            }
+        }
+    }
+    if let Some(p)=crt.modal_invalid.get_mut(&hwnd){
+        p.rect=modal_intersect(p.rect,client);
+        if p.rect.0>=p.rect.2||p.rect.1>=p.rect.3{
+            crt.modal_invalid.remove(&hwnd);
+            crt.message_queue.retain(|m|m.hwnd!=hwnd||m.message!=0xf);
+        }
+    }
+    for (hdc,clip) in &mut crt.modal_paint_clips{
+        if crt.paint_contexts.get(hdc)==Some(&hwnd){*clip=modal_intersect(*clip,client);}
+    }
+    if repaint{modal_invalidate(crt,hwnd,None,true);}
+}
+fn modal_update_paint(crt:&mut CrtState,hwnd:u32)->Option<ProviderReturn>{
+    if !modal_owns_window(crt,hwnd)||!crt.modal_invalid.contains_key(&hwnd){return None;}
+    crt.message_queue.retain(|m|m.hwnd!=hwnd||m.message!=0xf);
+    modal_paint_callback(crt,hwnd).map(|target|ProviderReturn::GuestCallSequence{
+        calls:vec![GuestCall{target,arguments:vec![hwnd,0xf,0,0]}],final_eax:Some(1)})
+}
+
 fn modal_canvas(crt: &mut CrtState, hwnd: u32) -> Option<&mut ModalCanvas> {
     if !modal_owns_window(crt, hwnd) { return None; }
     let (l,t,r,b) = *crt.window_rect.get(&hwnd)?;
@@ -12385,35 +12422,35 @@ impl GuestCallRegistry {
             }
             InternalProvider::UserMoveWindow=>{
                 let hwnd=frame.arguments[0];
-                if !crt.window_rect.contains_key(&hwnd){return Ok(ProviderReturn::U32(0));}
+                let Some(&old)=crt.window_rect.get(&hwnd) else{return Ok(ProviderReturn::U32(0));};
                 let (x,y,w,h)=(frame.arguments[1] as i32,frame.arguments[2] as i32,frame.arguments[3] as i32,frame.arguments[4] as i32);
+                let (Some(r),Some(b))=(x.checked_add(w),y.checked_add(h))else{return Ok(ProviderReturn::U32(0));};
                 if w<0||h<0{return Ok(ProviderReturn::U32(0));}
-                crt.window_rect.insert(hwnd,(x,y,x.wrapping_add(w),y.wrapping_add(h)));
-                if frame.arguments[5]!=0{push_guest_message(crt,hwnd,0x000f,0,0);}
+                crt.window_rect.insert(hwnd,(x,y,r,b));
+                let repaint=frame.arguments[5]!=0;
+                if modal_owns_window(crt,hwnd){
+                    modal_geometry_changed(crt,hwnd,old,repaint);
+                    if repaint{if let Some(result)=modal_update_paint(crt,hwnd){return Ok(result);}}
+                }else if repaint{push_guest_message(crt,hwnd,0x000f,0,0);}
                 Ok(ProviderReturn::U32(1))
             }
             InternalProvider::UserSetWindowPos => {
-                let hwnd = frame.arguments[0];
-                let Some(&(left, top, right, bottom)) = crt.window_rect.get(&hwnd) else {
-                    return Ok(ProviderReturn::U32(0));
-                };
-                let flags = frame.arguments[6];
-                let mut new_left = left;
-                let mut new_top = top;
-                let mut new_right = right;
-                let mut new_bottom = bottom;
-                if flags & 0x0002 == 0 {
-                    new_left = frame.arguments[2] as i32;
-                    new_top = frame.arguments[3] as i32;
-                    new_right = new_left.wrapping_add(right - left);
-                    new_bottom = new_top.wrapping_add(bottom - top);
+                let hwnd=frame.arguments[0];
+                let Some(&(left,top,right,bottom))=crt.window_rect.get(&hwnd) else{return Ok(ProviderReturn::U32(0));};
+                let flags=frame.arguments[6];
+                let (x,y)=if flags&2!=0{(left,top)}else{(frame.arguments[2] as i32,frame.arguments[3] as i32)};
+                let (w,h)=if flags&1!=0{
+                    let (Some(w),Some(h))=(right.checked_sub(left),bottom.checked_sub(top))else{return Ok(ProviderReturn::U32(0));};
+                    (w,h)
+                }else{(frame.arguments[4] as i32,frame.arguments[5] as i32)};
+                let (Some(r),Some(b))=(x.checked_add(w),y.checked_add(h))else{return Ok(ProviderReturn::U32(0));};
+                if w<0||h<0{return Ok(ProviderReturn::U32(0));}
+                crt.window_rect.insert(hwnd,(x,y,r,b));
+                if modal_owns_window(crt,hwnd){
+                    if flags&0x40!=0{crt.window_visible.insert(hwnd,true);}
+                    if flags&0x80!=0{crt.window_visible.insert(hwnd,false);}
+                    modal_geometry_changed(crt,hwnd,(left,top,right,bottom),flags&8==0);
                 }
-                if flags & 0x0001 == 0 {
-                    new_right = new_left.wrapping_add(frame.arguments[4] as i32);
-                    new_bottom = new_top.wrapping_add(frame.arguments[5] as i32);
-                }
-                crt.window_rect
-                    .insert(hwnd, (new_left, new_top, new_right, new_bottom));
                 Ok(ProviderReturn::U32(1))
             }
             InternalProvider::UserSetCursor => {
@@ -12883,14 +12920,7 @@ impl GuestCallRegistry {
             }
             InternalProvider::UserUpdateWindow => {
                 let hwnd=frame.arguments[0];
-                if modal_owns_window(crt,hwnd)&&crt.modal_invalid.contains_key(&hwnd){
-                    crt.message_queue.retain(|m|m.hwnd!=hwnd||m.message!=0xf);
-                    if let Some(target)=modal_paint_callback(crt,hwnd){
-                        return Ok(ProviderReturn::GuestCallSequence{
-                            calls:vec![GuestCall{target,arguments:vec![hwnd,0xf,0,0]}],final_eax:Some(1)});
-                    }
-                }
-                Ok(ProviderReturn::U32(1))
+                Ok(modal_update_paint(crt,hwnd).unwrap_or(ProviderReturn::U32(1)))
             },
             InternalProvider::KernelOutputDebugStringA => {
                 let pointer = frame.arguments[0];
@@ -20282,6 +20312,42 @@ mod tests {
         dib[8..12].copy_from_slice(&1i32.to_le_bytes());
         dib[..4].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(gdi_decode_bitmap_resource(&dib).is_err());
+    }
+
+    #[test]
+    fn codec_modal_geometry_reconciles_canvas_dirty_region_and_paint_callback(){
+        let mut crt=CrtState::default();
+        crt.window_proc.insert(10,0x401000);
+        crt.window_rect.insert(10,(20,30,24,34));
+        crt.modal_dialog=Some(ModalDialog{hwnd:10,result:None,parent:0,parent_enabled:true,focus:0,foreground:0});
+        modal_canvas(&mut crt,10).unwrap().pixels.fill(255);
+        modal_invalidate(&mut crt,10,Some((2,2,4,4)),false);
+        let mut registry=GuestCallRegistry::new();
+        register_bootstrap_user32(&mut registry).unwrap();
+        let mut io=DdrawTestIo::new(0x4000);
+        let call=|crt:&mut CrtState,io:&mut DdrawTestIo,name:&str,args:Vec<u32>|{
+            let id=ImportIdentity::new("user32",ImportSymbol::Name(name.into()));
+            registry.invoke_with_io(&id,registry.target_address(&id).unwrap(),&GuestCallFrame{return_address:0,ecx:0,argument_base:0,arguments:args},crt,io).unwrap()
+        };
+        // Shrink without redraw: retain overlapping pixels and retire fully
+        // clipped invalidation. No stale paint notification is delivered.
+        assert_eq!(call(&mut crt,&mut io,"SetWindowPos",vec![10,0,20,30,2,2,8]),ProviderReturn::U32(1));
+        assert_eq!(crt.modal_canvases[&10].pixels,vec![255;16]);
+        assert!(crt.modal_invalid.is_empty());
+        assert!(crt.message_queue.is_empty());
+        let ProviderReturn::GuestCallSequence{calls,final_eax:Some(1)}=
+            call(&mut crt,&mut io,"MoveWindow",vec![10,40,50,5,3,1])else{panic!("missing synchronous repaint");};
+        assert_eq!(calls[0].arguments,vec![10,0xf,0,0]);
+        assert_eq!(crt.modal_invalid[&10],ModalInvalid{rect:(0,0,5,3),erase:true});
+        let ProviderReturn::U32(hdc)=call(&mut crt,&mut io,"BeginPaint",vec![10,0x100])else{panic!("missing paint context");};
+        assert_eq!(io.read_u32(0x110).unwrap(),5);
+        assert_eq!(io.read_u32(0x114).unwrap(),3);
+        assert_eq!(crt.modal_canvases[&10].pixels,vec![0;60]);
+        assert_eq!(call(&mut crt,&mut io,"SetWindowPos",vec![10,0,0,0,1,1,10]),ProviderReturn::U32(1));
+        assert_eq!(crt.modal_paint_clips[&hdc],(0,0,1,1));
+        assert_eq!(call(&mut crt,&mut io,"EndPaint",vec![10,0x100]),ProviderReturn::U32(1));
+        assert_eq!(call(&mut crt,&mut io,"MoveWindow",vec![10,i32::MAX as u32,0,2,1,0]),ProviderReturn::U32(0));
+        assert_eq!(crt.window_rect[&10],(40,50,41,51));
     }
 
     #[test]
