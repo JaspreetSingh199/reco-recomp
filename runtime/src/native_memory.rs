@@ -5151,6 +5151,62 @@ recoil_timer_layout_end:
         // image. Its original embedded palette may have been allocated by
         // the image reader; release only owned storage, never shared palette
         // or the independent alpha mask. Preserve all other flags.
+        // The original simulation clock has one private previous-time word.
+        // Reset and update now store raw u32 milliseconds there; public
+        // absolute/accumulated float fields and original scale/cap stay intact.
+        const SIM_TICK_SITES:[(u32,&'static [u8]);3]=[
+            (0x004a56aa,&[0x89,0x44,0x24,0,0xc7,0x44,0x24,4,0,0,0,0,
+                0xdf,0x6c,0x24,0,0xd8,0x0d,0x50,0x2f,0x4d,0,0xd9,0x1d,0xb0,0x2f,0x4e,0]),
+            (0x004a5713,&[0xd9,0xc0,0xd8,0x25,0xb0,0x2f,0x4e,0,0xd9,0x1d,0x2c,0xb4,0x56,0]),
+            (0x004a576e,&[0xd9,0x1d,0xb0,0x2f,0x4e,0]),
+        ];
+        fn simulation_tick_delta_code(previous:u32,scale:u32,delta:u32,resume:u32)->Vec<u8>{
+            // The original GetTickCount result is still in [ESP] and the
+            // following word is zero. Preserve EFLAGS (the original TEST
+            // selects the frame cap), EAX and the three existing x87 values.
+            let mut code=vec![0x9c,0x8b,0x54,0x24,4,0x8b,0xca,0x2b,0x15];
+            code.extend(previous.to_le_bytes());
+            code.extend([0x89,0x0d]);code.extend(previous.to_le_bytes());
+            code.extend([0x89,0x54,0x24,4,0xdf,0x6c,0x24,4,0xd8,0x0d]);
+            code.extend(scale.to_le_bytes());
+            code.extend([0xd9,0x1d]);code.extend(delta.to_le_bytes());
+            code.extend([0x9d,0x68]);code.extend(resume.to_le_bytes());code.push(0xc3);
+            code
+        }
+        pub(crate) fn install_simulation_tick_precision_fix(&mut self)->Result<(),String>{
+            for (site,expected) in Self::SIM_TICK_SITES.into_iter().chain([
+                (0x004a56a5,&[0xe8,0x26,3,0,0][..]),
+                (0x004a56d3,&[0xe8,0xf8,2,0,0,0x89,0x44,0x24,0,0xc7,0x44,0x24,4,0,0,0,0,0xdf,0x6c,0x24,0][..]),
+                (0x004a570b,&[0x85,0xc0,0xd9,0x15,0xb4,0x2f,0x4e,0][..]),
+            ]){
+                let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("simulation clock image missing")?;
+                let off=(site-base) as usize;
+                if off.checked_add(expected.len()).is_none_or(|end|end>*len)||
+                    off%4096+expected.len()>4096||pages[off/4096]!=5||
+                    unsafe{std::slice::from_raw_parts(site as *const u8,expected.len())}!=expected{
+                    return Err("simulation clock signature mismatch".into());
+                }
+            }
+            if self.read_bytes(0x004d2f50,4)?!=0.001f32.to_le_bytes()||
+                !self.probe_data(0x004e2fb0,4,true)||!self.probe_data(0x0056b42c,4,true){
+                return Err("simulation clock data signature mismatch".into());
+            }
+            let thunk=self.map_thunks(&Self::simulation_tick_delta_code(0x004e2fb0,0x004d2f50,0x0056b42c,0x004a5721))?;
+            let page=0x004a5000 as *mut c_void;
+            if unsafe{mprotect(page,4096,3)}!=0{return Err("simulation clock protection change failed".into());}
+            for (index,(site,original)) in Self::SIM_TICK_SITES.into_iter().enumerate(){
+                let mut patch=vec![0x90;original.len()];
+                match index{
+                    0=>patch[..5].copy_from_slice(&[0xa3,0xb0,0x2f,0x4e,0]), // reset raw tick
+                    1=>{patch[0]=0xe9;patch[1..5].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());}
+                    _=>patch[..2].copy_from_slice(&[0xdd,0xd8]), // pop old absolute x87 value
+                }
+                unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,patch.len());}
+            }
+            if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
+            Ok(())
+        }
+
         // Verified RGB565 keyed indexed uniform-alpha spans: the partial
         // alpha branch discarded the texel index and indexed the palette
         // with the signed destination RGB565 word. Zero-extend the texel
@@ -7642,6 +7698,27 @@ recoil_timer_layout_end:
         for (site,_) in LiveMemory::MOVIE_AUDIO_SITES{assert_eq!(m.read_bytes(site,1).unwrap(),[0xe9]);}
     }
 
+
+    #[test]
+    fn simulation_tick_delta_retains_milliseconds_and_wraps_without_fake_time(){
+        let mut m=LiveMemory::default();
+        let data=m.allocate(16).unwrap();
+        let (previous,scale,delta)=(data,data+4,data+8);
+        m.write_u32(scale,0.001f32.to_bits()).unwrap();
+        let resume=m.map_thunks(&[0x83,0xc4,8,0xc3]).unwrap();
+        let thunk=m.map_thunks(&LiveMemory::simulation_tick_delta_code(previous,scale,delta,resume)).unwrap();
+        let mut code=vec![0x8b,0x44,0x24,4,0x83,0xec,8,0x89,4,0x24,0xc7,0x44,0x24,4,0,0,0,0,0x68];
+        code.extend(thunk.to_le_bytes());code.push(0xc3);
+        let run:extern "C" fn(u32)->u32=unsafe{std::mem::transmute(m.map_thunks(&code).unwrap() as usize)};
+        for (old,now,expected) in [(100,100,0.0f32),(100,116,0.016),
+            (4_000_000_000,4_000_000_001,0.001),(u32::MAX-5,4,0.010)]{
+            m.write_u32(previous,old).unwrap();
+            assert_eq!(run(now),now);
+            assert_eq!(m.read_u32(previous).unwrap(),now);
+            let elapsed=f32::from_bits(m.read_u32(delta).unwrap());
+            assert!((elapsed-expected).abs()<1e-8,"delta {elapsed}");
+        }
+    }
 
     #[test]
     fn paletted_uniform_alpha_uses_texel_not_destination_for_rgb565(){
