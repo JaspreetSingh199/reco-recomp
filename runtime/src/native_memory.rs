@@ -13246,6 +13246,14 @@ mod bridge {
         assert_eq!(d.memory.read_u32(record+4).unwrap(),2);
         assert!(!d.seh_search_active);
         assert!(d.seh_unwind_prefix(teb,stack+16).unwrap().is_empty());
+        // An already-reached target must not unlink its registration.
+        assert_eq!(unsafe{unwind_exception(p,teb,stack+16,0,vec![0;716],Vec::new(),99)}.unwrap(),99);
+        assert_eq!(d.memory.read_u32(teb).unwrap(),stack+16);
+        assert!(!d.seh_search_active);
+        // Invalid context must fail without changing the registration chain.
+        assert!(unsafe{unwind_exception(p,teb,stack+16,0,vec![0;715],Vec::new(),0)}.is_err());
+        assert_eq!(d.memory.read_u32(teb).unwrap(),stack+16);
+        assert!(!d.seh_search_active);
     }
     // Stackful, single-host-thread cooperative fibers. An ordinary i386 C ABI
     // call saves the nonvolatile integer registers; the suspended guest and host
