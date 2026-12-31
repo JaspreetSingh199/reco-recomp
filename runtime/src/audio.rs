@@ -377,6 +377,9 @@ impl AudioState{
             }
         }
 
+        // Natural one-shot completion must retire its playback epoch just
+        // like Stop and Release. Retain only active buffer clocks.
+        self.playback_starts.retain(|handle,_|self.buffers.get(handle).is_some_and(|b|b.playing));
         self.cd.mix(&mut mix);
         // Apply the output gain to the floating-point bus before quantizing.
         // Reducing a clipped i16 bus cannot undo the lost dynamic range.
@@ -594,6 +597,22 @@ mod tests{
         assert!(!a.buffers[&11].playing); // muted one-shot expires normally
         a.set_window_focus(true);
         assert_eq!(a.mix(1),vec![2000,2000]); // no stale one-shot on refocus
+    }
+
+    #[test]
+    fn directsound_natural_completion_retires_only_finished_playback_epochs(){
+        let mut a=AudioState::default();
+        let format=Format{channels:1,rate:48000,bits:16};
+        a.data.insert(1,Data{bytes:vec![0,0],refs:2});
+        for (handle,looping) in [(2,false),(3,true)] {
+            a.buffers.insert(handle,Buffer{refs:1,owner:0,flags:0,format,storage:1,
+                frequency:48000,volume:0,pan:0,cursor:0.0,playing:true,looping,lock:None});
+            a.playback_starts.insert(handle,42);
+        }
+        assert_eq!(a.mix(1),vec![0,0]);
+        assert!(!a.buffers[&2].playing);
+        assert!(!a.playback_starts.contains_key(&2));
+        assert_eq!(a.playback_starts.get(&3),Some(&42));
     }
 
     #[test]
