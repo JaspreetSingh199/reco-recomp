@@ -5272,20 +5272,16 @@ recoil_timer_layout_end:
             Ok(())
         }
 
-        const SOUND_RESUME_GAIN_SITES:[(u32,&'static [u8]);2]=[
+        const SOUND_RESUME_GAIN_SITES:[(u32,&'static [u8]);5]=[
             (0x004a059b,&[0xd9,2,0x8b,0x47,4,0x8b,8,0xd8,0x61,0x10]),
-            (0x004a0416,&[0x89,0x4e,0x24,0x51,0x8b,0x10]),
+            (0x004a0408,&[0x85,0xc0,0x8b,0xf9,0x74,0x27,0x8b,0x4e,0x24,3,0xc8,0x8b,0x46,8,0x89,0x4e,0x24,0x51,0x8b,0x10]),
+            (0x0049fd43,&[0xe8,0xc8,0xfc,0xff,0xff]),
+            (0x0049fd97,&[0xe8,0x74,0xfc,0xff,0xff]),
+            (0x004a122a,&[0x89,0x46,0x24,0xe8,0xfe,0x17,0,0]),
         ];
-        fn sound_resume_gain_code(clamp:bool)->Vec<u8>{
+        fn sound_resume_gain_code()->Vec<u8>{
             let mut code=Vec::new();
             let jump=|code:&mut Vec<u8>,addr:u32|{code.push(0x68);code.extend(addr.to_le_bytes());code.push(0xc3);};
-            if clamp{
-                // DirectSound volume arguments must remain in [-10000,0].
-                code.extend([0x85,0xc9,0x7e,2,0x33,0xc9,0x81,0xf9,0xf0,0xd8,0xff,0xff,
-                    0x7d,5,0xb9,0xf0,0xd8,0xff,0xff]);
-                code.extend(Self::SOUND_RESUME_GAIN_SITES[1].1);
-                jump(&mut code,0x004a041c);return code;
-            }
             code.extend([0x83,0x3d,0xac,0xb2,0x56,0,0,0x75,0]);
             let legacy=code.len()-1;
             // Snapshot list sentinel stores the pre-menu linear slider; use
@@ -5303,13 +5299,58 @@ recoil_timer_layout_end:
             code.extend(Self::SOUND_RESUME_GAIN_SITES[0].1);
             jump(&mut code,0x004a05a5);code
         }
-        pub(crate) fn install_sound_resume_gain(&mut self)->Result<(),String>{
+        // Two retail callers pass ECX=source and retain the pre-slider
+        // multiplier in their outer argument frame. Retain both operands
+        // before the original call and publish only its returned voice.
+        fn sound_capture_play_code(provider:u32,multiplier_offset:u8)->Vec<u8>{
+            let mut code=vec![0x55,0x8b,0xec,0x83,0xec,8,
+                0x8b,0x41,0x10,0x89,0x45,0xfc,0x8b,0x45,multiplier_offset,0x89,0x45,0xf8,
+                0xff,0x75,0x10,0xff,0x75,0x0c,0xff,0x75,8,
+                0xb8,0x10,0xfa,0x49,0,0xff,0xd0,
+                0x9c,0x60,0xff,0x75,0xf8,0xff,0x75,0xfc,0x50,0xb8];
+            code.extend(provider.to_le_bytes());
+            code.extend([0xff,0xd0,0x61,0x9d,0x8b,0xe5,0x5d,0xc2,0x0c,0]);
+            code
+        }
+        fn sound_capture_set_code(provider:u32)->Vec<u8>{
+            // Original setter argument at ESP+16, then flags/registers and
+            // factor=1 add 40 bytes. Preserve the original call ABI.
+            let mut code=vec![0x89,0x46,0x24,0x9c,0x60,0x68,0,0,0x80,0x3f,
+                0xff,0x74,0x24,0x38,0x56,0xb8];
+            code.extend(provider.to_le_bytes());
+            code.extend([0xff,0xd0,0x61,0x9d,0x68,0x32,0x12,0x4a,0,
+                0x68,0x30,0x2a,0x4a,0,0xc3]);
+            code
+        }
+        fn sound_resume_source_code(provider:u32)->Vec<u8>{
+            let mut code=vec![0x8b,0xf9,0x9c,0x60,0x56,0xb8];
+            code.extend(provider.to_le_bytes());
+            code.extend([0xff,0xd0,0x83,0xf8,0xff,0x74,0]);
+            let fallback=code.len()-1;
+            // Native helper performs retail's own volume conversion.
+            // Restore its result into saved ECX before popad.
+            code.extend([0x50,0xb8,0xa0,0xf9,0x49,0,0xff,0xd0,
+                0x89,0x44,0x24,0x18,0x61,0x9d,0x8b,0x46,8,0xeb,0]);
+            let clamp=code.len()-1;
+            code[fallback]=(code.len()-fallback-1) as u8;
+            code.extend([0x61,0x9d,0x85,0xc0,0x75,6,0x68,0x35,4,0x4a,0,0xc3,
+                0x8b,0x4e,0x24,3,0xc8,0x8b,0x46,8]);
+            code[clamp]=(code.len()-clamp-1) as u8;
+            code.extend([0x85,0xc9,0x7e,2,0x33,0xc9,0x81,0xf9,0xf0,0xd8,0xff,0xff,
+                0x7d,5,0xb9,0xf0,0xd8,0xff,0xff,0x89,0x4e,0x24,0x51,0x8b,0x10,
+                0x68,0x1c,4,0x4a,0,0xc3]);
+            code
+        }
+        pub(crate) fn install_sound_resume_gain(&mut self,capture:u32,resume:u32)->Result<(),String>{
             for (site,expected) in Self::SOUND_RESUME_GAIN_SITES.into_iter().chain([
                 (0x0049f9a0,&[0x55,0x8b,0xec,0xd9,0x45,8,0xd8,0x1d,0xb0,0x2e,0x4d,0][..]),
                 (0x0049f9d2,&[0xd9,5,4,0x22,0x4e,0,0xd9,0x45,8,0xd9,0xf1][..]),
                 (0x004a04d1,&[0xd9,0x44,0x24,0x10,0xd8,0x0d,0xc0,0x2e,0x4d,0][..]),
                 (0x004a040e,&[0x8b,0x4e,0x24,3,0xc8,0x8b,0x46,8][..]),
                 (0x004a05c9,&[0xe8,0xc2,0xfe,0xff,0xff][..]),
+                (0x0049fd29,&[0xd9,0x41,0x10,0xc7,0x41,0x30,0,0,0,0,0x50,0xa1,0xc4,0xb3,0x56,0,0x51,0xd8,8,0xd8,0x4c,0x24,0x10,0xd9,0x1c,0x24][..]),
+                (0x0049fd80,&[0xd9,0x41,0x10,0xd8,0x4c,0x24,8,0xa1,0xc4,0xb3,0x56,0,0x56,0x6a,0,0x51,0xd8,8,0x33,0xd2,0xd9,0x1c,0x24][..]),
+                (0x004a1213,&[0x51,0xd9,1,0xd8,0x4c,0x24,0x0c,0xd9,0x1c,0x24][..]),
             ]){
                 let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("sound gain image missing")?;
                 let off=(site-base) as usize;
@@ -5319,9 +5360,13 @@ recoil_timer_layout_end:
                 }
             }
             if self.read_bytes(0x004d2ec0,4)?!=10000f32.to_le_bytes(){return Err("sound resume gain constant mismatch".into());}
-            let thunks=[self.map_thunks(&Self::sound_resume_gain_code(false))?,self.map_thunks(&Self::sound_resume_gain_code(true))?];
-            for ((site,original),thunk) in Self::SOUND_RESUME_GAIN_SITES.into_iter().zip(thunks){
-                let mut patch=vec![0x90;original.len()];patch[0]=0xe9;
+            let thunks=[self.map_thunks(&Self::sound_resume_gain_code())?,
+                self.map_thunks(&Self::sound_resume_source_code(resume))?,
+                self.map_thunks(&Self::sound_capture_play_code(capture,24))?,
+                self.map_thunks(&Self::sound_capture_play_code(capture,28))?,
+                self.map_thunks(&Self::sound_capture_set_code(capture))?];
+            for (index,((site,original),thunk)) in Self::SOUND_RESUME_GAIN_SITES.into_iter().zip(thunks).enumerate(){
+                let mut patch=vec![0x90;original.len()];patch[0]=if index==2||index==3{0xe8}else{0xe9};
                 patch[1..5].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
                 let page=(site&!4095) as *mut c_void;
                 if unsafe{mprotect(page,4096,3)}!=0{return Err("sound gain protection change failed".into());}
@@ -7593,14 +7638,22 @@ recoil_timer_layout_end:
 
     #[test]
     fn sound_resume_gain_uses_log_delta_and_bounded_directsound_volume(){
-        let code=LiveMemory::sound_resume_gain_code(false);
+        let code=LiveMemory::sound_resume_gain_code();
         let legacy=9+code[8] as usize;
         assert_eq!(&code[legacy..legacy+10],LiveMemory::SOUND_RESUME_GAIN_SITES[0].1);
         assert_eq!(code.windows(7).filter(|w|*w==[0xb8,0xa0,0xf9,0x49,0,0xff,0xd0]).count(),2);
         assert!(code.windows(6).any(|w|w==[0xd8,0x35,0xc0,0x2e,0x4d,0]));
-        let clamp=LiveMemory::sound_resume_gain_code(true);
-        assert_eq!(&clamp[..6],&[0x85,0xc9,0x7e,2,0x33,0xc9]);
-        assert_eq!(&clamp[6..19],&[0x81,0xf9,0xf0,0xd8,0xff,0xff,0x7d,5,0xb9,0xf0,0xd8,0xff,0xff]);
+        let resume=LiveMemory::sound_resume_source_code(0x12345678);
+        assert!(resume.windows(4).any(|w|w==[0x89,0x44,0x24,0x18]));
+        assert!(resume.windows(13).any(|w|w==[0x81,0xf9,0xf0,0xd8,0xff,0xff,0x7d,5,0xb9,0xf0,0xd8,0xff,0xff]));
+        for offset in [24,28]{
+            let play=LiveMemory::sound_capture_play_code(0x12345678,offset);
+            assert!(play.windows(3).any(|w|w==[0x8b,0x45,offset]));
+            assert!(play.ends_with(&[0xc2,0x0c,0]));
+        }
+        let set=LiveMemory::sound_capture_set_code(0x12345678);
+        assert!(set.windows(4).any(|w|w==[0xff,0x74,0x24,0x38]));
+        assert!(set.ends_with(&[0x68,0x30,0x2a,0x4a,0,0xc3]));
     }
 
     #[test]
@@ -9856,6 +9909,8 @@ const NATIVE_GAME_APIS:&[(&str,&str,usize)]=&[
     // Startup-only thunk, not a Win32 module export.
     ("recoil.internal","MovieAudioClock",3),
     ("recoil.internal","RetailWarning",1),
+    ("recoil.internal","RetailCaptureSourceGain",3),
+    ("recoil.internal","RetailResumeSourceGain",1),
 ];
 
 #[cfg(all(target_os="linux",target_arch="x86"))]
@@ -10985,6 +11040,30 @@ impl NativeDispatch {
     }
 
     #[cfg(feature="interactive")]
+    pub(crate) fn install_sound_source_gain(&mut self)->Result<(),String>{
+        let mut thunks=[0;2];
+        for (i,name) in ["RetailCaptureSourceGain","RetailResumeSourceGain"].into_iter().enumerate(){
+            let identity=crate::dispatch::ImportIdentity::new("recoil.internal",
+                crate::compat::ImportSymbol::Name(name.into()));
+            let id=self.next_dynamic_id;
+            if id>=0x8000_0000{return Err("retail source gain provider ID exhausted".into());}
+            self.next_dynamic_id+=1;
+            let code=self.bind(id,identity,bridge_address())?;
+            thunks[i]=self.memory.map_thunks(&code)?;
+        }
+        self.memory.install_sound_resume_gain(thunks[0],thunks[1])
+    }
+    fn retail_voice_buffer(&self,voice:u32)->Option<u32>{
+        if voice==0||self.memory.read_u32(0x0056b2ac).ok()?!=0{return None;}
+        self.memory.read_u32(voice.checked_add(8)?).ok().filter(|&p|p!=0)
+    }
+    fn retail_resume_source_gain(&self,voice:u32)->Option<u32>{
+        let buffer=self.retail_voice_buffer(voice)?;
+        let slider_ptr=self.memory.read_u32(0x0056b3c4).ok()?;
+        let slider=f32::from_bits(self.memory.read_u32(slider_ptr).ok()?);
+        self.crt.audio.retail_effective_gain(buffer,voice,slider).map(f32::to_bits)
+    }
+    #[cfg(feature="interactive")]
     pub(crate) fn install_retail_warnings(&mut self)->Result<(),String>{
         let identity=crate::dispatch::ImportIdentity::new("recoil.internal",crate::compat::ImportSymbol::Name("RetailWarning".into()));
         let id=self.next_dynamic_id;
@@ -11275,6 +11354,15 @@ impl NativeDispatch {
                     {self.native_movie_audio_frame(frame.arguments[0],frame.arguments[1],frame.arguments[2])}
                     #[cfg(not(feature="interactive"))]
                     {frame.arguments[1]}
+                }else if name=="RetailCaptureSourceGain"&&identity.module=="recoil.internal"{
+                    let voice=frame.arguments[0];
+                    if let Some(buffer)=self.retail_voice_buffer(voice){
+                        self.crt.audio.capture_retail_source_gain(buffer,voice,
+                            f32::from_bits(frame.arguments[1]),f32::from_bits(frame.arguments[2]));
+                    }
+                    0
+                }else if name=="RetailResumeSourceGain"&&identity.module=="recoil.internal"{
+                    self.retail_resume_source_gain(frame.arguments[0]).unwrap_or(u32::MAX)
                 }else if name=="RetailWarning"&&identity.module=="recoil.internal"{
                     if let Ok(message)=crate::dispatch::retail_warning_message(&self.memory,frame.arguments[0]){
                         eprintln!("RETAIL_WARNING {message}");

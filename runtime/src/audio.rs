@@ -79,6 +79,9 @@ pub struct AudioState{
     // Absolute host-frame positions; the SDL queue is ahead of playback.
     mixed_host_frames:u64,
     playback_starts:BTreeMap<u32,u64>,
+    // Retail voice pointer plus the original linear operands, scoped to the
+    // lifetime of the actual DirectSound buffer (never copied to duplicates).
+    retail_source_gain:BTreeMap<u32,(u32,f32,f32)>,
     #[cfg(feature="interactive")]
     host:u32,
     #[cfg(feature="interactive")]
@@ -133,6 +136,20 @@ impl AudioState{
             {return Ok(306);}
         }
         self.cd.command(io,a)
+    }
+    pub(crate) fn capture_retail_source_gain(&mut self,buffer:u32,voice:u32,base:f32,factor:f32){
+        self.retail_source_gain.remove(&buffer);
+        if self.buffers.contains_key(&buffer)&&voice!=0&&base.is_finite()&&factor.is_finite()&&base>=0.0&&factor>=0.0 {
+            self.retail_source_gain.insert(buffer,(voice,base,factor));
+        }
+    }
+    pub(crate) fn retail_effective_gain(&self,buffer:u32,voice:u32,slider:f32)->Option<f32>{
+        if !self.buffers.contains_key(&buffer)||!slider.is_finite()||slider<0.0{return None;}
+        let &(owner,base,factor)=self.retail_source_gain.get(&buffer)?;
+        if owner!=voice{return None;}
+        // Keep the actual pre-slider gain, including when slider was zero.
+        // One final f32 conversion matches the original helper input domain.
+        Some((f64::from(base)*f64::from(factor)*f64::from(slider)).min(1.0) as f32)
     }
     pub(crate) fn cd_notifications(&mut self)->Vec<(u32,u32,u32)>{self.cd.notifications()}
     pub(super) fn create(&mut self,io:&mut dyn GuestIo,a:&[u32],enabled:bool)->Result<u32,String>{
@@ -241,7 +258,7 @@ impl AudioState{
             0=>{let r=query(io,p,a,&DSBUFFER)?;if r==OK{b.refs=b.refs.saturating_add(1);}Ok(r)}
             1=>{b.refs=b.refs.saturating_add(1);Ok(b.refs)}
             2=>{b.refs-=1;let refs=b.refs;if refs==0{
-                let storage=b.storage;let owner=b.owner;self.buffers.remove(&p);self.playback_starts.remove(&p);io.free(p)?;
+                let storage=b.storage;let owner=b.owner;self.buffers.remove(&p);self.playback_starts.remove(&p);self.retail_source_gain.remove(&p);io.free(p)?;
                 if let Some(data)=self.data.get_mut(&storage){data.refs-=1;if data.refs==0{self.data.remove(&storage);io.free(storage)?;}}
                 let device=self.devices.get_mut(&owner).unwrap();device.children-=1;
                 if device.children==0&&device.refs==0{self.devices.remove(&owner);io.free(owner)?;}
@@ -456,6 +473,29 @@ mod tests{
         }
         fn free(&mut self,p:u32)->Result<(),String>{self.alloc.remove(&p).map(|_|()).ok_or("unknown allocation".into())}
         fn allocation_size(&self,p:u32)->Result<u32,String>{self.alloc.get(&p).copied().ok_or("unknown allocation".into())}
+    }
+
+    #[test]
+    fn retail_source_gain_recovers_from_saturation_and_tracks_buffer_lifetime(){
+        let mut m=Mem::new();let mut a=AudioState::default();
+        a.create_device(&mut m,64).unwrap();let dev=m.read_u32(64).unwrap();
+        let f=Format{channels:1,rate:48000,bits:16};
+        m.write_bytes(100,&f.bytes()).unwrap();words(&mut m,128,&[20,0,4096,0,100]).unwrap();
+        a.device(&mut m,3,&[dev,128,68,0]).unwrap();let b=m.read_u32(68).unwrap();
+        a.capture_retail_source_gain(b,0x100,2.0,0.75);
+        assert_eq!(a.retail_effective_gain(b,0x100,1.0),Some(1.0));
+        assert_eq!(a.retail_effective_gain(b,0x100,0.5),Some(0.75));
+        assert_eq!(a.retail_effective_gain(b,0x100,0.0),Some(0.0));
+        assert_eq!(a.retail_effective_gain(b,0x101,1.0),None);
+        a.device(&mut m,5,&[dev,b,72]).unwrap();
+        assert_eq!(a.retail_effective_gain(m.read_u32(72).unwrap(),0x100,1.0),None);
+        a.capture_retail_source_gain(b,0x100,0.25,1.0);
+        assert_eq!(a.retail_effective_gain(b,0x100,0.5),Some(0.125));
+        a.capture_retail_source_gain(b,0x100,f32::NAN,1.0);
+        assert_eq!(a.retail_effective_gain(b,0x100,1.0),None);
+        a.capture_retail_source_gain(b,0x100,1.0,1.0);
+        a.buffer(&mut m,2,&[b]).unwrap();
+        assert!(!a.retail_source_gain.contains_key(&b));
     }
 
     #[test]
