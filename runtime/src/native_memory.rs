@@ -11569,6 +11569,7 @@ impl NativeDispatch {
             }
             result
         }else if r.implementation==crate::dispatch::InternalProvider::KernelRtlUnwind {
+            eprintln!("NATIVE_SEH_UNWIND_REQUEST target={:08x} target_ip={:08x} record={:08x} value={:08x} caller={:08x} esp={:08x} search_active={} teb={:08x?}", frame.arguments[0], frame.arguments[1], frame.arguments[2], frame.arguments[3], frame.return_address, stack, self.seh_search_active, self.active_teb);
             if self.seh_search_active{return Err("unwind during native SEH search unsupported".into());}
             let target=frame.arguments[0];
             if frame.arguments[1]!=frame.return_address{return Err("native unwind context transfer unsupported".into());}
