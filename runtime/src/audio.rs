@@ -398,6 +398,11 @@ impl AudioState{
         let queued=unsafe{recoil_audio_queued(self.host)};
         Some(Self::played_host_frames(self.mixed_host_frames,queued,start))
     }
+    fn fail_output(&mut self){
+        for b in self.buffers.values_mut(){b.playing=false;}
+        self.playback_starts.clear();
+        self.cd.fail();
+    }
     pub(crate) fn set_window_focus(&mut self,focused:bool){self.window_unfocused=!focused;}
     #[cfg(feature="interactive")]
     pub(crate) fn set_host_volume(&mut self,percent:u32){self.host_gain=Some(percent.min(100) as f32/100.0);}
@@ -419,8 +424,7 @@ impl AudioState{
             if unsafe{recoil_audio_queue(self.host,pcm.as_ptr(),bytes)}<0{
                 eprintln!("DSOUND_OUTPUT queue failed; audio disabled");
                 unsafe{recoil_audio_close(self.host)};self.host=0;
-                for b in self.buffers.values_mut(){b.playing=false;}
-                self.cd.fail();
+                self.fail_output();
                 break;
             }
             self.mixed_host_frames=self.mixed_host_frames.saturating_add(CHUNK as u64);
@@ -597,6 +601,20 @@ mod tests{
         assert!(!a.buffers[&11].playing); // muted one-shot expires normally
         a.set_window_focus(true);
         assert_eq!(a.mix(1),vec![2000,2000]); // no stale one-shot on refocus
+    }
+
+    #[test]
+    fn directsound_output_failure_retires_all_playback_epochs(){
+        let mut a=AudioState::default();
+        let format=Format{channels:1,rate:48000,bits:16};
+        a.data.insert(1,Data{bytes:vec![0,0],refs:1});
+        a.buffers.insert(2,Buffer{refs:1,owner:0,flags:0,format,storage:1,
+            frequency:48000,volume:0,pan:0,cursor:0.0,playing:true,looping:true,lock:None});
+        a.playback_starts.insert(2,42);
+        a.fail_output();
+        assert!(!a.buffers[&2].playing);
+        assert!(a.playback_starts.is_empty());
+        assert_eq!(a.data[&1].bytes,vec![0,0]);
     }
 
     #[test]
