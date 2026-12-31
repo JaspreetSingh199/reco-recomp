@@ -6882,6 +6882,48 @@ fn gdi_draw_text(
 }
 
 #[allow(clippy::too_many_arguments)]
+// Serialize only the GDI objects whose layout and backing storage we
+// actually implement. A NULL output is a size query, not an invalid handle.
+fn gdi_get_object(io:&mut dyn GuestIo,crt:&CrtState,object:u32,size:u32,buffer:u32)->Result<u32,DispatchError>{
+    let raw=match crt.gdi_objects.get(&object){
+        Some(GdiObject::Bitmap(bitmap))=>{
+            let mut raw=vec![0u8;24];
+            raw[4..8].copy_from_slice(&bitmap.width.to_le_bytes());
+            raw[8..12].copy_from_slice(&bitmap.height.to_le_bytes());
+            let Some(pitch)=bitmap.width.checked_mul(4) else{return Ok(0);};
+            raw[12..16].copy_from_slice(&pitch.to_le_bytes());
+            raw[16..18].copy_from_slice(&1u16.to_le_bytes());
+            raw[18..20].copy_from_slice(&(bitmap.bpp as u16).to_le_bytes());
+            raw[20..24].copy_from_slice(&bitmap.pixels.to_le_bytes());
+            raw
+        }
+        Some(GdiObject::Font(font))=>{
+            let mut raw=vec![0u8;60];
+            raw[0..4].copy_from_slice(&font.height.to_le_bytes());
+            raw[4..8].copy_from_slice(&font.width.to_le_bytes());
+            raw[16..20].copy_from_slice(&font.weight.to_le_bytes());
+            raw[20]=u8::from(font.italic);
+            raw[23]=font.charset;
+            let bytes=font.facename.as_bytes();
+            let count=bytes.len().min(31);
+            raw[28..28+count].copy_from_slice(&bytes[..count]);
+            raw
+        }
+        Some(GdiObject::Brush(color))=>{
+            let mut raw=vec![0u8;12];
+            if *color==u32::MAX{raw[..4].copy_from_slice(&1u32.to_le_bytes());}
+            else{raw[4..8].copy_from_slice(&color.to_le_bytes());}
+            raw
+        }
+        _=>return Ok(0),
+    };
+    let required=raw.len() as u32;
+    if buffer==0{return Ok(required);}
+    if size<required{return Ok(0);}
+    io.write_bytes(buffer,&raw).map_err(DispatchError::GuestIo)?;
+    Ok(required)
+}
+
 // The shared DirectDraw primary owns the active indexed display palette.
 // A true-color display has no system palette; do not synthesize black
 // entries or expose an unrelated offscreen texture palette to a codec.
@@ -10204,47 +10246,7 @@ impl GuestCallRegistry {
                 Ok(ProviderReturn::U32(handle))
             }
             InternalProvider::GdiGetObject | InternalProvider::GdiGetObjectA => {
-                let object = frame.arguments[0];
-                let size = frame.arguments[1] as usize;
-                let buffer = frame.arguments[2];
-                if object == 0 || buffer == 0 || size == 0 {
-                    return Ok(ProviderReturn::U32(0));
-                }
-                match crt.gdi_objects.get(&object).cloned() {
-                    Some(GdiObject::Bitmap(bitmap)) => {
-                        let mut raw = vec![0u8; 24];
-                        raw[4..8].copy_from_slice(&bitmap.width.to_le_bytes());
-                        raw[8..12].copy_from_slice(&bitmap.height.to_le_bytes());
-                        raw[12..16].copy_from_slice(&(bitmap.width * 4).to_le_bytes());
-                        raw[16..18].copy_from_slice(&1u16.to_le_bytes());
-                        raw[18..20].copy_from_slice(&(bitmap.bpp as u16).to_le_bytes());
-                        raw[20..24].copy_from_slice(&bitmap.pixels.to_le_bytes());
-                        let count = size.min(24);
-                        io.write_bytes(buffer, &raw[..count])
-                            .map_err(DispatchError::GuestIo)?;
-                        Ok(ProviderReturn::U32(count as u32))
-                    }
-                    Some(GdiObject::Font(font)) => {
-                        let mut raw = vec![0u8; 60];
-                        raw[0..4].copy_from_slice(&font.height.to_le_bytes());
-                        raw[4..8].copy_from_slice(&font.width.to_le_bytes());
-                        raw[16..20].copy_from_slice(&font.weight.to_le_bytes());
-                        raw[20] = u8::from(font.italic);
-                        raw[23] = font.charset;
-                        let bytes = font.facename.as_bytes();
-                        let count = bytes.len().min(31);
-                        raw[28..28 + count].copy_from_slice(&bytes[..count]);
-                        let count = size.min(60);
-                        io.write_bytes(buffer, &raw[..count])
-                            .map_err(DispatchError::GuestIo)?;
-                        Ok(ProviderReturn::U32(count as u32))
-                    }
-                    _ => {
-                        io.write_bytes(buffer, &vec![0u8; size.min(64)])
-                            .map_err(DispatchError::GuestIo)?;
-                        Ok(ProviderReturn::U32(size.min(64) as u32))
-                    }
-                }
+                Ok(ProviderReturn::U32(gdi_get_object(io,crt,frame.arguments[0],frame.arguments[1],frame.arguments[2])?))
             }
             InternalProvider::GdiSelectObjectSemantic => {
                 let hdc = frame.arguments[0];
@@ -20311,6 +20313,33 @@ mod tests {
         assert_eq!(io.read_u32(0x110).unwrap(),3);
         assert_eq!(&crt.modal_canvases[&10].pixels[..4],&[0;4]);
         assert_eq!(&crt.modal_canvases[&10].pixels[12..16],&[255;4]);
+    }
+
+    #[test]
+    fn codec_gdi_get_object_reports_real_layout_and_rejects_invalid_handles(){
+        let mut io=DdrawTestIo::new(0x4000);
+        let mut crt=CrtState::default();
+        crt.gdi_objects.insert(100,GdiObject::Bitmap(GdiBitmap{width:3,height:2,bpp:32,pixels:0x2000}));
+        crt.gdi_objects.insert(101,GdiObject::Brush(0x00332211));
+        crt.gdi_objects.insert(102,GdiObject::Brush(u32::MAX));
+        crt.gdi_objects.insert(103,GdiObject::Other);
+        io.write_bytes(0x1000,&[0xa5;64]).unwrap();
+        assert_eq!(gdi_get_object(&mut io,&crt,100,0,0).unwrap(),24);
+        assert_eq!(gdi_get_object(&mut io,&crt,100,23,0x1000).unwrap(),0);
+        assert_eq!(gdi_get_object(&mut io,&crt,99,64,0x1000).unwrap(),0);
+        assert_eq!(gdi_get_object(&mut io,&crt,103,64,0x1000).unwrap(),0);
+        assert_eq!(io.read_bytes(0x1000,64).unwrap(),[0xa5;64]);
+        assert_eq!(gdi_get_object(&mut io,&crt,100,64,0x1000).unwrap(),24);
+        assert_eq!(io.read_u32(0x1004).unwrap(),3);
+        assert_eq!(io.read_u32(0x1008).unwrap(),2);
+        assert_eq!(io.read_u32(0x100c).unwrap(),12);
+        assert_eq!(io.read_u32(0x1014).unwrap(),0x2000);
+        assert_eq!(io.read_bytes(0x1018,4).unwrap(),[0xa5;4]);
+        assert_eq!(gdi_get_object(&mut io,&crt,101,12,0x1000).unwrap(),12);
+        assert_eq!(io.read_u32(0x1000).unwrap(),0);
+        assert_eq!(io.read_u32(0x1004).unwrap(),0x00332211);
+        assert_eq!(gdi_get_object(&mut io,&crt,102,12,0x1000).unwrap(),12);
+        assert_eq!(io.read_u32(0x1000).unwrap(),1);
     }
 
     #[test]
