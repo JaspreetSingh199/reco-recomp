@@ -10113,6 +10113,32 @@ fn native_unwind_request_rejects_unsupported_transfers(){
     assert!(NativeUnwindRequest{search_active:true,..request}.same_stack_teb().is_err());
     assert!(NativeUnwindRequest{teb:None,..request}.same_stack_teb().is_err());
 }
+// Owned, single-consumption transfer state carried across the provider boundary.
+#[cfg(all(target_os="linux",target_arch="x86"))]
+struct PendingNativeUnwind {
+    request:NativeUnwindRequest,
+    context:Vec<u8>,
+    chain:Vec<(u32,u32)>,
+}
+#[cfg(all(target_os="linux",target_arch="x86"))]
+impl PendingNativeUnwind {
+    fn validate_owner(&self,active_teb:Option<u32>)->Result<u32,String>{
+        let teb=self.request.same_stack_teb()?;
+        if active_teb!=Some(teb){return Err("pending native unwind TEB changed".into());}
+        Ok(teb)
+    }
+}
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn pending_native_unwind_rejects_changed_owner(){
+    let pending=PendingNativeUnwind{
+        request:NativeUnwindRequest{target:1,target_ip:2,record_ptr:0,value:3,caller:2,stack:4,teb:Some(5),search_active:false},
+        context:vec![0;716],chain:vec![],
+    };
+    assert_eq!(pending.validate_owner(Some(5)).unwrap(),5);
+    assert!(pending.validate_owner(Some(6)).is_err());
+    assert!(pending.validate_owner(None).is_err());
+}
 #[cfg(all(target_os="linux",target_arch="x86"))]
 enum NativeBoundaryResult {
     Value(u32),
@@ -10129,7 +10155,7 @@ enum NativeBoundaryResult {
     Window(crate::dispatch::WindowCreation),
     Exit(u32),
     Exception{record:[u32;20],context:Vec<u8>,chain:Vec<(u32,u32)>},
-    Unwind{teb:u32,target:u32,record_ptr:u32,context:Vec<u8>,chain:Vec<(u32,u32)>,value:u32},
+    Unwind(PendingNativeUnwind),
     Sleep(u32),
     Join(u32,u32),
     Acquire(u32),
@@ -11609,7 +11635,7 @@ impl NativeDispatch {
             let mut context=native_exception_context(saved,request.caller,request.stack,cs,ss)?;
             let value=request.value;
             context[176..180].copy_from_slice(&value.to_le_bytes());
-            return Ok(NativeBoundaryResult::Unwind{teb,target,record_ptr:request.record_ptr,context,chain,value});
+            return Ok(NativeBoundaryResult::Unwind(PendingNativeUnwind{request,context,chain}));
         }else if r.implementation==crate::dispatch::InternalProvider::KernelRaiseException {
             let record=self.exception_record(frame.arguments[0],frame.arguments[1],frame.return_address,frame.arguments[2],frame.arguments[3])?;
             eprintln!("NATIVE_EXCEPTION record={:08x?} esp={:08x} ecx={:08x}",record,stack,ecx);
@@ -13580,7 +13606,11 @@ mod bridge {
                     publish_seh_resume(unsafe{&mut (*p).memory},capture,frame,&context,&next)?;
                     Ok(0)
                 },
-                NativeBoundaryResult::Unwind{teb,target,record_ptr,context,chain,value}=>unsafe{unwind_exception(p,teb,target,record_ptr,context,chain,value)},
+                NativeBoundaryResult::Unwind(pending)=>{
+                    let teb=pending.validate_owner(unsafe{(&*p).active_teb})?;
+                    let PendingNativeUnwind{request,context,chain}=pending;
+                    unsafe{unwind_exception(p,teb,request.target,request.record_ptr,context,chain,request.value)}
+                },
                 NativeBoundaryResult::Sleep(ms)=>{
                     unsafe{wait(p,NativeWait::Sleep(std::time::Instant::now()+std::time::Duration::from_millis(ms.into())),true)}?;
                     Ok(0)
