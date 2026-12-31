@@ -10085,6 +10085,35 @@ pub(crate) fn register_native_game_providers(registry:&mut crate::dispatch::Gues
 }
 
 #[cfg(all(target_os="linux",target_arch="x86"))]
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+struct NativeUnwindRequest {
+    target:u32,
+    target_ip:u32,
+    record_ptr:u32,
+    value:u32,
+    caller:u32,
+    stack:u32,
+    teb:Option<u32>,
+    search_active:bool,
+}
+#[cfg(all(target_os="linux",target_arch="x86"))]
+impl NativeUnwindRequest {
+    fn same_stack_teb(self)->Result<u32,String>{
+        if self.search_active{return Err("unwind during native SEH search unsupported".into());}
+        if self.target_ip!=self.caller{return Err("native unwind context transfer unsupported".into());}
+        self.teb.ok_or_else(||"native unwind requires active TEB".into())
+    }
+}
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn native_unwind_request_rejects_unsupported_transfers(){
+    let request=NativeUnwindRequest{target:1,target_ip:2,record_ptr:0,value:3,caller:2,stack:4,teb:Some(5),search_active:false};
+    assert_eq!(request.same_stack_teb().unwrap(),5);
+    assert!(NativeUnwindRequest{target_ip:6,..request}.same_stack_teb().is_err());
+    assert!(NativeUnwindRequest{search_active:true,..request}.same_stack_teb().is_err());
+    assert!(NativeUnwindRequest{teb:None,..request}.same_stack_teb().is_err());
+}
+#[cfg(all(target_os="linux",target_arch="x86"))]
 enum NativeBoundaryResult {
     Value(u32),
     #[cfg(feature="interactive")]
@@ -11570,18 +11599,17 @@ impl NativeDispatch {
             result
         }else if r.implementation==crate::dispatch::InternalProvider::KernelRtlUnwind {
             eprintln!("NATIVE_SEH_UNWIND_REQUEST target={:08x} target_ip={:08x} record={:08x} value={:08x} caller={:08x} esp={:08x} search_active={} teb={:08x?}", frame.arguments[0], frame.arguments[1], frame.arguments[2], frame.arguments[3], frame.return_address, stack, self.seh_search_active, self.active_teb);
-            if self.seh_search_active{return Err("unwind during native SEH search unsupported".into());}
-            let target=frame.arguments[0];
-            if frame.arguments[1]!=frame.return_address{return Err("native unwind context transfer unsupported".into());}
-            let teb=self.active_teb.ok_or("native unwind requires active TEB")?;
+            let request=NativeUnwindRequest{target:frame.arguments[0],target_ip:frame.arguments[1],record_ptr:frame.arguments[2],value:frame.arguments[3],caller:frame.return_address,stack,teb:self.active_teb,search_active:self.seh_search_active};
+            let teb=request.same_stack_teb()?;
+            let target=request.target;
             let chain=self.seh_unwind_prefix(teb,target)?;
             let saved=saved.ok_or("native unwind requires captured registers")?;
             let (cs,ss):(u16,u16);
             unsafe{std::arch::asm!("mov {cs:x}, cs","mov {ss:x}, ss",cs=out(reg) cs,ss=out(reg) ss,options(nomem,nostack,preserves_flags));}
-            let mut context=native_exception_context(saved,frame.return_address,stack,cs,ss)?;
-            let value=frame.arguments[3];
+            let mut context=native_exception_context(saved,request.caller,request.stack,cs,ss)?;
+            let value=request.value;
             context[176..180].copy_from_slice(&value.to_le_bytes());
-            return Ok(NativeBoundaryResult::Unwind{teb,target,record_ptr:frame.arguments[2],context,chain,value});
+            return Ok(NativeBoundaryResult::Unwind{teb,target,record_ptr:request.record_ptr,context,chain,value});
         }else if r.implementation==crate::dispatch::InternalProvider::KernelRaiseException {
             let record=self.exception_record(frame.arguments[0],frame.arguments[1],frame.return_address,frame.arguments[2],frame.arguments[3])?;
             eprintln!("NATIVE_EXCEPTION record={:08x?} esp={:08x} ecx={:08x}",record,stack,ecx);
