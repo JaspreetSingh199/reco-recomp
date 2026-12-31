@@ -5494,7 +5494,7 @@ P0 recorded implementation 100%; P1 0%; P2 10/12 (83.3%). Implementation is not 
 - [x] 185B Track active callback frames (8d85353, 75c28fb)
 - [x] 185C Track per-thread ownership (dispatcher/TEB, 75c28fb)
 - [x] 185D Define pending transfer state (owned boundary payload, 0ec2ad2, 3326d98)
-- [ ] 185E Validate stack bounds
+- [x] 185E Validate stack bounds (existing same-stack pending unwind, 14c2173)
 - [ ] 185F Validate target IP
 - [ ] 185G Validate registration ownership
 - [ ] 185H Propagate through supported boundaries
@@ -5766,7 +5766,7 @@ Evidence gates: nonlocal transfer must not abandon active Rust frames; codec own
 
 ## Next chat prompt (copy verbatim)
 
-Continue JaspreetSingh199/reco-recomp on work/native-x86 using Instant only. Verify remote HEAD and read the latest Instant backlog in NEXT_CHAT_PROMPT.md and checkpoint in runtime/discovery/SHADOW_HANDOFF.md. Resume at 185E stack-bound validation or first actionable unchecked item. Complete as many independent atomic tasks as possible, implementing actual source changes and focused regressions; push with [skip ci]. Tick only verified implementation tasks, record commit IDs and pending local validation, and update both handoffs and next prompt. Skip evidence-blocked items with precise reasons and continue independent work, including P1. No repeated planning, arbitrary batch stops, Codex, Medium, Astra, CI, main or work/discovery-shadow changes. Preserve existing providers, native performance, original resolutions and software rendering. Ask before architectural changes. User runs local compilation/tests/gameplay. Preservation compatibility runtime requires legitimately acquired user-supplied game; no bundled retail binaries/assets or ownership bypass; respect upstream licensing.
+Continue JaspreetSingh199/reco-recomp on work/native-x86 using Instant only. Verify remote HEAD and read the latest Instant backlog in NEXT_CHAT_PROMPT.md and checkpoint in runtime/discovery/SHADOW_HANDOFF.md. Resume at 185F target IP validation or first actionable unchecked item. Complete as many independent atomic tasks as possible, implementing actual source changes and focused regressions; push with [skip ci]. Tick only verified implementation tasks, record commit IDs and pending local validation, and update both handoffs and next prompt. Skip evidence-blocked items with precise reasons and continue independent work, including P1. No repeated planning, arbitrary batch stops, Codex, Medium, Astra, CI, main or work/discovery-shadow changes. Preserve existing providers, native performance, original resolutions and software rendering. Ask before architectural changes. User runs local compilation/tests/gameplay. Preservation compatibility runtime requires legitimately acquired user-supplied game; no bundled retail binaries/assets or ownership bypass; respect upstream licensing.
 
 
 185A mapped; 185B/C partial source commit 8d85353850589282ab26358f027edfcec8a1f57d tracks synchronous call_guest_abi frames by dispatcher and TEB with scoped cleanup and interleaved-thread regression. Direct SEH handler calls not yet tracked; no stack transfer or local compilation/tests. P2 83.3%, P1 0%. Next integrate direct SEH calls and review coverage before ticking B/C.
@@ -5779,3 +5779,6 @@ Continue JaspreetSingh199/reco-recomp on work/native-x86 using Instant only. Ver
 
 
 185D source complete for owned single-consumption pending unwind state across existing provider boundary: 3326d9873c36405803fe97cd6d501d1f22110405. Validates active TEB before consuming request/context/chain. Regression pending_native_unwind_rejects_changed_owner. No persistent cross-fiber queue or nonlocal transfer enabled; those propagation semantics remain later tasks. No compilation/tests. P2 83.3%, P1 0%. Next 185E.
+
+
+185E source complete for existing same-stack pending unwind: 14c21731e48b7f78aa599291bb7d7753b04c0644 validates capture and resume bounds against active TEB, checked arithmetic, alignment and context ESP. Regression pending_native_unwind_checks_stack_bounds. Future nonlocal destination stacks need additional validation when implemented. No compilation/tests. P2 83.3%, P1 0%. Next 185F.
