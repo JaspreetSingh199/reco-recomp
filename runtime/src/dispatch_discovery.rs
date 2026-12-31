@@ -12635,7 +12635,7 @@ impl GuestCallRegistry {
             }
             InternalProvider::UserGetDC => {
                 let hwnd = frame.arguments[0];
-                if hwnd != 0 && !crt.window_proc.contains_key(&hwnd) {
+                if hwnd != 0 && hwnd != DESKTOP_WINDOW_HANDLE && !crt.window_proc.contains_key(&hwnd) {
                     return Ok(ProviderReturn::U32(0));
                 }
                 let handle = gdi_next_handle(crt);
@@ -12644,7 +12644,7 @@ impl GuestCallRegistry {
                     GdiObject::Dc(GdiDc {
                         bitmap: 0,
                         hwnd,
-                        is_window_dc: hwnd != 0,
+                        is_window_dc: true,
                         font: 0,
                         text_color: 0,
                         bk_color: 0x00ff_ffff,
@@ -12657,10 +12657,12 @@ impl GuestCallRegistry {
                 let hdc = frame.arguments[1];
                 // BeginPaint DCs are exclusively retired by EndPaint.
                 if crt.paint_contexts.contains_key(&hdc) {return Ok(ProviderReturn::U32(0));}
-                if let Some(GdiObject::Dc(dc))=crt.gdi_objects.get(&hdc){
-                    if dc.is_window_dc && modal_owns_window(crt,dc.hwnd) && dc.hwnd!=frame.arguments[0] {
-                        return Ok(ProviderReturn::U32(0));
-                    }
+                // Only GetDC-owned window/screen contexts may be released here.
+                // A mismatched HWND, memory DC, bitmap, or stale handle is not ours.
+                if !matches!(crt.gdi_objects.get(&hdc),
+                    Some(GdiObject::Dc(dc)) if dc.is_window_dc && dc.hwnd == frame.arguments[0])
+                    || crt.ddraw.surface_dcs.values().any(|dc| dc.hdc == hdc) {
+                    return Ok(ProviderReturn::U32(0));
                 }
                 crt.gdi_objects.remove(&hdc);
                 crt.gdi_dc_brushes.remove(&hdc);
@@ -23256,7 +23258,7 @@ mod tests {
             crt.gdi_objects.get(&hdc),
             Some(GdiObject::Dc(GdiDc {
                 hwnd: 0,
-                is_window_dc: false,
+                is_window_dc: true,
                 ..
             }))
         ));
@@ -23283,6 +23285,29 @@ mod tests {
             ProviderReturn::U32(1)
         );
         assert!(!crt.gdi_objects.contains_key(&hdc));
+        let release = |crt: &mut CrtState, hwnd, hdc| {
+            registry.invoke(&release_dc, registry.target_address(&release_dc).unwrap(),
+                &frame(vec![hwnd, hdc]), crt).unwrap()
+        };
+        assert_eq!(release(&mut crt, 0, hdc), ProviderReturn::U32(0)); // stale
+        assert_eq!(release(&mut crt, 0, brush_handle), ProviderReturn::U32(0));
+        assert!(crt.gdi_objects.contains_key(&brush_handle));
+        let desktop_dc = match registry.invoke(&get_dc, registry.target_address(&get_dc).unwrap(),
+            &frame(vec![DESKTOP_WINDOW_HANDLE]), &mut crt).unwrap() {
+            ProviderReturn::U32(handle) if handle != 0 => handle,
+            other => panic!("unexpected desktop DC: {other:?}"),
+        };
+        assert_eq!(release(&mut crt, 0, desktop_dc), ProviderReturn::U32(0));
+        assert!(crt.gdi_objects.contains_key(&desktop_dc));
+        assert!(!gdi_delete_dc(&mut crt, desktop_dc));
+        assert_eq!(release(&mut crt, DESKTOP_WINDOW_HANDLE, desktop_dc), ProviderReturn::U32(1));
+        let memory_dc = gdi_next_handle(&mut crt);
+        crt.gdi_objects.insert(memory_dc, GdiObject::Dc(GdiDc {
+            bitmap:0, hwnd:0, is_window_dc:false, font:0, text_color:0, bk_color:0, bk_mode:2,
+        }));
+        assert_eq!(release(&mut crt, 0, memory_dc), ProviderReturn::U32(0));
+        assert!(gdi_delete_dc(&mut crt, memory_dc));
+
     }
 
     struct MenuTestIo {
