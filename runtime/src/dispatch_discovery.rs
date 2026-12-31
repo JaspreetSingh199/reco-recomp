@@ -7416,6 +7416,7 @@ fn enqueue_injected_command(
 fn window_screen_origin(crt: &CrtState, mut hwnd: u32) -> Option<(i32, i32)> {
     let (mut x, mut y) = (0i32, 0i32);
     for _ in 0..=crt.window_rect.len() {
+        if hwnd == DESKTOP_WINDOW_HANDLE { return Some((x, y)); }
         let &(left, top, _, _) = crt.window_rect.get(&hwnd)?;
         x = x.checked_add(left)?;
         y = y.checked_add(top)?;
@@ -12256,7 +12257,13 @@ impl GuestCallRegistry {
                 if output == 0 {
                     return Ok(ProviderReturn::U32(0));
                 }
-                let Some(&(left, top, right, bottom)) = crt.window_rect.get(&hwnd) else {
+                let rect = if hwnd == DESKTOP_WINDOW_HANDLE {
+                    match (i32::try_from(crt.ddraw.display_width), i32::try_from(crt.ddraw.display_height)) {
+                        (Ok(w), Ok(h)) if w > 0 && h > 0 => Some((0, 0, w, h)),
+                        _ => None,
+                    }
+                } else { crt.window_rect.get(&hwnd).copied() };
+                let Some((left, top, right, bottom)) = rect else {
                     return Ok(ProviderReturn::U32(0));
                 };
                 let (l, t, r, b) = if matches!(identity.symbol, ImportSymbol::Name(ref name) if name == "GetClientRect")
@@ -20328,6 +20335,39 @@ mod tests {
         dib[8..12].copy_from_slice(&1i32.to_le_bytes());
         dib[..4].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(gdi_decode_bitmap_resource(&dib).is_err());
+    }
+
+    #[test]
+    fn codec_desktop_geometry_uses_guest_display_dimensions() {
+        let mut crt = CrtState::default();
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_user32(&mut registry).unwrap();
+        let mut io = DdrawTestIo::new(0x4000);
+        let call = |crt: &mut CrtState, io: &mut DdrawTestIo, name: &str, args: Vec<u32>| {
+            let id = ImportIdentity::new("user32", ImportSymbol::Name(name.into()));
+            registry.invoke_with_io(&id, registry.target_address(&id).unwrap(),
+                &GuestCallFrame { return_address:0, ecx:0, argument_base:0, arguments:args }, crt, io).unwrap()
+        };
+        assert_eq!(call(&mut crt,&mut io,"GetDesktopWindow",vec![]),ProviderReturn::U32(DESKTOP_WINDOW_HANDLE));
+        for (w,h) in [(640,480),(1920,1080)] {
+            crt.ddraw.display_width=w;
+            crt.ddraw.display_height=h;
+            for name in ["GetWindowRect","GetClientRect"] {
+                assert_eq!(call(&mut crt,&mut io,name,vec![DESKTOP_WINDOW_HANDLE,0x100]),ProviderReturn::U32(1));
+                assert_eq!([io.read_u32(0x100).unwrap(),io.read_u32(0x104).unwrap(),
+                    io.read_u32(0x108).unwrap(),io.read_u32(0x10c).unwrap()],[0,0,w,h]);
+            }
+        }
+        crt.window_rect.insert(10,(20,30,40,50));
+        crt.window_style.insert(10,0x4000_0000);
+        crt.window_parent.insert(10,DESKTOP_WINDOW_HANDLE);
+        assert_eq!(window_screen_origin(&crt,10),Some((20,30)));
+        assert_eq!(call(&mut crt,&mut io,"GetWindowRect",vec![10,0x100]),ProviderReturn::U32(1));
+        assert_eq!(io.read_u32(0x100).unwrap(),20);
+        assert_eq!(io.read_u32(0x104).unwrap(),30);
+        crt.ddraw.display_width=u32::MAX;
+        assert_eq!(call(&mut crt,&mut io,"GetWindowRect",vec![DESKTOP_WINDOW_HANDLE,0x100]),ProviderReturn::U32(0));
+        assert_eq!(io.read_u32(0x100).unwrap(),20);
     }
 
     #[test]

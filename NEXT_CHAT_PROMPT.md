@@ -5448,3 +5448,27 @@ Recorded codec GetWindowLongA/SetWindowLongA imports now share GWL_ID with exist
 ### Batch 179 — Codec GetDC/ReleaseDC ownership
 
 The recorded codec imports GetDC and ReleaseDC now distinguish acquired window/screen contexts from compatible memory DCs. GetDC accepts the existing desktop pseudo-window and NULL screen target. ReleaseDC rejects stale/unknown handles, brushes/bitmaps, mismatched owners, memory DCs, BeginPaint contexts and DirectDraw staging contexts without deleting anything; matching window/screen contexts and their selected brush tracking are retired normally. Expanded mfc_system_colors_and_desktop_dc_are_available regression verifies screen/desktop, wrong-owner, duplicate release, invalid object and memory DC lifetime. Local validation: cargo test --manifest-path runtime/Cargo.toml mfc_system_colors_and_desktop_dc_are_available. Batch 178 source commit e83d5723263acfa6a031feb23b10e379a4ca33c4. No compilation or gameplay run. P2 remains 10/12 (83.3%); no broad unsupported codec behavior claimed.
+
+
+### Batch 180 — Codec desktop rectangle routing
+
+GetDesktopWindow/GetWindowRect/GetClientRect are recorded codec imports. The desktop pseudo-window now reports the existing logical guest display rectangle with origin zero and bounded nonzero dimensions, not a failed lookup into regular HWND storage. Parent-origin walks can terminate at the desktop; no host-monitor geometry or fabricated HWND is inserted. Regression codec_desktop_geometry_uses_guest_display_dimensions checks 640x480 and 1920x1080, child coordinates and invalid-size output preservation. Local validation: cargo test --manifest-path runtime/Cargo.toml codec_desktop_geometry_uses_guest_display_dimensions. Batch 179 source commit ee99790ad61d429b4e7a0cd33e521decc8a3690f. No compilation or runtime validation.
+
+#### P2 checkpoint after batch 180
+
+| Package | Implementation | Remaining evidence gate |
+|---|---|---|
+| DirectSound PCM core | Done | Local validation |
+| AVI container/index | Done | Local validation |
+| AVI metadata/raw reads | Done | Local validation |
+| Explicit VFW registration | Done | Local validation |
+| Native DriverProc bridge | Done | Local validation |
+| VFW open/query/close | Done | Local validation |
+| VFW begin/end/frame | Done | Local validation |
+| MCI/CD audio | Done | Local validation |
+| Codec dependency resolution | Partial | All recorded static import names admitted; handler-initiated stack-changing SEH requires exact live handler/target/stack trace and safe host-frame transfer; further owner-draw behavior requires actual callback/operation evidence |
+| Movie presentation/PCM | Done | Local validation |
+| Movie synchronization/skip | Done | Local validation |
+| Remaining retail fixes | Partial | Raw tick precision fixed; zero/short-delta vehicle physics consumer not mapped; other historical gameplay-specific changes lack confirmed source mapping and behavioral fixtures |
+
+P0 100%, P1 0%, P2 10/12 (83.3%). Batches 175–180 only on work/native-x86. Supplied retail PE disassembly has many direct delta consumers, including guarded division at 0x44ad06; this does not establish which update advances vehicles on zero elapsed time. Do not clamp/fabricate time or skip entire guest frames. Supplied changelog explicitly separates movement, long-uptime precision, proximity mine active state, turret aim/effects, HOVER transitions and silent warnings; a changelog symptom isn't a verified instruction mapping. Need local original-game traces/repro fixtures of these states (vehicle update caller with tick/delta/position, entity state and relevant call stacks) before patching the simulation. Supplied tar archives were checked for named Indeo/Cinepak DLLs and none matched; runtime requires locally provided owned codec DLLs. Existing stackful provider/callback bridge uses Rust host frames on the guest stack; general nonlocal RtlUnwind into a codec handler cannot simply set ESP/EIP without dropping live host frames. Obtain a live codec exception trace with handler/target/active call boundaries, and configuration/About UI callback log before extending the bridge or adding undocumented drawing operations. No claims of 100%, no CI, no compilation/test execution or gameplay. No retail binaries/assets redistributed; preserve existing providers and licensing.
