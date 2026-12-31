@@ -5367,3 +5367,39 @@ Shared LoadBitmapA validates BI_RGB header, plane count, signed height, bounded 
 ### P2 batch 169 — native SEH search scratch and continuation checks
 
 Use one owned scratch allocation for exception record, x86 CONTEXT and dispatcher slot. Set search-active only after successful setup, clear it and release scratch on all ordinary success/error returns. Reset dispatcher slot before each handler, reject stale TEB/registration-chain continuation and malformed context length before allocation. Regression native_seh_search_releases_scratch_and_resets_state_on_all_return_paths captures the real synthetic handler scratch pointer and checks it was freed after both success and unhandled failure. No nonlocal control transfer implemented: abandoning active Rust bridge frames would need a dedicated safe transfer design and actual handler trace. Existing return-address targeted RtlUnwind remains. Local static inspection of supplied original SHA256 22423e0bb090b6be6e10bca10a7c2d851da7e3708c30d27687369d40f93987d0 confirms source volume field +0x24 receives converted gain at 0x49fc21 and 0x4a122a; 0x4a1216 multiplies source by global slider before conversion. Once saturated, exact original linear source gain cannot be inferred from that field. Need verified source-gain provenance/voice lifetime across creation, setter and resume before restoring zero-slider transitions. Uniform-paletted RGB565 routine mapping still unverified. P2 10/12 (83.3%), two Partial; no build, test or gameplay execution, no bundled retail binaries/assets or ownership bypass.
+
+### P2 checkpoint — batch 170 static integration review and evidence gates
+
+Verified branch source commits (all [skip ci]):
+- 5d2ea0411ebc5ee4c0f17ff62b03ae9f409abfc3: modal client target, DrawTextA, clipped composition, bitmap SRCCOPY.
+- dd4b53868d5428f46f9552a4c87b601bda3a1168: paint invalidation, callbacks, brush/DC cleanup.
+- 8bf810f380cea42ba82b5e3cb8d979ab86dc0eaf: bitmap resource validation/source clipping.
+- bf02f5093b9411ab1ca9a3b2448cee85031cddd2: native SEH scratch lifetime/continuation checks.
+
+| P2 package | Implementation | Remaining |
+|---|---|---|
+| DirectSound PCM core | Done | Local validation |
+| AVI container/index | Done | Local validation |
+| AVI metadata/raw reads | Done | Local validation |
+| Explicit VFW registration | Done | Local validation |
+| Native DriverProc bridge | Done | Local validation |
+| VFW open/query/close | Done | Local validation |
+| VFW begin/end/frame | Done | Local validation |
+| MCI/CD audio | Done | Local validation with owned tracks |
+| Codec dependency resolution | Partial | Targeted RtlUnwind and modal drawing implemented within stated scope; live handler-initiated nonlocal transfer needs safe bridge design and trace; additional owner-draw APIs need actual call evidence |
+| Movie presentation/PCM | Done | Local validation with owned codecs |
+| Movie synchronization/skip | Done | Local validation |
+| Remaining retail fixes | Partial | Exact saturated source gain needs provenance across voice lifetime; uniform paletted RGB565 requires verified original routine mapping and reproducible fixture; other unverified changelog behavior |
+P0 100%, P1 0%, P2 10/12 (83.3%). Tests are deferred, not counted as incomplete implementation. The two partial packages remain genuinely incomplete.
+
+Read-only supplied retail original has recorded hash 22423e0bb090b6be6e10bca10a7c2d851da7e3708c30d27687369d40f93987d0, stripped symbol table. Original play paths 0x49fd29..0x49fd43 and 0x49fd80..0x49fd97 compute product with global slider and per-call source multiplier before the 0x49fa10 conversion/voice choice; 0x49fc21 stores only converted result on selected voice. Setter 0x4a1216..0x4a122a overwrites it with converted product too. Need trace or verified complete voice provenance (including reused duplicates) before adding a base-gain cache. The archive's two Recoil executables both hash to 46dc73ecde67e2592919fabc52445cf7add834674afcedbe85f2b1905f5ca1de, not the previously recorded comparative reference ac892709695641e39880e045be31e6e7a48a92bf7bde5332ccdba1ac85e6d57b; do not apply reference addresses to the original. No verified uniform-alpha mapping from the present original. Nonlocal SEH would abandon Rust host frames; do not remove current search/target-IP guards without designing and validating a safe transfer boundary. Need actual codec/retail traces to choose additional owner-draw APIs, not broad speculative stubs.
+
+Local Fish validation (no CI):
+```fish
+git pull --ff-only origin work/native-x86
+cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu dialog_ -- --test-threads=1
+cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu draw_text_a_ -- --test-threads=1
+cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu native_seh_ -- --test-threads=1
+cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu native_targeted_unwind -- --test-threads=1
+```
+Use existing 32-bit interactive feature/dependency environment for codec dialog and movie validation. Verify real config and nested About, redraw/close, original gameplay regression and absence of primary surface damage. No compilation/gameplay ran here; user supplies legitimately acquired installed game and codecs. No retail assets, binaries or ownership bypass; respect licensing. Never touch main or work/discovery-shadow.
