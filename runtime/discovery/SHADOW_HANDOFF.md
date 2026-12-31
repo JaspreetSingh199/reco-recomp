@@ -4659,3 +4659,8 @@ Source commit `61e9e92a79aed0aecd021df6368aace44dc9cc8e`. Host queue failure now
 ### P2 batch 167A — paint context ownership
 
 Source commit `1bd321eda9a0a43a796707084fd46f02c42f5d11`. BeginPaint writes a complete initialized PAINTSTRUCT before publishing a DC; EndPaint rejects null, stale and wrong-window contexts instead of removing an arbitrary DC. Added `dialog_end_paint_requires_matching_window_and_context`. Compilation/tests deferred. Custom GDI drawing and redraw integration remain open; P2 10/12 (83.3%). Next 167B: inspect existing GDI drawing target and modal presentation integration. No retail assets bundled.
+
+
+### P2 batch 167B — window-owned GDI context cleanup
+
+Source commit `a60d14005712075585a7472a49b2bbe8e84b380a`. Shared window destruction retires owned window DCs and paint contexts while preserving unrelated and memory DCs. Added `dialog_destroy_retires_owned_window_dcs_only`. This is lifecycle groundwork, not custom drawing completion. Next split: modal drawing target, coordinate clipping, text raster integration, redraw callbacks, regression review. P2 10/12 (83.3%). Compilation and tests deferred; no retail assets bundled.
