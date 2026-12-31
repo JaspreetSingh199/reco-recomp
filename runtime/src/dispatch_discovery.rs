@@ -6882,6 +6882,30 @@ fn gdi_draw_text(
 }
 
 #[allow(clippy::too_many_arguments)]
+// The shared DirectDraw primary owns the active indexed display palette.
+// A true-color display has no system palette; do not synthesize black
+// entries or expose an unrelated offscreen texture palette to a codec.
+fn gdi_system_palette(crt:&CrtState,hdc:u32)->Option<&[u32]>{
+    if !matches!(crt.gdi_objects.get(&hdc),Some(GdiObject::Dc(_))){return None;}
+    let surface=crt.ddraw.surfaces.get(&crt.ddraw.primary)?;
+    if surface.bpp!=8||surface.lost{return None;}
+    let entries=&crt.ddraw.palettes.get(&surface.palette)?.entries;
+    Some(&entries[..entries.len().min(256)])
+}
+fn gdi_get_system_palette_entries(io:&mut dyn GuestIo,crt:&CrtState,hdc:u32,
+    start:u32,count:u32,destination:u32)->Result<u32,DispatchError>{
+    let Some(entries)=gdi_system_palette(crt,hdc) else{return Ok(0);};
+    if destination==0{return Ok(entries.len() as u32);}
+    let start=start as usize;
+    if start>=entries.len(){return Ok(0);}
+    let count=(count as usize).min(entries.len()-start);
+    if count==0{return Ok(0);}
+    let mut raw=Vec::with_capacity(count*4);
+    for entry in &entries[start..start+count]{raw.extend(entry.to_le_bytes());}
+    io.write_bytes(destination,&raw).map_err(DispatchError::GuestIo)?;
+    Ok(count as u32)
+}
+
 fn gdi_blit(
     io: &mut dyn GuestIo,
     crt: &mut CrtState,
@@ -10263,21 +10287,17 @@ impl GuestCallRegistry {
                     12 => 32,       // BITSPIXEL
                     14 => 1,        // PLANES
                     30 => 256,      // PALETTESIZE
-                    38 => 0,        // RASTERCAPS
+                    38 => if gdi_system_palette(crt,hdc).is_some(){0x100}else{0}, // RC_PALETTE
+                    104 => gdi_system_palette(crt,hdc).map_or(0,|p|p.len() as u32), // SIZEPALETTE
                     88 | 90 => 96,  // LOGPIXELSX/Y
                     _ => 0,
                 };
                 Ok(ProviderReturn::U32(value))
             }
             InternalProvider::GdiGetSystemPaletteEntries => {
-                let entries = frame.arguments[2] as usize;
-                let pointer = frame.arguments[3];
-                let count = entries.min(256);
-                if pointer != 0 {
-                    io.write_bytes(pointer, &vec![0u8; count * 4])
-                        .map_err(DispatchError::GuestIo)?;
-                }
-                Ok(ProviderReturn::U32(count as u32))
+                let count=gdi_get_system_palette_entries(io,crt,frame.arguments[0],
+                    frame.arguments[1],frame.arguments[2],frame.arguments[3])?;
+                Ok(ProviderReturn::U32(count))
             }
             InternalProvider::GdiBitBlt | InternalProvider::GdiStretchBlt => {
                 let is_stretch = registration.implementation == InternalProvider::GdiStretchBlt;
@@ -20291,6 +20311,37 @@ mod tests {
         assert_eq!(io.read_u32(0x110).unwrap(),3);
         assert_eq!(&crt.modal_canvases[&10].pixels[..4],&[0;4]);
         assert_eq!(&crt.modal_canvases[&10].pixels[12..16],&[255;4]);
+    }
+
+    #[test]
+    fn codec_system_palette_entries_use_live_primary_and_requested_range(){
+        let mut io=DdrawTestIo::new(0x4000);
+        let mut crt=CrtState::default();
+        let dc=100;
+        crt.gdi_objects.insert(dc,GdiObject::Dc(GdiDc{bitmap:0,hwnd:10,is_window_dc:true,
+            font:0,text_color:0,bk_color:0,bk_mode:1}));
+        io.write_bytes(0x1000,&[0xa5;16]).unwrap();
+        assert_eq!(gdi_get_system_palette_entries(&mut io,&crt,dc,0,3,0x1000).unwrap(),0);
+        assert_eq!(io.read_bytes(0x1000,16).unwrap(),[0xa5;16]);
+        let pixel_format=DdrawPixelFormat{flags:0x20,bit_count:8,red_mask:0,green_mask:0,blue_mask:0,alpha_mask:0};
+        let surface=DdrawSurface{width:1,height:1,pitch:4,bpp:8,pixel_format,caps:0,caps2:0,
+            pixels:0x2000,locked:false,lost:false,attached:Vec::new(),palette:300,
+            src_color_key:None,dest_color_key:None,is_primary:true,dc_count:0};
+        crt.ddraw.primary=200;
+        crt.ddraw.surfaces.insert(200,surface);
+        let mut entries=vec![0;256];entries[254]=0x00332211;entries[255]=0x00665544;
+        crt.ddraw.palettes.insert(300,DdrawPalette{entries,flags:0});
+        assert_eq!(gdi_get_system_palette_entries(&mut io,&crt,dc,0,0,0).unwrap(),256);
+        assert_eq!(gdi_get_system_palette_entries(&mut io,&crt,dc,254,u32::MAX,0x1000).unwrap(),2);
+        assert_eq!(io.read_bytes(0x1000,16).unwrap(),[0x11,0x22,0x33,0,0x44,0x55,0x66,0,0xa5,0xa5,0xa5,0xa5,0xa5,0xa5,0xa5,0xa5]);
+        assert_eq!(gdi_get_system_palette_entries(&mut io,&crt,dc,256,1,0x1000).unwrap(),0);
+        assert_eq!(gdi_get_system_palette_entries(&mut io,&crt,99,0,1,0x1000).unwrap(),0);
+        crt.ddraw.palettes.get_mut(&300).unwrap().entries[255]=0x00ccbbaa;
+        assert_eq!(gdi_get_system_palette_entries(&mut io,&crt,dc,255,1,0x1000).unwrap(),1);
+        assert_eq!(io.read_bytes(0x1000,4).unwrap(),[0xaa,0xbb,0xcc,0]);
+        crt.ddraw.surfaces.get_mut(&200).unwrap().bpp=16;
+        assert_eq!(gdi_get_system_palette_entries(&mut io,&crt,dc,0,1,0x1000).unwrap(),0);
+        assert_eq!(io.read_bytes(0x1000,4).unwrap(),[0xaa,0xbb,0xcc,0]);
     }
 
     #[test]
