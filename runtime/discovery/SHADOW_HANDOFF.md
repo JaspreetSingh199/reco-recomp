@@ -4798,3 +4798,6 @@ Batches 183 (7f9dc00) and 184 (2db7d9a) add empty/malformed unwind regression so
 
 
 185A mapped; 185B/C partial source commit 8d85353850589282ab26358f027edfcec8a1f57d tracks synchronous call_guest_abi frames by dispatcher and TEB with scoped cleanup and interleaved-thread regression. Direct SEH handler calls not yet tracked; no stack transfer or local compilation/tests. P2 83.3%, P1 0%. Next integrate direct SEH calls and review coverage before ticking B/C.
+
+
+185B/C source complete for shared synchronous callback bridge and direct SEH search/unwind handler calls: 75c28fb433e35a6b94be438f4a61283ca5d88b2b. Added dispatcher isolation/recursive target regression; local filters callback_frames_. No compilation or test execution. Tracking is not a nonlocal transfer mechanism. P2 83.3%, P1 0%. Next 185D.
