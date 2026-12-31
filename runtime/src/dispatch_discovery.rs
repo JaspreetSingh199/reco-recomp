@@ -5723,6 +5723,106 @@ pub(crate) fn push_guest_message(
     });
 }
 
+// Decode only bounded BI_RGB DIB resources; no allocation in guest memory until validated.
+fn gdi_decode_bitmap_resource(raw:&[u8])->Result<(i32,i32,Vec<u8>),DispatchError>{
+    if raw.len()<40||u16::from_le_bytes([raw[12],raw[13]])!=1{return Err(DispatchError::GuestIo("invalid bitmap resource header".into()));}
+    let width = i32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]);
+    let raw_height = i32::from_le_bytes([raw[8], raw[9], raw[10], raw[11]]);
+    let bit_count = u16::from_le_bytes([raw[14], raw[15]]) as u32;
+    let compression = u32::from_le_bytes([raw[16], raw[17], raw[18], raw[19]]);
+    let colors_used = u32::from_le_bytes([raw[32], raw[33], raw[34], raw[35]]);
+    if width <= 0 || width > 4096
+        || raw_height == 0 || raw_height.checked_abs().is_none_or(|h|h>4096)
+        || compression != 0
+        || !matches!(bit_count, 1 | 4 | 8 | 16 | 24 | 32)
+    {
+        return Err(DispatchError::GuestIo(format!(
+            "unsupported bitmap resource {width}x{raw_height} {bit_count}bpp compression={compression}"
+        )));
+    }
+    let height = raw_height.abs();
+    let bottom_up = raw_height > 0;
+    let header_size = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]) as usize;
+    let palette_count = if bit_count <= 8 {
+        if colors_used == 0 {
+            1usize << bit_count
+        } else {
+            colors_used as usize
+        }
+    } else if colors_used > 0 {
+        colors_used as usize
+    } else {
+        0
+    };
+    if header_size<40||header_size>raw.len()||palette_count>256 || (bit_count<=8 && palette_count>(1usize<<bit_count)) {
+        return Err(DispatchError::GuestIo("invalid bitmap resource header/palette".into()));
+    }
+    let palette_offset = header_size;
+    let pixel_offset = palette_offset.checked_add(palette_count*4).ok_or_else(||DispatchError::GuestIo("bitmap resource palette overflow".into()))?;
+    let row_stride = (((width as usize) * bit_count as usize + 31) / 32) * 4;
+    if pixel_offset.checked_add(row_stride * height as usize).is_none_or(|end|end>raw.len()) {
+        return Err(DispatchError::GuestIo("truncated bitmap resource".into()));
+    }
+    let total = (width as u32) * (height as u32) * 4;
+    let mut output = vec![0u8; total as usize];
+    for y in 0..height as usize {
+        let src_y = if bottom_up {
+            height as usize - 1 - y
+        } else {
+            y
+        };
+        let row = &raw[pixel_offset + src_y * row_stride..];
+        for x in 0..width as usize {
+            let out = (y * width as usize + x) * 4;
+            let (b, g, r) = match bit_count {
+                32 => (row[x * 4], row[x * 4 + 1], row[x * 4 + 2]),
+                24 => (row[x * 3], row[x * 3 + 1], row[x * 3 + 2]),
+                16 => {
+                    let value = u16::from_le_bytes([row[x * 2], row[x * 2 + 1]]);
+                    let r5 = ((value >> 10) & 0x1f) as u8;
+                    let g5 = ((value >> 5) & 0x1f) as u8;
+                    let b5 = (value & 0x1f) as u8;
+                    (
+                        (b5 << 3) | (b5 >> 2),
+                        (g5 << 3) | (g5 >> 2),
+                        (r5 << 3) | (r5 >> 2),
+                    )
+                }
+                8 | 4 | 1 => {
+                    let index = match bit_count {
+                        8 => row[x] as usize,
+                        4 => {
+                            let byte = row[x / 2];
+                            if x % 2 == 0 {
+                                (byte >> 4) as usize
+                            } else {
+                                (byte & 0xf) as usize
+                            }
+                        }
+                        _ => {
+                            let byte = row[x / 8];
+                            if byte & (0x80 >> (x % 8)) != 0 {
+                                1
+                            } else {
+                                0
+                            }
+                        }
+                    };
+                    if index>=palette_count {return Err(DispatchError::GuestIo("bitmap resource palette index out of bounds".into()));}
+                    let entry = palette_offset + index * 4;
+                    (raw[entry], raw[entry + 1], raw[entry + 2])
+                }
+                _ => (0, 0, 0),
+            };
+            output[out] = b;
+            output[out + 1] = g;
+            output[out + 2] = r;
+            output[out + 3] = 0xff;
+        }
+    }
+    Ok((width,height,output))
+}
+
 fn gdi_next_handle(crt: &mut CrtState) -> u32 {
     let handle = crt.next_object_handle;
     crt.next_object_handle = crt.next_object_handle.saturating_add(4);
@@ -6863,6 +6963,10 @@ fn gdi_blit(
     if x1 <= x0 || y1 <= y0 {
         return Ok(());
     }
+    let source_point=|x:i32,y:i32|->(i64,i64){
+        (i64::from(sx)+(i64::from(x)-i64::from(dx))*i64::from(sw)/i64::from(dw),
+         i64::from(sy)+(i64::from(y)-i64::from(dy))*i64::from(sh)/i64::from(dh))
+    };
     let sample = |x: i32, y: i32| -> [u8; 4] {
         let px = (i64::from(sx) + (i64::from(x) - i64::from(dx)) * i64::from(sw) / i64::from(dw))
             .clamp(0, i64::from(src_bitmap.width - 1)) as usize;
@@ -6880,6 +6984,10 @@ fn gdi_blit(
         let canvas=modal_canvas(crt,dest_dc.hwnd).ok_or_else(||DispatchError::GuestIo("modal blit target unavailable".into()))?;
         for y in y0..y1 {
             for x in x0..x1 {
+                // Unlike the legacy primary path, do not smear the source
+                // edge over a modal client when a bitmap read is out of bounds.
+                let (sx,sy)=source_point(x,y);
+                if sx<0||sy<0||sx>=i64::from(src_bitmap.width)||sy>=i64::from(src_bitmap.height){continue;}
                 let mut pixel=sample(x,y);
                 pixel[3]=255;
                 let at=(y as usize*canvas.width as usize+x as usize)*4;
@@ -9906,8 +10014,8 @@ impl GuestCallRegistry {
                 else {
                     return Ok(ProviderReturn::U32(0));
                 };
-                if size < 40 {
-                    return Err(DispatchError::GuestIo("bitmap resource too small".into()));
+                if !(40..=64*1024*1024).contains(&size) {
+                    crt.last_error=13;return Ok(ProviderReturn::U32(0));
                 }
                 let data = base
                     .checked_add(data_rva)
@@ -9915,100 +10023,14 @@ impl GuestCallRegistry {
                 let raw = io
                     .read_bytes(data, size as usize)
                     .map_err(DispatchError::GuestIo)?;
-                let width = i32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]);
-                let raw_height = i32::from_le_bytes([raw[8], raw[9], raw[10], raw[11]]);
-                let bit_count = u16::from_le_bytes([raw[14], raw[15]]) as u32;
-                let compression = u32::from_le_bytes([raw[16], raw[17], raw[18], raw[19]]);
-                let colors_used = u32::from_le_bytes([raw[32], raw[33], raw[34], raw[35]]);
-                if width <= 0
-                    || raw_height == 0
-                    || compression != 0
-                    || !matches!(bit_count, 1 | 4 | 8 | 16 | 24 | 32)
-                {
-                    return Err(DispatchError::GuestIo(format!(
-                        "unsupported bitmap resource {width}x{raw_height} {bit_count}bpp compression={compression}"
-                    )));
-                }
-                let height = raw_height.abs();
-                let bottom_up = raw_height > 0;
-                let header_size = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]) as usize;
-                let palette_count = if bit_count <= 8 {
-                    if colors_used == 0 {
-                        1usize << bit_count
-                    } else {
-                        colors_used as usize
-                    }
-                } else if colors_used > 0 {
-                    colors_used as usize
-                } else {
-                    0
+                let (width,height,output)=match gdi_decode_bitmap_resource(&raw){
+                    Ok(v)=>v,Err(_)=>{crt.last_error=13;return Ok(ProviderReturn::U32(0));}
                 };
-                let palette_offset = header_size;
-                let pixel_offset = palette_offset + palette_count * 4;
-                let row_stride = (((width as usize) * bit_count as usize + 31) / 32) * 4;
-                if pixel_offset + row_stride * height as usize > raw.len() {
-                    return Err(DispatchError::GuestIo("truncated bitmap resource".into()));
+                let pixels=io.allocate(output.len() as u32).map_err(DispatchError::GuestIo)?;
+                if let Err(error)=io.write_bytes(pixels,&output){
+                    io.free(pixels).map_err(DispatchError::GuestIo)?;
+                    return Err(DispatchError::GuestIo(error));
                 }
-                let total = (width as u32) * (height as u32) * 4;
-                let pixels = io.allocate(total).map_err(DispatchError::GuestIo)?;
-                let mut output = vec![0u8; total as usize];
-                for y in 0..height as usize {
-                    let src_y = if bottom_up {
-                        height as usize - 1 - y
-                    } else {
-                        y
-                    };
-                    let row = &raw[pixel_offset + src_y * row_stride..];
-                    for x in 0..width as usize {
-                        let out = (y * width as usize + x) * 4;
-                        let (b, g, r) = match bit_count {
-                            32 => (row[x * 4], row[x * 4 + 1], row[x * 4 + 2]),
-                            24 => (row[x * 3], row[x * 3 + 1], row[x * 3 + 2]),
-                            16 => {
-                                let value = u16::from_le_bytes([row[x * 2], row[x * 2 + 1]]);
-                                let r5 = ((value >> 10) & 0x1f) as u8;
-                                let g5 = ((value >> 5) & 0x1f) as u8;
-                                let b5 = (value & 0x1f) as u8;
-                                (
-                                    (b5 << 3) | (b5 >> 2),
-                                    (g5 << 3) | (g5 >> 2),
-                                    (r5 << 3) | (r5 >> 2),
-                                )
-                            }
-                            8 | 4 | 1 => {
-                                let index = match bit_count {
-                                    8 => row[x] as usize,
-                                    4 => {
-                                        let byte = row[x / 2];
-                                        if x % 2 == 0 {
-                                            (byte >> 4) as usize
-                                        } else {
-                                            (byte & 0xf) as usize
-                                        }
-                                    }
-                                    _ => {
-                                        let byte = row[x / 8];
-                                        if byte & (0x80 >> (x % 8)) != 0 {
-                                            1
-                                        } else {
-                                            0
-                                        }
-                                    }
-                                };
-                                let entry =
-                                    palette_offset + index.min(palette_count.saturating_sub(1)) * 4;
-                                (raw[entry], raw[entry + 1], raw[entry + 2])
-                            }
-                            _ => (0, 0, 0),
-                        };
-                        output[out] = b;
-                        output[out + 1] = g;
-                        output[out + 2] = r;
-                        output[out + 3] = 0xff;
-                    }
-                }
-                io.write_bytes(pixels, &output)
-                    .map_err(DispatchError::GuestIo)?;
                 let handle = gdi_next_handle(crt);
                 crt.gdi_objects.insert(
                     handle,
@@ -20219,6 +20241,28 @@ mod tests {
     }
 
     #[test]
+    fn dialog_bitmap_resource_rejects_malformed_geometry_and_palette(){
+        let mut dib=vec![0u8;48];
+        dib[..4].copy_from_slice(&40u32.to_le_bytes());
+        dib[4..8].copy_from_slice(&1i32.to_le_bytes());
+        dib[8..12].copy_from_slice(&1i32.to_le_bytes());
+        dib[12..14].copy_from_slice(&1u16.to_le_bytes());
+        dib[14..16].copy_from_slice(&8u16.to_le_bytes());
+        dib[32..36].copy_from_slice(&1u32.to_le_bytes());
+        dib[40..44].copy_from_slice(&[3,4,5,0]);
+        assert_eq!(gdi_decode_bitmap_resource(&dib).unwrap(),(1,1,vec![3,4,5,255]));
+        dib[44]=1;
+        assert!(gdi_decode_bitmap_resource(&dib).is_err());
+        dib[44]=0;
+        assert!(gdi_decode_bitmap_resource(&dib[..47]).is_err());
+        dib[8..12].copy_from_slice(&i32::MIN.to_le_bytes());
+        assert!(gdi_decode_bitmap_resource(&dib).is_err());
+        dib[8..12].copy_from_slice(&1i32.to_le_bytes());
+        dib[..4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(gdi_decode_bitmap_resource(&dib).is_err());
+    }
+
+    #[test]
     fn dialog_modal_invalidation_coalesces_and_erase_is_clipped(){
         let mut crt=CrtState::default();
         crt.window_proc.insert(10,0x401000);
@@ -20265,6 +20309,9 @@ mod tests {
         io.write_bytes(0x1000,&[7,8,9,0].repeat(4)).unwrap();
         gdi_blit(&mut io,&mut crt,100,-1,-1,2,2,108,0,0,2,2).unwrap();
         assert_eq!(&crt.modal_canvases[&10].pixels[..4],&[7,8,9,255]);
+        let before=crt.modal_canvases[&10].pixels.clone();
+        gdi_blit(&mut io,&mut crt,100,0,0,1,1,108,-1,0,1,1).unwrap();
+        assert_eq!(crt.modal_canvases[&10].pixels,before);
         let mut host=vec![42;8*8*4];
         composite_modal_canvas(&crt,10,&mut host,(8,8),(2,2),2,(3,3,4,4));
         assert_eq!(&host[(3*8+3)*4..(3*8+4)*4],&[7,8,9,255]);
