@@ -4654,3 +4654,8 @@ Source commit `7a18465cf18e1f59c0352eda14e765b4591200d0`: retire playback clock 
 ### P2 batch 166 — host audio failure cleanup
 
 Source commit `61e9e92a79aed0aecd021df6368aace44dc9cc8e`. Host queue failure now stops buffers, clears playback epochs and fails CD transport through a shared cleanup method. Synthetic regression checks clock retirement and PCM storage retention. Tests deferred. Retail executable inspection unavailable in this session (container ClientError); exact pre-mute gain and RGB565 fixes remain open. P2 10/12 implementation packages (83.3%), unchanged. Next actionable codec dependency or verified retail fix.
+
+
+### P2 batch 167A — paint context ownership
+
+Source commit `1bd321eda9a0a43a796707084fd46f02c42f5d11`. BeginPaint writes a complete initialized PAINTSTRUCT before publishing a DC; EndPaint rejects null, stale and wrong-window contexts instead of removing an arbitrary DC. Added `dialog_end_paint_requires_matching_window_and_context`. Compilation/tests deferred. Custom GDI drawing and redraw integration remain open; P2 10/12 (83.3%). Next 167B: inspect existing GDI drawing target and modal presentation integration. No retail assets bundled.
