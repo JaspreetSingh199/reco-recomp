@@ -10122,11 +10122,40 @@ struct PendingNativeUnwind {
 }
 #[cfg(all(target_os="linux",target_arch="x86"))]
 impl PendingNativeUnwind {
+    fn validate_stack(&self,low:u32,top:u32)->Result<(),String>{
+        let frame=self.request.stack;
+        let resume=frame.checked_add(20).ok_or("native unwind stack overflow")?;
+        let capture=frame.checked_sub(36).ok_or("native unwind capture underflow")?;
+        if low>=top||frame%4!=0||capture<low||resume>top{
+            return Err("native unwind stack outside TEB bounds".into());
+        }
+        if self.context.len()!=716||self.context[196..200]!=resume.to_le_bytes(){
+            return Err("native unwind context stack mismatch".into());
+        }
+        Ok(())
+    }
     fn validate_owner(&self,active_teb:Option<u32>)->Result<u32,String>{
         let teb=self.request.same_stack_teb()?;
         if active_teb!=Some(teb){return Err("pending native unwind TEB changed".into());}
         Ok(teb)
     }
+}
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn pending_native_unwind_checks_stack_bounds(){
+    let mut pending=PendingNativeUnwind{
+        request:NativeUnwindRequest{target:0x1800,target_ip:2,record_ptr:0,value:3,caller:2,stack:0x1100,teb:Some(5),search_active:false},
+        context:vec![0;716],chain:vec![],
+    };
+    pending.context[196..200].copy_from_slice(&0x1114u32.to_le_bytes());
+    assert!(pending.validate_stack(0x1000,0x2000).is_ok());
+    assert!(pending.validate_stack(0x1100,0x2000).is_err());
+    assert!(pending.validate_stack(0x1000,0x1110).is_err());
+    assert!(pending.validate_stack(0x2000,0x1000).is_err());
+    pending.context[196]=0;
+    assert!(pending.validate_stack(0x1000,0x2000).is_err());
+    pending.request.stack=u32::MAX-3;
+    assert!(pending.validate_stack(0,u32::MAX).is_err());
 }
 #[cfg(all(test,target_os="linux",target_arch="x86"))]
 #[test]
@@ -13608,6 +13637,12 @@ mod bridge {
                 },
                 NativeBoundaryResult::Unwind(pending)=>{
                     let teb=pending.validate_owner(unsafe{(&*p).active_teb})?;
+                    {
+                        let d=unsafe{&*p};
+                        let top=d.memory.read_u32(teb.checked_add(4).ok_or("TEB overflow")?)?;
+                        let low=d.memory.read_u32(teb.checked_add(8).ok_or("TEB overflow")?)?;
+                        pending.validate_stack(low,top)?;
+                    }
                     let PendingNativeUnwind{request,context,chain}=pending;
                     unsafe{unwind_exception(p,teb,request.target,request.record_ptr,context,chain,request.value)}
                 },
