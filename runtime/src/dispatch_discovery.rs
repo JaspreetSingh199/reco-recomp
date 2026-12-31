@@ -12647,32 +12647,15 @@ impl GuestCallRegistry {
                 let (left, top, right, bottom) =
                     crt.window_rect.get(&hwnd).copied().unwrap_or((0, 0, 0, 0));
                 let hdc = gdi_next_handle(crt);
-                crt.paint_contexts.insert(hdc, hwnd);
-                crt.gdi_objects.insert(
-                    hdc,
-                    GdiObject::Dc(GdiDc {
-                        bitmap: 0,
-                        hwnd,
-                        is_window_dc: true,
-                        font: 0,
-                        text_color: 0,
-                        bk_color: 0x00ff_ffff,
-                        bk_mode: 2,
-                    }),
-                );
-                io.write_bytes(paint_struct, &vec![0u8; 64])
-                    .map_err(DispatchError::GuestIo)?;
-                io.write_u32(paint_struct, hdc)
-                    .map_err(DispatchError::GuestIo)?;
-                io.write_u32(paint_struct + 4, 1)
-                    .map_err(DispatchError::GuestIo)?;
-                for (offset, value) in [0i32, 0, right - left, bottom - top]
-                    .into_iter()
-                    .enumerate()
-                {
-                    io.write_u32(paint_struct + 8 + offset as u32 * 4, value as u32)
-                        .map_err(DispatchError::GuestIo)?;
+                let mut bytes=[0u8;64];
+                for (i,value) in [hdc,1,0,0,right.saturating_sub(left).max(0) as u32,bottom.saturating_sub(top).max(0) as u32].into_iter().enumerate(){
+                    bytes[i*4..i*4+4].copy_from_slice(&value.to_le_bytes());
                 }
+                io.write_bytes(paint_struct,&bytes).map_err(DispatchError::GuestIo)?;
+                crt.paint_contexts.insert(hdc,hwnd);
+                crt.gdi_objects.insert(hdc,GdiObject::Dc(GdiDc{
+                    bitmap:0,hwnd,is_window_dc:true,font:0,text_color:0,bk_color:0x00ff_ffff,bk_mode:2,
+                }));
                 Ok(ProviderReturn::U32(hdc))
             }
             InternalProvider::UserEndPaint => {
@@ -12682,22 +12665,12 @@ impl GuestCallRegistry {
                 } else {
                     0
                 };
-                let hwnd = if hdc != 0 {
-                    let hwnd = crt.paint_contexts.remove(&hdc).unwrap_or(0);
-                    crt.gdi_objects.remove(&hdc);
-                    hwnd
-                } else if let Some((first, hwnd)) = crt
-                    .paint_contexts
-                    .iter()
-                    .next()
-                    .map(|(hdc, hwnd)| (*hdc, *hwnd))
-                {
-                    crt.paint_contexts.remove(&first);
-                    crt.gdi_objects.remove(&first);
-                    hwnd
-                } else {
-                    0
-                };
+                let hwnd=frame.arguments[0];
+                if hdc==0||crt.paint_contexts.get(&hdc)!=Some(&hwnd){
+                    return Ok(ProviderReturn::U32(0));
+                }
+                crt.paint_contexts.remove(&hdc);
+                crt.gdi_objects.remove(&hdc);
                 if hwnd != 0 && crt.window_menu.contains_key(&hwnd) {
                     let _ = draw_menu_bar_surface(io, crt, hwnd)?;
                 }
@@ -20067,6 +20040,28 @@ mod tests {
         assert_eq!(write_codec_profile(&root,"bad\n[other]",Some("x"),Some("z")),Err(87));
         assert_eq!(std::fs::read_to_string(&path).unwrap(),updated);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn dialog_end_paint_requires_matching_window_and_context(){
+        let mut crt=CrtState::default();
+        let mut registry=GuestCallRegistry::new();
+        register_bootstrap_user32(&mut registry).unwrap();
+        let mut io=DdrawTestIo::new(0x4000);
+        crt.window_proc.insert(10,0x401000);
+        crt.window_proc.insert(20,0x401000);
+        let mut call=|name:&str,args:Vec<u32>|{
+            let id=ImportIdentity::new("user32",ImportSymbol::Name(name.into()));
+            registry.invoke_with_io(&id,registry.target_address(&id).unwrap(),&GuestCallFrame{return_address:0,ecx:0,argument_base:0,arguments:args},&mut crt,&mut io).unwrap()
+        };
+        let ProviderReturn::U32(hdc)=call("BeginPaint",vec![10,0x100]) else{panic!("paint context");};
+        assert_ne!(hdc,0);
+        assert_eq!(call("EndPaint",vec![20,0x100]),ProviderReturn::U32(0));
+        assert_eq!(call("EndPaint",vec![10,0]),ProviderReturn::U32(0));
+        assert_eq!(call("EndPaint",vec![10,0x100]),ProviderReturn::U32(1));
+        assert_eq!(call("EndPaint",vec![10,0x100]),ProviderReturn::U32(0));
+        assert!(!crt.paint_contexts.contains_key(&hdc));
+        assert!(!crt.gdi_objects.contains_key(&hdc));
     }
 
     #[test]
