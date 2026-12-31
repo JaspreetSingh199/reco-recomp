@@ -4804,3 +4804,6 @@ Batches 183 (7f9dc00) and 184 (2db7d9a) add empty/malformed unwind regression so
 
 
 185D partial: 0ec2ad208a7d0e80d56df55b8a23a393a08f30fa introduces NativeUnwindRequest and integrates same-stack guard validation with regression native_unwind_request_rejects_unsupported_transfers. Persistent pending state and propagation not implemented; no unsafe transfer enabled. No local tests/build. P2 83.3%, P1 0%. Next pending-state lifecycle or independent 185E validation.
+
+
+185D source complete for owned single-consumption pending unwind state across existing provider boundary: 3326d9873c36405803fe97cd6d501d1f22110405. Validates active TEB before consuming request/context/chain. Regression pending_native_unwind_rejects_changed_owner. No persistent cross-fiber queue or nonlocal transfer enabled; those propagation semantics remain later tasks. No compilation/tests. P2 83.3%, P1 0%. Next 185E.
