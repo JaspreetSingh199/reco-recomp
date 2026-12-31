@@ -4795,3 +4795,6 @@ Source commits c3314c73bc3f2a05fb18fa63d2b44a6902cf2c67 and ea99347dbdcc7ff7d3a4
 ### Instant backlog checkpoint
 
 Batches 183 (7f9dc00) and 184 (2db7d9a) add empty/malformed unwind regression source and stale snapshot preflight plus handler identity safeguards. Not compiled or tested locally. Authoritative next-task checklist and reusable prompt now in NEXT_CHAT_PROMPT.md at 60cc4d3ba94899fba0d0c8122064be3fb573b758: 66 proposed P2 and 127 proposed P1 atomic items, resume 185A or first actionable unchecked item. P2 remains 83.3%, P1 0%, P0 recorded implementation 100%. Evidence gates unchanged; no architecture changes without approval. Instant only; tick verified work and record commits, skip blocked tasks and continue independent tasks. No CI or protected branch changes.
+
+
+185A mapped; 185B/C partial source commit 8d85353850589282ab26358f027edfcec8a1f57d tracks synchronous call_guest_abi frames by dispatcher and TEB with scoped cleanup and interleaved-thread regression. Direct SEH handler calls not yet tracked; no stack transfer or local compilation/tests. P2 83.3%, P1 0%. Next integrate direct SEH calls and review coverage before ticking B/C.
