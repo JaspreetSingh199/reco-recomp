@@ -1345,6 +1345,10 @@ pub(crate) fn modal_numeric_key(crt:&mut CrtState,hwnd:u32,key:i32)->bool{
     crt.window_edit_selection.insert(hwnd,(a,a));true
 }
 fn destroy_window_state(crt:&mut CrtState,hwnd:u32){
+    // Window-owned DCs cannot survive their HWND. Memory DCs and selected
+    // shared GDI objects remain independently owned.
+    crt.paint_contexts.retain(|_,owner|*owner!=hwnd);
+    crt.gdi_objects.retain(|_,object|!matches!(object,GdiObject::Dc(dc) if dc.is_window_dc&&dc.hwnd==hwnd));
     crt.window_proc.remove(&hwnd);
     crt.window_class.remove(&hwnd);
     crt.window_long
@@ -20040,6 +20044,25 @@ mod tests {
         assert_eq!(write_codec_profile(&root,"bad\n[other]",Some("x"),Some("z")),Err(87));
         assert_eq!(std::fs::read_to_string(&path).unwrap(),updated);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn dialog_destroy_retires_owned_window_dcs_only(){
+        let mut crt=CrtState::default();
+        for (handle,hwnd,is_window_dc) in [(100,10,true),(104,10,true),(108,20,true),(112,10,false)]{
+            crt.gdi_objects.insert(handle,GdiObject::Dc(GdiDc{
+                bitmap:0,hwnd,is_window_dc,font:0,text_color:0,bk_color:0,bk_mode:2,
+            }));
+        }
+        crt.paint_contexts.insert(100,10);
+        crt.paint_contexts.insert(108,20);
+        destroy_window_state(&mut crt,10);
+        assert!(!crt.gdi_objects.contains_key(&100));
+        assert!(!crt.gdi_objects.contains_key(&104));
+        assert!(crt.gdi_objects.contains_key(&108));
+        assert!(crt.gdi_objects.contains_key(&112));
+        assert!(!crt.paint_contexts.contains_key(&100));
+        assert_eq!(crt.paint_contexts.get(&108),Some(&20));
     }
 
     #[test]
