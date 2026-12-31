@@ -12172,6 +12172,23 @@ mod bridge {
             });
         }
     }
+    // Callers validate the handler address and registration before entry.
+    unsafe fn call_seh_handler(p:*mut NativeDispatch,handler:u32,args:[u32;4])->u32{
+        let _frame=CallbackFrame::enter(p as usize,unsafe{(&*p).active_teb},handler);
+        let f:extern "C" fn(u32,u32,u32,u32)->u32=unsafe{std::mem::transmute(handler)};
+        f(args[0],args[1],args[2],args[3])
+    }
+    #[test]
+    fn callback_frames_isolate_dispatchers_and_recursive_targets(){
+        let a=CallbackFrame::enter(1,Some(10),100);
+        let b=CallbackFrame::enter(2,Some(10),100);
+        let nested=CallbackFrame::enter(1,Some(10),100);
+        drop(nested);
+        drop(a);
+        CALLBACK_FRAMES.with(|f|assert_eq!(&*f.borrow(),&[(2,Some(10),100)]));
+        drop(b);
+        CALLBACK_FRAMES.with(|f|assert!(f.borrow().is_empty()));
+    }
     #[test]
     fn callback_frames_allow_interleaved_guest_threads(){
         let a=CallbackFrame::enter(1,Some(10),100);
@@ -13084,8 +13101,7 @@ mod bridge {
                     if !d.memory.is_executable(handler){return Err("native SEH handler is not executable".into());}
                     d.memory.write_u32(dispatcher_ptr,0)?;
                 }
-                let f:extern "C" fn(u32,u32,u32,u32)->u32=unsafe{std::mem::transmute(handler)};
-                let disposition=f(record_ptr,frame,context_ptr,dispatcher_ptr);
+                let disposition=unsafe{call_seh_handler(p,handler,[record_ptr,frame,context_ptr,dispatcher_ptr])};
                 // The restricted search can return only through the same
                 // registration chain and TEB. Never resume a stale context.
                 {
@@ -13156,9 +13172,8 @@ mod bridge {
                     }
                     d.memory.write_u32(dc,0)?;
                 }
-                let f:extern "C" fn(u32,u32,u32,u32)->u32=unsafe{std::mem::transmute(handler)};
                 eprintln!("NATIVE_SEH_UNWIND_HANDLER frame={frame:08x} handler={handler:08x} next={next:08x}");
-                let disposition=f(r,frame,c,dc);
+                let disposition=unsafe{call_seh_handler(p,handler,[r,frame,c,dc])};
                 eprintln!("NATIVE_SEH_UNWIND_DISPOSITION frame={frame:08x} handler={handler:08x} disposition={disposition}");
                 let d=unsafe{&mut *p};
                 if disposition!=1||d.active_teb!=Some(teb)||d.memory.read_u32(teb)?!=frame||
