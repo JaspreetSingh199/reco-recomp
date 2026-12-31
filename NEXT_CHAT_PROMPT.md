@@ -5493,7 +5493,7 @@ P0 recorded implementation 100%; P1 0%; P2 10/12 (83.3%). Implementation is not 
 - [x] 185A Map callback boundaries (shared ABI bridge, provider reentry, direct SEH calls, TEB stack switch)
 - [x] 185B Track active callback frames (8d85353, 75c28fb)
 - [x] 185C Track per-thread ownership (dispatcher/TEB, 75c28fb)
-- [ ] 185D Define pending transfer state
+- [ ] 185D Define pending transfer state (typed request integrated 0ec2ad2; persistent pending transfer not yet implemented)
 - [ ] 185E Validate stack bounds
 - [ ] 185F Validate target IP
 - [ ] 185G Validate registration ownership
@@ -5766,10 +5766,13 @@ Evidence gates: nonlocal transfer must not abandon active Rust frames; codec own
 
 ## Next chat prompt (copy verbatim)
 
-Continue JaspreetSingh199/reco-recomp on work/native-x86 using Instant only. Verify remote HEAD and read the latest Instant backlog in NEXT_CHAT_PROMPT.md and checkpoint in runtime/discovery/SHADOW_HANDOFF.md. Resume at 185D: define pending transfer state without changing stack transfer semantics, or first actionable unchecked item. Complete as many independent atomic tasks as possible, implementing actual source changes and focused regressions; push with [skip ci]. Tick only verified implementation tasks, record commit IDs and pending local validation, and update both handoffs and next prompt. Skip evidence-blocked items with precise reasons and continue independent work, including P1. No repeated planning, arbitrary batch stops, Codex, Medium, Astra, CI, main or work/discovery-shadow changes. Preserve existing providers, native performance, original resolutions and software rendering. Ask before architectural changes. User runs local compilation/tests/gameplay. Preservation compatibility runtime requires legitimately acquired user-supplied game; no bundled retail binaries/assets or ownership bypass; respect upstream licensing.
+Continue JaspreetSingh199/reco-recomp on work/native-x86 using Instant only. Verify remote HEAD and read the latest Instant backlog in NEXT_CHAT_PROMPT.md and checkpoint in runtime/discovery/SHADOW_HANDOFF.md. Resume at 185D remaining pending-state lifecycle or 185E stack-bound validation if blocked; continue independent tasks. Complete as many independent atomic tasks as possible, implementing actual source changes and focused regressions; push with [skip ci]. Tick only verified implementation tasks, record commit IDs and pending local validation, and update both handoffs and next prompt. Skip evidence-blocked items with precise reasons and continue independent work, including P1. No repeated planning, arbitrary batch stops, Codex, Medium, Astra, CI, main or work/discovery-shadow changes. Preserve existing providers, native performance, original resolutions and software rendering. Ask before architectural changes. User runs local compilation/tests/gameplay. Preservation compatibility runtime requires legitimately acquired user-supplied game; no bundled retail binaries/assets or ownership bypass; respect upstream licensing.
 
 
 185A mapped; 185B/C partial source commit 8d85353850589282ab26358f027edfcec8a1f57d tracks synchronous call_guest_abi frames by dispatcher and TEB with scoped cleanup and interleaved-thread regression. Direct SEH handler calls not yet tracked; no stack transfer or local compilation/tests. P2 83.3%, P1 0%. Next integrate direct SEH calls and review coverage before ticking B/C.
 
 
 185B/C source complete for shared synchronous callback bridge and direct SEH search/unwind handler calls: 75c28fb433e35a6b94be438f4a61283ca5d88b2b. Added dispatcher isolation/recursive target regression; local filters callback_frames_. No compilation or test execution. Tracking is not a nonlocal transfer mechanism. P2 83.3%, P1 0%. Next 185D.
+
+
+185D partial: 0ec2ad208a7d0e80d56df55b8a23a393a08f30fa introduces NativeUnwindRequest and integrates same-stack guard validation with regression native_unwind_request_rejects_unsupported_transfers. Persistent pending state and propagation not implemented; no unsafe transfer enabled. No local tests/build. P2 83.3%, P1 0%. Next pending-state lifecycle or independent 185E validation.
