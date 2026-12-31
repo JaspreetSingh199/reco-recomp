@@ -11518,7 +11518,7 @@ impl NativeDispatch {
                 let context=native_exception_context(saved,frame.return_address,stack,cs,ss)?;
                 eprintln!("NATIVE_SEH_CONTEXT saved={saved:08x?} resume={:08x}",frame.return_address);
                 // Opt-in only until tested against actual MFC. No unwind or
-                // arbitrary context transfer; search can resume unchanged context.
+                // arbitrary stack transfer; search supports checked same-stack continuation.
                 if std::env::var_os("RECOIL_NATIVE_SEH_SEARCH").is_some() && !self.seh_search_active{
                     return Ok(NativeBoundaryResult::Exception{record,context,chain});
                 }
@@ -12897,7 +12897,53 @@ mod bridge {
     }
     // x86 registration handlers are cdecl, not the stdcall window callback ABI.
     // Only a continuable exception with an unmodified context can return here.
-    unsafe fn search_exception(p:*mut NativeDispatch,record:[u32;20],context:Vec<u8>,chain:Vec<(u32,u32)>)->Result<u32,String>{
+    // ContinueExecution can modify integer/control state without a nonlocal
+    // host transfer, provided the original guest ESP and segments remain
+    // unchanged. All Rust frames return normally to the captured thunk.
+    const SEH_RESUME_WORDS:[(usize,usize);8]=[(156,0),(160,1),(180,2),
+        (164,4),(168,5),(172,6),(176,7),(192,8)];
+    fn seh_word(context:&[u8],offset:usize)->u32{
+        u32::from_le_bytes(context[offset..offset+4].try_into().unwrap())
+    }
+    fn validate_seh_resume(memory:&LiveMemory,original:&[u8],next:&[u8])->Result<(),String>{
+        if original.len()!=716||next.len()!=716{return Err("invalid native resume context".into());}
+        for (index,(&before,&after)) in original.iter().zip(next).enumerate(){
+            if before!=after&&!(184..188).contains(&index)&&
+                !SEH_RESUME_WORDS.iter().any(|&(offset,_)|(offset..offset+4).contains(&index)){
+                return Err("native resume changes unsupported context state".into());
+            }
+        }
+        // Only ordinary arithmetic status flags may be edited. In particular
+        // no trap, direction, IOPL or interrupt changes across the boundary.
+        if (seh_word(original,192)^seh_word(next,192))&!0x8d5!=0{
+            return Err("native resume changes unsupported EFLAGS".into());
+        }
+        let ip=seh_word(next,184);
+        if ip!=seh_word(original,184)&&!memory.is_executable(ip){
+            return Err("native resume target not executable".into());
+        }
+        Ok(())
+    }
+    fn publish_seh_resume(memory:&mut LiveMemory,capture:u32,frame:u32,
+        original:&[u8],next:&[u8])->Result<(),String>{
+        validate_seh_resume(memory,original,next)?;
+        if capture.checked_add(36)!=Some(frame)||frame.checked_add(20)!=Some(seh_word(original,196)){
+            return Err("native resume thunk frame mismatch".into());
+        }
+        let mut bytes=memory.read_bytes(capture,40)?;
+        if SEH_RESUME_WORDS.iter().any(|&(offset,index)|seh_word(&bytes,index*4)!=seh_word(original,offset))||
+            seh_word(&bytes,36)!=seh_word(original,184){
+            return Err("native resume saved frame changed".into());
+        }
+        for (offset,index) in SEH_RESUME_WORDS{
+            bytes[index*4..index*4+4].copy_from_slice(&next[offset..offset+4]);
+        }
+        bytes[36..40].copy_from_slice(&next[184..188]);
+        // POPAD ignores its saved ESP slot; preserve it exactly. The thunk's
+        // RET 16 consumes the original call frame with the new return EIP.
+        memory.write_bytes(capture,&bytes)
+    }
+    unsafe fn search_exception(p:*mut NativeDispatch,record:[u32;20],context:Vec<u8>,chain:Vec<(u32,u32)>)->Result<Vec<u8>,String>{
         if context.len()!=716||record[4]>15{return Err("invalid native exception record/context".into());}
         let (scratch,teb)={
             let d=unsafe{&mut *p};
@@ -12938,10 +12984,10 @@ mod bridge {
                 match disposition{
                     0=>{
                         if record[1]&1!=0{return Err("noncontinuable exception cannot resume".into());}
-                        if unsafe{(&*p).memory.read_bytes(context_ptr,context.len())?}!=context{
-                            return Err("native modified-context transfer not implemented".into());
-                        }
-                        return Ok(0);
+                        let d=unsafe{&*p};
+                        let next=d.memory.read_bytes(context_ptr,context.len())?;
+                        validate_seh_resume(&d.memory,&context,&next)?;
+                        return Ok(next);
                     }
                     1=>{},
                     _=>return Err("native nested/collided unwind not implemented".into()),
@@ -13045,6 +13091,49 @@ mod bridge {
         }
         assert!(unsafe{search_exception(p,[0;20],vec![0;4],vec![])}.is_err());
         assert!(!d.seh_search_active);
+    }
+    #[cfg(test)]
+    #[test]
+    fn native_seh_resume_publishes_only_checked_same_stack_registers(){
+        let mut d=NativeDispatch::new(crate::dispatch::GuestCallRegistry::new());
+        let teb=d.memory.allocate(4096).unwrap();
+        let stack=d.memory.allocate(4096).unwrap();
+        d.active_teb=Some(teb);
+        d.memory.write_u32(teb,stack).unwrap();
+        d.memory.write_u32(teb+4,stack+4096).unwrap();
+        d.memory.write_u32(teb+8,stack).unwrap();
+        let old_ip=d.memory.map_thunks(&[0xc3]).unwrap();
+        let new_ip=d.memory.map_thunks(&[0xc3]).unwrap();
+        let capture=stack+128;
+        let frame=capture+36;
+        let saved=[1,2,3,0x12345678,5,6,7,8,0x202];
+        let original=native_exception_context(saved,old_ip,frame,0x23,0x2b).unwrap();
+        let raw:Vec<u8>=saved.into_iter().chain([old_ip]).flat_map(u32::to_le_bytes).collect();
+        d.memory.write_bytes(capture,&raw).unwrap();
+        // A synthetic cdecl handler edits EAX, EIP and the carry flag.
+        let mut code=vec![0x8b,0x44,0x24,0x0c,0xc7,0x80,0xb0,0,0,0,0x2a,0,0,0,
+            0xc7,0x80,0xb8,0,0,0];
+        code.extend(new_ip.to_le_bytes());
+        code.extend([0x83,0x88,0xc0,0,0,0,1,0x31,0xc0,0xc3]);
+        let handler=d.memory.map_thunks(&code).unwrap();
+        d.memory.write_u32(stack,u32::MAX).unwrap();
+        d.memory.write_u32(stack+4,handler).unwrap();
+        let chain=d.seh_chain(teb).unwrap();
+        let next=unsafe{search_exception(&mut d,[0;20],original.clone(),chain.clone())}.unwrap();
+        assert!(!d.seh_search_active);
+        for (offset,value) in [(196,stack),(188,0x99),(192,0x302),(184,stack),(0,0x10007)]{
+            let mut invalid=next.clone();invalid[offset..offset+4].copy_from_slice(&value.to_le_bytes());
+            assert!(publish_seh_resume(&mut d.memory,capture,frame,&original,&invalid).is_err());
+            assert_eq!(d.memory.read_bytes(capture,40).unwrap(),raw);
+        }
+        let mut noncontinuable=[0;20];noncontinuable[1]=1;
+        assert!(unsafe{search_exception(&mut d,noncontinuable,original.clone(),chain)}.is_err());
+        publish_seh_resume(&mut d.memory,capture,frame,&original,&next).unwrap();
+        assert_eq!(d.memory.read_u32(capture+28).unwrap(),42);
+        assert_eq!(d.memory.read_u32(capture+32).unwrap(),0x203);
+        assert_eq!(d.memory.read_u32(capture+36).unwrap(),new_ip);
+        assert_eq!(d.memory.read_u32(capture+12).unwrap(),0x12345678);
+        assert_eq!(d.memory.read_u32(teb).unwrap(),stack);
     }
     #[cfg(test)]
     #[test]
@@ -13310,7 +13399,12 @@ mod bridge {
                 NativeBoundaryResult::VfwClose(handle)=>unsafe{close_vfw(p,handle)},
                 NativeBoundaryResult::VfwFrame(frame)=>unsafe{frame_vfw(p,frame)},
                 NativeBoundaryResult::Window(window)=>unsafe{finish_window(p,window)},
-                NativeBoundaryResult::Exception{record,context,chain}=>unsafe{search_exception(p,record,context,chain)},
+                NativeBoundaryResult::Exception{record,context,chain}=>{
+                    let capture=capture.ok_or("native exception lacks register capture")?;
+                    let next=unsafe{search_exception(p,record,context.clone(),chain)}?;
+                    publish_seh_resume(unsafe{&mut (*p).memory},capture,frame,&context,&next)?;
+                    Ok(0)
+                },
                 NativeBoundaryResult::Unwind{teb,target,record_ptr,context,chain,value}=>unsafe{unwind_exception(p,teb,target,record_ptr,context,chain,value)},
                 NativeBoundaryResult::Sleep(ms)=>{
                     unsafe{wait(p,NativeWait::Sleep(std::time::Instant::now()+std::time::Duration::from_millis(ms.into())),true)}?;
