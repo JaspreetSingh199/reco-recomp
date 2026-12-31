@@ -13087,6 +13087,7 @@ mod bridge {
         let scratch={
             let d=unsafe{&mut *p};
             if d.seh_search_active||d.active_teb!=Some(teb){return Err("native unwind no longer active".into());}
+            if d.seh_unwind_prefix(teb,target)?!=chain{return Err("native unwind registration snapshot changed".into());}
             d.memory.allocate(80+716+4)?
         };
         let result=(||{
@@ -13125,7 +13126,7 @@ mod bridge {
                 eprintln!("NATIVE_SEH_UNWIND_DISPOSITION frame={frame:08x} handler={handler:08x} disposition={disposition}");
                 let d=unsafe{&mut *p};
                 if disposition!=1||d.active_teb!=Some(teb)||d.memory.read_u32(teb)?!=frame||
-                    d.memory.read_u32(frame)?!=next||d.memory.read_bytes(c,context.len())?!=context{
+                    d.memory.read_u32(frame)?!=next||d.memory.read_u32(frame+4)?!=handler||d.memory.read_bytes(c,context.len())?!=context{
                     return Err("native collided/nested or modified-context unwind unsupported".into());
                 }
                 d.memory.write_u32(teb,next)?;
@@ -13246,6 +13247,12 @@ mod bridge {
         assert_eq!(d.memory.read_u32(record+4).unwrap(),2);
         assert!(!d.seh_search_active);
         assert!(d.seh_unwind_prefix(teb,stack+16).unwrap().is_empty());
+        // A stale snapshot must fail before modifying a caller-owned record.
+        d.memory.write_u32(record+4,0).unwrap();
+        assert!(unsafe{unwind_exception(p,teb,stack+16,record,vec![0;716],vec![(stack,handler)],0)}.is_err());
+        assert_eq!(d.memory.read_u32(record+4).unwrap(),0);
+        assert_eq!(d.memory.read_u32(teb).unwrap(),stack+16);
+        assert!(!d.seh_search_active);
         // An already-reached target must not unlink its registration.
         assert_eq!(unsafe{unwind_exception(p,teb,stack+16,0,vec![0;716],Vec::new(),99)}.unwrap(),99);
         assert_eq!(d.memory.read_u32(teb).unwrap(),stack+16);
