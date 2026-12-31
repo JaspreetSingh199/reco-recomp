@@ -12731,23 +12731,42 @@ mod bridge {
     // x86 registration handlers are cdecl, not the stdcall window callback ABI.
     // Only a continuable exception with an unmodified context can return here.
     unsafe fn search_exception(p:*mut NativeDispatch,record:[u32;20],context:Vec<u8>,chain:Vec<(u32,u32)>)->Result<u32,String>{
-        let (record_ptr,context_ptr,dispatcher_ptr)={
+        if context.len()!=716||record[4]>15{return Err("invalid native exception record/context".into());}
+        let (scratch,teb)={
             let d=unsafe{&mut *p};
             if d.seh_search_active{return Err("nested native SEH search unsupported".into());}
-            d.seh_search_active=true;
-            let r=d.memory.allocate(80)?;
-            let c=d.memory.allocate(context.len() as u32)?;
-            let dc=d.memory.allocate(4)?;
-            let raw:Vec<u8>=record.into_iter().flat_map(u32::to_le_bytes).collect();
-            d.memory.write_bytes(r,&raw)?;
-            d.memory.write_bytes(c,&context)?;
-            (r,c,dc)
+            // Use one owned allocation; failure cannot strand partial
+            // scratch mappings or leave the search flag permanently set.
+            let scratch=d.memory.allocate(80+716+4)?;
+            (scratch,d.active_teb)
         };
         let result=(||{
-            for (frame,handler) in chain{
-                if !unsafe{(&*p).memory.is_executable(handler)}{return Err("native SEH handler is not executable".into());}
+            let record_ptr=scratch;
+            let context_ptr=scratch+80;
+            let dispatcher_ptr=context_ptr+716;
+            {
+                let d=unsafe{&mut *p};
+                let raw:Vec<u8>=record.into_iter().flat_map(u32::to_le_bytes).collect();
+                d.memory.write_bytes(record_ptr,&raw)?;
+                d.memory.write_bytes(context_ptr,&context)?;
+                d.seh_search_active=true;
+            }
+            for &(frame,handler) in &chain{
+                {
+                    let d=unsafe{&mut *p};
+                    if !d.memory.is_executable(handler){return Err("native SEH handler is not executable".into());}
+                    d.memory.write_u32(dispatcher_ptr,0)?;
+                }
                 let f:extern "C" fn(u32,u32,u32,u32)->u32=unsafe{std::mem::transmute(handler)};
                 let disposition=f(record_ptr,frame,context_ptr,dispatcher_ptr);
+                // The restricted search can return only through the same
+                // registration chain and TEB. Never resume a stale context.
+                {
+                    let d=unsafe{&*p};
+                    if d.active_teb!=teb||teb.map(|t|d.seh_chain(t)).transpose()?.unwrap_or_default()!=chain{
+                        return Err("native SEH handler changed registration chain".into());
+                    }
+                }
                 eprintln!("NATIVE_SEH_DISPOSITION handler={handler:08x} frame={frame:08x} disposition={disposition}");
                 match disposition{
                     0=>{
@@ -12765,13 +12784,14 @@ mod bridge {
         })();
         let d=unsafe{&mut *p};
         d.seh_search_active=false;
-        for ptr in [record_ptr,context_ptr,dispatcher_ptr]{d.memory.free(ptr)?;}
+        d.memory.free(scratch)?;
         result
     }
     // Targeted x86 unwind with the caller's original stack/context preserved.
     // The registration at target remains installed; only completed frames are
     // unlinked, and nested/collided unwind or unexpected context is fail-closed.
     unsafe fn unwind_exception(p:*mut NativeDispatch,teb:u32,target:u32,record_ptr:u32,context:Vec<u8>,chain:Vec<(u32,u32)>,value:u32)->Result<u32,String>{
+        if context.len()!=716{return Err("invalid native unwind context".into());}
         let scratch={
             let d=unsafe{&mut *p};
             if d.seh_search_active||d.active_teb!=Some(teb){return Err("native unwind no longer active".into());}
@@ -12823,6 +12843,41 @@ mod bridge {
         d.seh_search_active=false;
         d.memory.free(scratch)?;
         result
+    }
+    #[cfg(test)]
+    #[test]
+    fn native_seh_search_releases_scratch_and_resets_state_on_all_return_paths(){
+        let mut d=NativeDispatch::new(crate::dispatch::GuestCallRegistry::new());
+        let teb=d.memory.allocate(4096).unwrap();
+        let stack=d.memory.allocate(4096).unwrap();
+        d.active_teb=Some(teb);
+        d.memory.write_u32(teb,stack).unwrap();
+        d.memory.write_u32(teb+4,stack+4096).unwrap();
+        d.memory.write_u32(teb+8,stack).unwrap();
+        // cdecl handlers record the exception scratch pointer, then return
+        // ContinueExecution / ContinueSearch.
+        let capture=stack+16;
+        let mut handler_code=vec![0x8b,0x44,0x24,4,0xa3];
+        handler_code.extend(capture.to_le_bytes());
+        let mut resume_code=handler_code.clone();
+        resume_code.extend([0x31,0xc0,0xc3]);
+        handler_code.extend([0xb8,1,0,0,0,0xc3]);
+        let resume=d.memory.map_thunks(&resume_code).unwrap();
+        let search=d.memory.map_thunks(&handler_code).unwrap();
+        d.memory.write_u32(stack,u32::MAX).unwrap();
+        let p=&mut d as *mut NativeDispatch;
+        for (handler,success) in [(resume,true),(search,false)]{
+            d.memory.write_u32(stack+4,handler).unwrap();
+            let chain=d.seh_chain(teb).unwrap();
+            assert_eq!(unsafe{search_exception(p,[0;20],vec![0;716],chain)}.is_ok(),success);
+            assert!(!d.seh_search_active);
+            assert_eq!(d.memory.read_u32(teb).unwrap(),stack);
+            let scratch=d.memory.read_u32(capture).unwrap();
+            assert_ne!(scratch,0);
+            assert!(d.memory.allocation_size(scratch).is_err());
+        }
+        assert!(unsafe{search_exception(p,[0;20],vec![0;4],vec![])}.is_err());
+        assert!(!d.seh_search_active);
     }
     #[cfg(test)]
     #[test]
