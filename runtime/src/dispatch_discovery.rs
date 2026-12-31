@@ -11817,8 +11817,14 @@ impl GuestCallRegistry {
                 let hwnd = frame.arguments[0];
                 let index = frame.arguments[1] as i32;
                 let value = frame.arguments[2];
+                if !crt.window_proc.contains_key(&hwnd) {
+                    crt.last_error = 1400;
+                    return Ok(ProviderReturn::U32(0));
+                }
                 let old = if index == -4 {
                     crt.window_proc.get(&hwnd).copied().unwrap_or(0)
+                } else if index == -12 {
+                    crt.window_id.get(&hwnd).copied().unwrap_or(0)
                 } else if index == -16 {
                     crt.window_style.get(&hwnd).copied().unwrap_or(0)
                 } else {
@@ -11826,6 +11832,8 @@ impl GuestCallRegistry {
                 };
                 if index == -4 {
                     crt.window_proc.insert(hwnd, value);
+                } else if index == -12 {
+                    crt.window_id.insert(hwnd, value);
                 } else if index == -16 {
                     crt.window_style.insert(hwnd, value);
                 } else {
@@ -11836,8 +11844,14 @@ impl GuestCallRegistry {
             InternalProvider::UserGetWindowLongA => {
                 let hwnd = frame.arguments[0];
                 let index = frame.arguments[1] as i32;
+                if !crt.window_proc.contains_key(&hwnd) {
+                    crt.last_error = 1400;
+                    return Ok(ProviderReturn::U32(0));
+                }
                 let value = if index == -4 {
                     crt.window_proc.get(&hwnd).copied().unwrap_or(0)
+                } else if index == -12 {
+                    crt.window_id.get(&hwnd).copied().unwrap_or(0)
                 } else if index == -16 {
                     crt.window_style.get(&hwnd).copied().unwrap_or(0)
                 } else {
@@ -24097,6 +24111,7 @@ mod tests {
         let set_long =
             ImportIdentity::new("USER32.dll", ImportSymbol::Name("SetWindowLongA".into()));
         let hwnd = 0x7000_0000;
+        crt.window_proc.insert(hwnd, 0);
         assert_eq!(
             registry.invoke(
                 &set_long,
@@ -24115,6 +24130,39 @@ mod tests {
             ),
             Ok(ProviderReturn::U32(0x5f40_219d))
         );
+    }
+
+    #[test]
+    fn codec_window_long_control_id_matches_dialog_lookup() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_user32(&mut registry).unwrap();
+        let mut crt = CrtState::default();
+        let parent = 0x7000_0000;
+        let child = 0x7000_0004;
+        crt.window_proc.insert(parent, 0x0040_1000);
+        crt.window_proc.insert(child, 0x0040_2000);
+        crt.window_parent.insert(child, parent);
+        crt.window_id.insert(child, 101);
+        let call = |crt: &mut CrtState, name: &str, address: u32, args: Vec<u32>| {
+            registry.invoke(
+                &ImportIdentity::new("USER32.dll", ImportSymbol::Name(name.into())),
+                address,
+                &GuestCallFrame { return_address: 0x1000, ecx: 0, argument_base: 0, arguments: args },
+                crt,
+            )
+        };
+        let id = (-12i32) as u32;
+        assert_eq!(call(&mut crt, "GetWindowLongA", 0x7ffe_0260, vec![child, id]), Ok(ProviderReturn::U32(101)));
+        assert_eq!(call(&mut crt, "SetWindowLongA", 0x7ffe_025c, vec![child, id, 202]), Ok(ProviderReturn::U32(101)));
+        assert_eq!(call(&mut crt, "GetDlgCtrlID", 0x7ffe_0604, vec![child]), Ok(ProviderReturn::U32(202)));
+        assert_eq!(call(&mut crt, "GetDlgItem", 0x7ffe_0600, vec![parent, 101]), Ok(ProviderReturn::U32(0)));
+        assert_eq!(call(&mut crt, "GetDlgItem", 0x7ffe_0600, vec![parent, 202]), Ok(ProviderReturn::U32(child)));
+        let stale = 0x7000_0008;
+        assert_eq!(call(&mut crt, "SetWindowLongA", 0x7ffe_025c, vec![stale, (-4i32) as u32, 0x0040_3000]), Ok(ProviderReturn::U32(0)));
+        assert_eq!(crt.last_error, 1400);
+        assert!(!crt.window_proc.contains_key(&stale));
+        assert_eq!(call(&mut crt, "GetWindowLongA", 0x7ffe_0260, vec![stale, id]), Ok(ProviderReturn::U32(0)));
+        assert_eq!(crt.last_error, 1400);
     }
 
     #[test]
