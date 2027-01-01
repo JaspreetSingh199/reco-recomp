@@ -106,6 +106,17 @@ impl NativeDispatch {
                 }else if name=="RetailWarning"&&identity.module=="recoil.internal"{
                     if let Ok(message)=crate::dispatch::retail_warning_message(&self.memory,frame.arguments[0]){
                         eprintln!("RETAIL_WARNING {message}");
+                        if std::env::var_os("RECOIL_WARNING_AUDIO_TRACE").is_some(){
+                            let read=|address|self.memory.read_u32(address).ok();
+                            let master=read(0x0056b3c4).and_then(read).map(f32::from_bits);
+                            for (kind,address) in [("lock_on",0x00779a74),("no_ammo",0x00779a8c)]{
+                                let handle=read(address);
+                                let field=|offset|handle.filter(|&h|h!=0).and_then(|h|h.checked_add(offset)).and_then(read);
+                                eprintln!("WARNING_AUDIO_SNAPSHOT kind={kind} handle={handle:08x?} type={:?} flags={:08x?} source_gain={:?} master_gain={master:?} init_a={:?} init_b={:?} backend={:?}",
+                                    field(0),field(12),field(16).map(f32::from_bits),
+                                    read(0x0056b2a0),read(0x0056b2a4),read(0x0056b2ac));
+                            }
+                        }
                     }
                     0
                 }else if identity.module=="advapi32.dll"{self.native_registry(name,&frame.arguments)?}
