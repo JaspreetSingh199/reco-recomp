@@ -1,4 +1,5 @@
     use super::*;
+    use super::live::LiveMemory;
     use std::cell::Cell;
 include!("bridge/callbacks.rs");
 include!("bridge/vfw_open.rs");

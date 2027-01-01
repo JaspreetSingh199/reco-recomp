@@ -48,6 +48,29 @@ impl PendingNativeUnwind {
         }
         Ok(())
     }
+    // The thunk returns normally to the captured stdcall continuation.
+    // This is not a general nonlocal context transfer.
+    fn validate_target_ip(&self,memory:&live::LiveMemory)->Result<(),String>{
+        let ip=self.request.target_ip;
+        if ip==0||ip!=self.request.caller{return Err("invalid native unwind target IP".into());}
+        if self.context.len()!=716||self.context[184..188]!=ip.to_le_bytes(){
+            return Err("native unwind captured EIP mismatch".into());
+        }
+        if !memory.is_executable(ip){return Err("native unwind target IP not executable".into());}
+        Ok(())
+    }
+    fn validate_registrations(&self,low:u32,top:u32,current:&[(u32,u32)])->Result<(),String>{
+        let resume=self.request.stack.checked_add(20).ok_or("native unwind stack overflow")?;
+        let first=low.max(resume);
+        let mut minimum=first;
+        for frame in self.chain.iter().map(|&(frame,_)|frame).chain(std::iter::once(self.request.target)){
+            let end=frame.checked_add(8).ok_or("native unwind registration overflow")?;
+            if frame%4!=0||frame<minimum||end>top{return Err("native unwind registration outside caller stack".into());}
+            minimum=end;
+        }
+        if self.chain.as_slice()!=current{return Err("native unwind registration snapshot changed".into());}
+        Ok(())
+    }
     fn validate_owner(&self,active_teb:Option<u32>)->Result<u32,String>{
         let teb=self.request.same_stack_teb()?;
         if active_teb!=Some(teb){return Err("pending native unwind TEB changed".into());}
@@ -81,6 +104,55 @@ fn pending_native_unwind_rejects_changed_owner(){
     assert_eq!(pending.validate_owner(Some(5)).unwrap(),5);
     assert!(pending.validate_owner(Some(6)).is_err());
     assert!(pending.validate_owner(None).is_err());
+}
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn pending_native_unwind_validates_target_ip(){
+    let mut memory=live::LiveMemory::default();
+    let ip=memory.map_thunks(&[0xc3]).unwrap();
+    let data=memory.allocate(4).unwrap();
+    let mut pending=PendingNativeUnwind{
+        request:NativeUnwindRequest{target:0x1800,target_ip:ip,record_ptr:0,value:3,caller:ip,stack:0x1100,teb:Some(5),search_active:false},
+        context:vec![0;716],chain:vec![],
+    };
+    pending.context[184..188].copy_from_slice(&ip.to_le_bytes());
+    assert!(pending.validate_target_ip(&memory).is_ok());
+    pending.request.target_ip=0;
+    pending.request.caller=0;
+    pending.context[184..188].fill(0);
+    assert!(pending.validate_target_ip(&memory).is_err());
+    pending.request.target_ip=ip;
+    assert!(pending.validate_target_ip(&memory).is_err());
+    pending.request.caller=ip;
+    assert!(pending.validate_target_ip(&memory).is_err());
+    pending.context[184..188].copy_from_slice(&ip.to_le_bytes());
+    pending.context.truncate(184);
+    assert!(pending.validate_target_ip(&memory).is_err());
+    pending.context.resize(716,0);
+    pending.request.target_ip=data;
+    pending.request.caller=data;
+    pending.context[184..188].copy_from_slice(&data.to_le_bytes());
+    assert!(pending.validate_target_ip(&memory).is_err());
+}
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn pending_native_unwind_validates_registration_ownership(){
+    let mut pending=PendingNativeUnwind{
+        request:NativeUnwindRequest{target:0x1800,target_ip:2,record_ptr:0,value:3,caller:2,stack:0x1100,teb:Some(5),search_active:false},
+        context:vec![0;716],chain:vec![(0x1200,10),(0x1300,11)],
+    };
+    let snapshot=pending.chain.clone();
+    assert!(pending.validate_registrations(0x1000,0x2000,&snapshot).is_ok());
+    assert!(pending.validate_registrations(0x1000,0x2000,&[(0x1200,11),(0x1300,11)]).is_err());
+    pending.chain[0].0=0x1100;
+    assert!(pending.validate_registrations(0x1000,0x2000,&pending.chain).is_err());
+    pending.chain[0].0=0x12fc;
+    assert!(pending.validate_registrations(0x1000,0x2000,&pending.chain).is_err());
+    pending.chain=snapshot;
+    pending.request.target=0x2000;
+    assert!(pending.validate_registrations(0x1000,0x2000,&pending.chain).is_err());
+    pending.request.target=0x1300;
+    assert!(pending.validate_registrations(0x1000,0x2000,&pending.chain).is_err());
 }
 #[cfg(all(target_os="linux",target_arch="x86"))]
 enum NativeBoundaryResult {

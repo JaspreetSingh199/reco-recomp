@@ -7409,7 +7409,6 @@ fn enqueue_injected_command(
     Ok(hwnd)
 }
 
-#[cfg(feature = "interactive")]
 // The compatibility window model does not decorate nonclient borders. A
 // WS_CHILD rectangle is stored relative to its parent's client origin;
 // top-level and owned popup rectangles are already in screen coordinates.

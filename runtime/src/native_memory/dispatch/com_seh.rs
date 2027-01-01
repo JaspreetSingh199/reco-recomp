@@ -60,8 +60,9 @@ impl NativeDispatch {
     }
     // Read the guest registration chain without invoking unvalidated handlers.
     fn seh_chain(&self,teb:u32)->Result<Vec<(u32,u32)>,String>{
-        let top=self.memory.read_u32(teb+4)?;
-        let low=self.memory.read_u32(teb+8)?;
+        let top=self.memory.read_u32(teb.checked_add(4).ok_or("TEB overflow")?)?;
+        let low=self.memory.read_u32(teb.checked_add(8).ok_or("TEB overflow")?)?;
+        if low>=top{return Err("invalid SEH stack bounds".into());}
         let mut p=self.memory.read_u32(teb)?;
         let mut frames=Vec::new();
         while p!=u32::MAX{
@@ -70,7 +71,7 @@ impl NativeDispatch {
             }
             let next=self.memory.read_u32(p)?;
             let handler=self.memory.read_u32(p+4)?;
-            if handler==0 || (next!=u32::MAX && next<=p){return Err("invalid SEH registration link".into());}
+            if handler==0 || (next!=u32::MAX && next<p+8){return Err("invalid SEH registration link".into());}
             frames.push((p,handler));
             p=next;
         }
