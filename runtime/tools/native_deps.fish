@@ -135,9 +135,9 @@ end
 if contains -- "$action" --setup --check
     for package in egl glesv2 fontconfig freetype2
         if pkg-config --exists "$package"
-            echo "$package: "(pkg-config --modversion "$package")' (metadata present)'
+            printf '%s: %s (metadata present)\n' "$package" (pkg-config --modversion "$package")
         else
-            echo "$package: missing (optional for baseline interactive)'
+            printf '%s: missing (optional for baseline interactive)\n' "$package"
         end
     end
     echo 'Required i686 toolchain and SDL2 link/load checks passed.'
