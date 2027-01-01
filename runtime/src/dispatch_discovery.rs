@@ -766,6 +766,7 @@ pub struct CrtState {
     pub(crate) modal_dialog: Option<ModalDialog>,
     modal_owners:Vec<ModalDialog>,
     modal_canvases: BTreeMap<u32, ModalCanvas>,
+    dialog_static_bitmaps: BTreeMap<u32, ModalCanvas>,
     modal_invalid: BTreeMap<u32, ModalInvalid>,
     modal_paint_clips: BTreeMap<u32,(i32,i32,i32,i32)>,
     pub window_rect: BTreeMap<u32, (i32, i32, i32, i32)>,
@@ -942,6 +943,7 @@ impl Default for CrtState {
             modal_dialog:None,
             modal_owners:Vec::new(),
             modal_canvases:BTreeMap::new(),
+            dialog_static_bitmaps:BTreeMap::new(),
             modal_invalid:BTreeMap::new(),
             modal_paint_clips:BTreeMap::new(),
             window_rect: BTreeMap::new(),
@@ -1183,7 +1185,7 @@ impl ResourceKey {
 
 #[derive(Debug,PartialEq,Eq)]
 struct HiddenDialogControl {
-    style:u32, ex_style:u32, rect:[i16;4], id:u32, class:String, text:String,
+    style:u32, ex_style:u32, rect:[i16;4], id:u32, class:String, text:String, bitmap:Option<ResourceKey>,
 }
 #[derive(Debug,PartialEq,Eq)]
 struct HiddenDialogTemplate {
@@ -1231,17 +1233,20 @@ fn parse_dialog_template(bytes:&[u8],modal:bool)->Option<HiddenDialogTemplate>{
             "edit"=>style&0x2000==0||style&0x4!=0, // single-line ES_NUMBER
             _=>true,
         }){return None;}
+        let bitmap=if class=="static"&&style&0x1f==0xe{
+            ordinal.map(|v|ResourceKey::Id(u32::from(v))).or_else(||(!text.is_empty()).then(||ResourceKey::Name(text.clone())))
+        }else{None};
         let text=ordinal.map_or(text,|v|format!("#{v}"));
         if r.word()?!=0{return None;}
-        controls.push(HiddenDialogControl{style,ex_style,rect,id,class:class.into(),text});
+        controls.push(HiddenDialogControl{style,ex_style,rect,id,class:class.into(),text,bitmap});
     }
     Some(HiddenDialogTemplate{style,ex_style,rect,text,controls})
 }
-fn create_hidden_dialog(crt:&mut CrtState,template:HiddenDialogTemplate,parent:u32,module:u32,proc:u32,param:u32)->Option<(u32,GuestCall)>{
+fn create_hidden_dialog(crt:&mut CrtState,io:&dyn GuestIo,template:HiddenDialogTemplate,parent:u32,module:u32,proc:u32,param:u32)->Option<(u32,GuestCall)>{
     if parent==0{return None;}
-    create_dialog_state(crt,template,parent,module,proc,param)
+    create_dialog_state(crt,io,template,parent,module,proc,param)
 }
-fn create_dialog_state(crt:&mut CrtState,template:HiddenDialogTemplate,parent:u32,module:u32,proc:u32,param:u32)->Option<(u32,GuestCall)>{
+fn create_dialog_state(crt:&mut CrtState,io:&dyn GuestIo,template:HiddenDialogTemplate,parent:u32,module:u32,proc:u32,param:u32)->Option<(u32,GuestCall)>{
     if proc==0||(parent!=0&&!crt.window_proc.contains_key(&parent)){return None;}
     let hwnd=crt.next_object_handle;
     let end=hwnd.checked_add(4*(1+template.controls.len() as u32))?;
@@ -1266,6 +1271,12 @@ fn create_dialog_state(crt:&mut CrtState,template:HiddenDialogTemplate,parent:u3
         if first==0&&style&0x10010000==0x10010000&&style&0x08000000==0{first=h;}
         // ID is the child control's numeric identifier, not a menu handle.
         crt.window_id.insert(h,control.id);
+        if let Some(key)=control.bitmap{
+            let used:usize=crt.dialog_static_bitmaps.values().map(|c|c.pixels.len()).sum();
+            if let Some(bitmap)=dialog_static_bitmap(io,module,&key,(16*1024*1024usize).saturating_sub(used)){
+                crt.dialog_static_bitmaps.insert(h,bitmap);
+            }
+        }
     }
     crt.hidden_dialogs.insert(hwnd);
     Some((hwnd,GuestCall{target:proc,arguments:vec![hwnd,0x110,first,param]}))
@@ -1436,11 +1447,12 @@ fn modal_canvas(crt: &mut CrtState, hwnd: u32) -> Option<&mut ModalCanvas> {
 // with both its parent client and the host framebuffer before indexing.
 pub(crate) fn composite_modal_canvas(crt: &CrtState, hwnd: u32, dest: &mut [u8],
     size: (i32,i32), origin: (i32,i32), scale: i32, clip: (i32,i32,i32,i32)) {
-    let Some(canvas) = crt.modal_canvases.get(&hwnd) else { return; };
     let (w,h) = size;
     if scale <= 0 || w <= 0 || h <= 0 ||
         (w as usize).checked_mul(h as usize).and_then(|n|n.checked_mul(4)) != Some(dest.len()) { return; }
     let (ox,oy) = origin;
+    // Resource bitmap is static control content, not erasable GDI paint.
+    for canvas in crt.dialog_static_bitmaps.get(&hwnd).into_iter().chain(crt.modal_canvases.get(&hwnd)){
     let l=clip.0.max(ox).max(0);
     let t=clip.1.max(oy).max(0);
     let r=clip.2.min(ox.saturating_add(canvas.width.saturating_mul(scale))).min(w);
@@ -1456,6 +1468,7 @@ pub(crate) fn composite_modal_canvas(crt: &CrtState, hwnd: u32, dest: &mut [u8],
                 dest[out..out+4].copy_from_slice(p);
             }
         }
+    }
     }
 }
 /// The real modal loop runs only with a native interactive host. Reject
@@ -1478,7 +1491,7 @@ pub(crate) fn begin_modal_dialog(crt:&mut CrtState,io:&dyn GuestIo,args:&[u32])-
     let parent=args[2];
     let enabled=crt.window_enabled.get(&parent).copied().unwrap_or(true);
     let focus=crt.focused_window;let foreground=crt.foreground_window;
-    let (hwnd,call)=create_dialog_state(crt,template,parent,module,args[3],args[4]).ok_or(87u32)?;
+    let (hwnd,call)=create_dialog_state(crt,io,template,parent,module,args[3],args[4]).ok_or(87u32)?;
     if parent!=0{crt.window_enabled.insert(parent,false);}
     crt.window_visible.insert(hwnd,true);
     crt.focused_window=call.arguments[2];crt.foreground_window=hwnd;
@@ -1547,6 +1560,7 @@ fn destroy_window_state(crt:&mut CrtState,hwnd:u32){
     // Window-owned DCs cannot survive their HWND. Memory DCs and selected
     // shared GDI objects remain independently owned.
     crt.modal_canvases.remove(&hwnd);
+    crt.dialog_static_bitmaps.remove(&hwnd);
     crt.modal_invalid.remove(&hwnd);
     let retired:Vec<_>=crt.gdi_objects.iter().filter_map(|(&h,o)|matches!(o,GdiObject::Dc(dc) if dc.is_window_dc&&dc.hwnd==hwnd).then_some(h)).collect();
     for h in retired {crt.gdi_dc_brushes.remove(&h);crt.modal_paint_clips.remove(&h);}
@@ -5911,6 +5925,20 @@ fn gdi_decode_bitmap_resource(raw:&[u8])->Result<(i32,i32,Vec<u8>),DispatchError
         }
     }
     Ok((width,height,output))
+}
+
+// SS_BITMAP resources are borrowed from the caller's mapped PE image and
+// decoded into bounded host-owned pixels. Missing/unsupported resources leave
+// the static control blank; no GDI handle or guest allocation is invented.
+fn dialog_static_bitmap(io:&dyn GuestIo,module:u32,key:&ResourceKey,budget:usize)->Option<ModalCanvas>{
+    let (rva,size)=find_pe_resource(io,module,&ResourceKey::Id(2),key).ok()??;
+    if !(40..=4*1024*1024+4096).contains(&size){return None;}
+    let raw=io.read_bytes(module.checked_add(rva)?,size as usize).ok()?;
+    let w=i32::from_le_bytes(raw.get(4..8)?.try_into().ok()?);
+    let h=i32::from_le_bytes(raw.get(8..12)?.try_into().ok()?).checked_abs()?;
+    if !(1..=1024).contains(&w)||!(1..=1024).contains(&h)||w as usize*h as usize*4>budget{return None;}
+    let (width,height,pixels)=gdi_decode_bitmap_resource(&raw).ok()?;
+    Some(ModalCanvas{width,height,pixels})
 }
 
 fn gdi_next_handle(crt: &mut CrtState) -> u32 {
@@ -12573,7 +12601,7 @@ impl GuestCallRegistry {
                 let Some(template)=parse_hidden_dialog_template(&bytes) else{
                     crt.last_error=50;return Ok(ProviderReturn::U32(0));
                 };
-                let Some((hwnd,call))=create_hidden_dialog(crt,template,frame.arguments[2],module,frame.arguments[3],frame.arguments[4]) else{
+                let Some((hwnd,call))=create_hidden_dialog(crt,io,template,frame.arguments[2],module,frame.arguments[3],frame.arguments[4]) else{
                     crt.last_error=87;return Ok(ProviderReturn::U32(0));
                 };
                 Ok(ProviderReturn::GuestCallSequence{calls:vec![call],final_eax:Some(hwnd)})
@@ -20361,6 +20389,54 @@ mod tests {
         assert_eq!(write_codec_profile(&root,"bad\n[other]",Some("x"),Some("z")),Err(87));
         assert_eq!(std::fs::read_to_string(&path).unwrap(),updated);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn codec_static_bitmap_resource_is_composited_and_retired_with_page(){
+        let mut io=DdrawTestIo::new(0x4000);
+        let base=0x1000u32;
+        io.write_u32(base+0x3c,0x80).unwrap();
+        io.write_bytes(base+0x98,&0x10bu16.to_le_bytes()).unwrap();
+        io.write_u32(base+0x98+112,0x200).unwrap();
+        let root=base+0x200;
+        for (offset,id,next) in [(0,2,0x80000020),(0x20,123,0x80000040),(0x40,0,0x60)]{
+            io.write_bytes(root+offset+14,&1u16.to_le_bytes()).unwrap();
+            io.write_u32(root+offset+16,id).unwrap();
+            io.write_u32(root+offset+20,next).unwrap();
+        }
+        let mut dib=vec![0u8;44];
+        dib[..4].copy_from_slice(&40u32.to_le_bytes());
+        dib[4..8].copy_from_slice(&1i32.to_le_bytes());
+        dib[8..12].copy_from_slice(&1i32.to_le_bytes());
+        dib[12..14].copy_from_slice(&1u16.to_le_bytes());
+        dib[14..16].copy_from_slice(&24u16.to_le_bytes());
+        dib[40..44].copy_from_slice(&[3,4,5,0]);
+        io.write_u32(root+0x60,0x300).unwrap();
+        io.write_u32(root+0x64,dib.len() as u32).unwrap();
+        io.write_bytes(base+0x300,&dib).unwrap();
+        assert!(dialog_static_bitmap(&io,base,&ResourceKey::Id(123),3).is_none());
+        assert!(dialog_static_bitmap(&io,base,&ResourceKey::Id(999),16).is_none());
+
+        let mut bytes=Vec::new();
+        for v in [0x40000000u32,0]{bytes.extend(v.to_le_bytes());}
+        for v in [1u16,0,0,80,40,0,0,0]{bytes.extend(v.to_le_bytes());}
+        while bytes.len()%4!=0{bytes.push(0);}
+        for v in [0x5000000eu32,0]{bytes.extend(v.to_le_bytes());}
+        for v in [4u16,8,12,16,101,0xffff,0x82,0xffff,123,0]{bytes.extend(v.to_le_bytes());}
+        let template=parse_hidden_dialog_template(&bytes).unwrap();
+        assert_eq!(template.controls[0].bitmap,Some(ResourceKey::Id(123)));
+        let mut crt=CrtState::default();
+        crt.window_proc.insert(10,0x401000);
+        let (page,_)=create_hidden_dialog(&mut crt,&io,template,10,base,0x401000,0).unwrap();
+        let control=page+4;
+        assert_eq!(crt.dialog_static_bitmaps[&control].pixels,vec![3,4,5,255]);
+        let mut target=vec![42;4*4*4];
+        composite_modal_canvas(&crt,control,&mut target,(4,4),(1,1),2,(2,2,3,3));
+        assert_eq!(&target[(2*4+2)*4..(2*4+3)*4],&[3,4,5,255]);
+        assert_eq!(&target[(1*4+1)*4..(1*4+2)*4],&[42;4]);
+        assert!(crt.gdi_objects.is_empty());
+        destroy_dialog_subtree(&mut crt,page);
+        assert!(!crt.dialog_static_bitmaps.contains_key(&control));
     }
 
     #[test]
