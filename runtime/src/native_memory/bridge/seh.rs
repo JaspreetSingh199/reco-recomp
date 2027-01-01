@@ -447,3 +447,33 @@
         assert_eq!(d.memory.read_u32(teb).unwrap(),stack);
         assert!(!d.seh_search_active);
     }
+
+    #[cfg(test)]
+    #[test]
+    fn native_unwind_rejects_invalid_caller_records_before_unlink(){
+        let mut d=NativeDispatch::new(crate::dispatch::GuestCallRegistry::new());
+        let teb=d.memory.allocate(4096).unwrap();
+        let stack=d.memory.allocate(4096).unwrap();
+        let record=d.memory.allocate(80).unwrap();
+        let target=stack+8;
+        let handler=d.memory.map_thunks(&[0xb8,1,0,0,0,0xc3]).unwrap();
+        d.active_teb=Some(teb);
+        d.memory.write_u32(teb,stack).unwrap();
+        d.memory.write_u32(teb+4,stack+4096).unwrap();
+        d.memory.write_u32(teb+8,stack).unwrap();
+        d.memory.write_u32(stack,target).unwrap();
+        d.memory.write_u32(stack+4,handler).unwrap();
+        d.memory.write_u32(target,u32::MAX).unwrap();
+        d.memory.write_u32(target+4,handler).unwrap();
+        let chain=d.seh_unwind_prefix(teb,target).unwrap();
+        for (flags,count) in [(2u32,0u32),(0,16),(4,0)]{
+            let mut bytes=vec![0;80];
+            bytes[4..8].copy_from_slice(&flags.to_le_bytes());
+            bytes[16..20].copy_from_slice(&count.to_le_bytes());
+            d.memory.write_bytes(record,&bytes).unwrap();
+            assert!(unsafe{unwind_exception(&mut d,teb,target,record,vec![0;716],chain.clone(),0)}.is_err());
+            assert_eq!(d.memory.read_bytes(record,80).unwrap(),bytes);
+            assert_eq!(d.memory.read_u32(teb).unwrap(),stack);
+            assert!(!d.seh_search_active);
+        }
+    }
