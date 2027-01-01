@@ -3,6 +3,9 @@ use std::{env, path::PathBuf, process::Command};
 fn main() {
     println!("cargo:rerun-if-changed=src/window.c");
     println!("cargo:rerun-if-changed=src/d3d2_gpu.c");
+    println!("cargo:rerun-if-changed=src/d3d2_gpu/target.inc");
+    println!("cargo:rerun-if-changed=src/d3d2_gpu/depth_replay.inc");
+    println!("cargo:rerun-if-changed=src/d3d2_gpu/draw.inc");
     println!("cargo:rerun-if-changed=src/system_font.c");
     if env::var_os("CARGO_FEATURE_SYSTEM_FONTS").is_some() {
         build_library("system_font", "src/system_font.c", &["fontconfig", "freetype2"]);

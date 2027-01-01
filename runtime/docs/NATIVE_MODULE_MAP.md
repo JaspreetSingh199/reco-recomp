@@ -44,3 +44,7 @@ Preservation compatibility runtime only; user supplies legitimate installation. 
 ## D3D2 (M3)
 
 `runtime/src/d3d2.rs` is 32 lines of original header and include wiring. 15 same-scope fragments under `runtime/src/d3d2/` preserve renderer, registry, adapter, texture, readback, CPU regressions and cfg-gated GPU tests. Largest fragment 499 lines. Exact source reassembly passed; compile and gameplay validation pending.
+
+## Media and GPU (M4)
+
+Audio (2 fragments, 11-line root), AVI (6 fragments, 19-line root), VFW (3 fragments, 17-line root) are same-scope includes with intact test modules; existing cd_audio module path retained. GPU C source includes target.inc (398 lines), depth_replay.inc (171), draw.inc (353) in the same translation unit, and build.rs watches all three. Exact reconstruction passed for all four source files; compile and runtime validation pending.
