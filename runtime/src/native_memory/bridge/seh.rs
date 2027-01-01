@@ -354,3 +354,47 @@
         assert_eq!(d.memory.read_u32(record+4).unwrap(),2);
         assert!(!d.seh_search_active);
     }
+
+    #[cfg(test)]
+    #[test]
+    fn native_unwind_releases_scratch_after_rejected_dispositions(){
+        let mut d=NativeDispatch::new(crate::dispatch::GuestCallRegistry::new());
+        let teb=d.memory.allocate(4096).unwrap();
+        let stack=d.memory.allocate(4096).unwrap();
+        let target=stack+8;
+        let capture=stack+32;
+        d.active_teb=Some(teb);
+        d.memory.write_u32(teb+4,stack+4096).unwrap();
+        d.memory.write_u32(teb+8,stack).unwrap();
+        d.memory.write_u32(stack,target).unwrap();
+        d.memory.write_u32(target,u32::MAX).unwrap();
+        let normal=d.memory.map_thunks(&[0xb8,1,0,0,0,0xc3]).unwrap();
+        d.memory.write_u32(target+4,normal).unwrap();
+        let p=&mut d as *mut NativeDispatch;
+        // Synthetic cdecl handler records the runtime-owned scratch record
+        // and returns a disposition. Nested/collided unwind is not supported.
+        for disposition in [0u32,2,3,1]{
+            let mut code=vec![0x8b,0x44,0x24,4,0xa3];
+            code.extend(capture.to_le_bytes());
+            code.push(0xb8);
+            code.extend(disposition.to_le_bytes());
+            code.push(0xc3);
+            let handler=d.memory.map_thunks(&code).unwrap();
+            d.memory.write_u32(teb,stack).unwrap();
+            d.memory.write_u32(stack+4,handler).unwrap();
+            d.memory.write_u32(capture,0).unwrap();
+            let chain=d.seh_unwind_prefix(teb,target).unwrap();
+            let result=unsafe{unwind_exception(p,teb,target,0,vec![0;716],chain,99)};
+            if disposition==1{
+                assert_eq!(result.unwrap(),99);
+                assert_eq!(d.memory.read_u32(teb).unwrap(),target);
+            }else{
+                assert!(result.is_err());
+                assert_eq!(d.memory.read_u32(teb).unwrap(),stack);
+            }
+            assert!(!d.seh_search_active);
+            let scratch=d.memory.read_u32(capture).unwrap();
+            assert_ne!(scratch,0);
+            assert!(d.memory.allocation_size(scratch).is_err());
+        }
+    }
