@@ -52,3 +52,7 @@ Audio (2 fragments, 11-line root), AVI (6 fragments, 19-line root), VFW (3 fragm
 ## Loader and frontend (M5)
 
 PE, native_image, live, frontend and main split into same-scope fragments. Original module declarations and cfg gates retained; Pe and Window inherent impls split between complete methods. Round-trip reconstruction passed (remove additional impl wrappers). All new fragments <=500 lines. Local compilation pending.
+
+## Native-memory follow-up (M6/M7)
+
+Split bridge SEH code/tests, native provider tests, menu/HUD regressions, menu geometry helpers and native dispatch boundary entry/test from its captured method. Assembly templates split only at complete global_asm blocks; symbol/section order and raw bytes unchanged. The menu-button assembly block (875 lines including comments) is an explicit indivisible exception; captured dispatch method (~566 lines) is kept intact until a separately reviewed functional extraction. All other new fragments <=500 lines. Original scopes, cfg gates and test paths retained. Exact reconstruction passed (remove extra impl wrappers). Compilation pending.

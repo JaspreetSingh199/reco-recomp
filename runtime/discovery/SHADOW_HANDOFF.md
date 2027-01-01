@@ -10,6 +10,8 @@ M5: loader, PE, live, frontend and main source fragments extracted; exact round-
 
 M8–10: research documents indexed, diagnostic archive index added, manual size audit added; existing oversized registry and native_memory fragments remain.
 
+M6/M7: native-memory and regression fragments extracted; only indivisible menu-button assembly and captured boundary method remain as explicit exceptions. Mechanical round-trip passed, local compilation pending.
+
 ## Resume order
 - User requested repository-wide mechanical modularization before resuming P2; no local AI until P2 completion.
 - See ../../AGENTS.md, ../docs/NATIVE_MODULE_MAP.md and ../docs/REFACTOR_BACKLOG.md. No gameplay/ABI/provider behavior changes during refactors.
