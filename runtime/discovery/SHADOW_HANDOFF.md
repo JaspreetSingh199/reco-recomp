@@ -25,6 +25,9 @@ Retail voice dispatch checks DirectSound GetStatus PLAYING before reusing a buff
 ## 189G codec frame reservation integrity
 Exact in-flight frame request is retained until completion; a mismatched/duplicate completion cannot publish output or consume another reservation. Quarantine discovered during a callback prevents publication, and failed size-header staging uses the same completion cleanup. Regression source covers mismatched output, duplicate completion and quarantine. Local execution and actual codec dependency/dialog validation pending.
 
+## P1 196A–D static projection mapping
+User authorized independent P1 reverse engineering while remaining P2 evidence blockers await Pauline. Verified constructor, angle and zoom fields, aspect callers and frustum path in the supplied PE. See [camera projection evidence](../docs/P1_CAMERA_PROJECTION.md). No runtime patch or implementation percentage change; 196E–H and live camera identification remain open. Pauline has the original ISO, installed game and Wine files; local diagnostics may use these without distributing them. Local compilation and runtime comparison pending.
+
 ## Resume order
 - User requested repository-wide mechanical modularization before resuming P2; no local AI until P2 completion.
 - See ../../AGENTS.md, ../docs/NATIVE_MODULE_MAP.md and ../docs/REFACTOR_BACKLOG.md. No gameplay/ABI/provider behavior changes during refactors.

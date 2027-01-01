@@ -1,15 +1,17 @@
-# P1 backlog — pending P2
+# P1 backlog — independent research started; P2 evidence blockers remain
 
 ### 196 — Projection (P1)
 
-- [ ] 196A Locate initialization
-- [ ] 196B Horizontal FOV
-- [ ] 196C Vertical FOV
-- [ ] 196D Aspect calculation
+- [x] 196A Locate initialization (static camera constructor and setter)
+- [x] 196B Horizontal FOV (static raw/effective fields)
+- [x] 196C Vertical FOV (static raw/effective fields)
+- [x] 196D Aspect calculation (two verified caller paths; live scope pending)
 - [ ] 196E Aspect-aware projection
 - [ ] 196F Preserve 4:3
 - [ ] 196G Clipping
 - [ ] 196H Regression
+
+Evidence: [196 camera projection](P1_CAMERA_PROJECTION.md). 196E–H remain open; no implementation percentage change.
 
 ### 197 — Secondary cameras (P1)
 
