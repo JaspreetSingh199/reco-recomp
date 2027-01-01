@@ -34,7 +34,7 @@ Current phase status: [STATUS](../../docs/state/STATUS.md). Implementation is no
 
 ### 187 — Owner drawing (P2)
 
-- [x] 187A Audit styles (source admission reviewed; owner draw remains blocked)
+- [x] 187A Audit styles (source admission and supplied PE resource metadata reviewed; MFC owner-draw templates exist, codec static templates have no standard owner-draw flags; [evidence](../../docs/knowledge/P2_CODEC_DYNAMIC.md); reachability remains unverified)
 - [ ] 187B Define MEASUREITEMSTRUCT
 - [ ] 187C Route WM_MEASUREITEM
 - [ ] 187D Define DRAWITEMSTRUCT

@@ -1,4 +1,4 @@
-# P2-189B — dynamic codec dependency candidates
+# P2-187/189 — codec dependency and dialog style candidates
 
 Date: 2027-01-01. Static interoperability evidence, not a DriverProc execution trace. No binary, code listing, media, registration key or retail data is included.
 
@@ -17,6 +17,19 @@ Private V2 index selected by SHA-256; only the two supplied InstallShield execut
 | VFW DLL | 0x7d6415d4 WOW32.DLL; 0x7d64ed9e COMDLG32.DLL | 0x7d6421fa DriverProc; 0x7d645466 WOWGetVDMPointer; 0x7d64d67c AVIStreamGetFrameOpen; 0x7d64edaf dynamic |
 
 Indeo also has four indexed FreeLibrary sites; the VFW DLL has two. No matching supplied PE module for ir50_lcs.dll, OleAut32.dll, user32.dll, WOW32.DLL or COMDLG32.DLL was found in V2. System/provider tokens are distinct from supplied DLLs. Do not infer that optional paths run, implement unknown exports, fabricate licensing/registration success or bypass checks. The actual local installed DLL versions and active calls must be confirmed.
+
+## Static dialog template style inventory (187A/189C–D)
+
+Read only RT_DIALOG control class/style fields from supplied PE resources. Parsed standard and extended templates, without copying resource text, bitmaps, layouts or IDs. All 32 templates and 376 controls parsed without errors; only standard button/static/listbox/combobox owner-draw flag patterns were counted.
+
+| Supplied module (SHA-256 prefix) | Templates | Controls | Standard owner-draw |
+|---|---:|---:|---:|
+| Recoil.exe (22423e0bb090) | 17 | 188 | 0 |
+| Ir50_32.dll (56760e0ea8c8) | 7 | 102 | 0 |
+| MSVFW32.DLL (4cbdbf180f46) | 2 | 28 | 0 |
+| MFC42.DLL (f50b12f32d3b) | 6 | 58 | 17 (16 buttons, 1 combobox) |
+
+The codec's seven static templates use standard button, static, combobox and edit controls. The main binary contains eight custom/other controls; their behavior is not inferred from class identifiers. MFC owner-draw resources exist, but reachability is not established. No static owner-draw flag in a codec template does not rule out dynamic controls/style updates, and does not justify fabricating successful callbacks. Confirm actual creation, style changes and WM_MEASUREITEM/WM_DRAWITEM before changing dispatch.
 
 ## Runtime next gate
 
