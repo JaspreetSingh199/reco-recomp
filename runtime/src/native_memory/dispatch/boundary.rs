@@ -112,9 +112,16 @@ impl NativeDispatch {
                             for (kind,address) in [("lock_on",0x00779a74),("no_ammo",0x00779a8c)]{
                                 let handle=read(address);
                                 let field=|offset|handle.filter(|&h|h!=0).and_then(|h|h.checked_add(offset)).and_then(read);
-                                eprintln!("WARNING_AUDIO_SNAPSHOT kind={kind} handle={handle:08x?} type={:?} flags={:08x?} source_gain={:?} master_gain={master:?} init_a={:?} init_b={:?} backend={:?}",
-                                    field(0),field(12),field(16).map(f32::from_bits),
-                                    read(0x0056b2a0),read(0x0056b2a4),read(0x0056b2ac));
+                                let source=field(16).map(f32::from_bits);
+                                let sound_type=field(0);
+                                let flags=field(12).map(|v|v&0xff);
+                                let init_a=read(0x0056b2a0);
+                                let init_b=read(0x0056b2a4);
+                                let backend=read(0x0056b2ac);
+                                let estimated_gain=if matches!(sound_type,Some(t) if t!=1){
+                                    source.zip(master).map(|(s,m)|s*m)
+                                }else{None};
+                                eprintln!("WARNING_AUDIO_SNAPSHOT kind={kind} handle={handle:08x?} type={sound_type:?} flags={flags:02x?} source_gain={source:?} master_gain={master:?} estimated_gain={estimated_gain:?} init_a={init_a:?} init_b={init_b:?} backend={backend:?}");
                             }
                         }
                     }
