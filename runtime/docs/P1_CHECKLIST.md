@@ -1,0 +1,178 @@
+# P1 backlog — pending P2
+
+### 196 — Projection (P1)
+
+- [ ] 196A Locate initialization
+- [ ] 196B Horizontal FOV
+- [ ] 196C Vertical FOV
+- [ ] 196D Aspect calculation
+- [ ] 196E Aspect-aware projection
+- [ ] 196F Preserve 4:3
+- [ ] 196G Clipping
+- [ ] 196H Regression
+
+### 197 — Secondary cameras (P1)
+
+- [ ] 197A Map rear view
+- [ ] 197B Correct rear aspect
+- [ ] 197C Map targeting camera
+- [ ] 197D Correct targeting aspect
+- [ ] 197E Crosshair alignment
+- [ ] 197F Scripted cameras
+- [ ] 197G Map minimap XY
+- [ ] 197H Correct map scaling
+- [ ] 197I Regression
+
+### 198 — Timing foundation (P1)
+
+- [ ] 198A Map update entry
+- [ ] 198B Elapsed sources
+- [ ] 198C Fixed-step consumers
+- [ ] 198D Variable-step consumers
+- [ ] 198E Separate presentation cadence
+- [ ] 198F Preserve cap
+- [ ] 198G 25 Hz equivalence
+- [ ] 198H Deterministic fixtures
+- [ ] 198I Compare 25/60/120/200 FPS
+
+### 199 — Handling (P1)
+
+- [ ] 199A Map acceleration
+- [ ] 199B Map braking
+- [ ] 199C Map steering
+- [ ] 199D Map damping
+- [ ] 199E Correct acceleration
+- [ ] 199F Correct braking
+- [ ] 199G Correct steering
+- [ ] 199H Correct damping
+- [ ] 199I Regression
+
+### 200 — Environment (P1)
+
+- [ ] 200A Map heat
+- [ ] 200B Correct heat
+- [ ] 200C Map freezing
+- [ ] 200D Correct freezing
+- [ ] 200E Map weather
+- [ ] 200F Correct weather
+- [ ] 200G Regression
+
+### 201 — Weapons (P1)
+
+- [ ] 201A Cooldown state
+- [ ] 201B Firing intervals
+- [ ] 201C Correct rates
+- [ ] 201D Ammo consumption
+- [ ] 201E Switch cooldown
+- [ ] 201F Continuous fire
+- [ ] 201G Regression
+
+### 202 — Projectiles (P1)
+
+- [ ] 202A Creation
+- [ ] 202B Movement
+- [ ] 202C Expiration
+- [ ] 202D Correct movement
+- [ ] 202E Correct lifetime
+- [ ] 202F Impact cleanup
+- [ ] 202G Ownership
+- [ ] 202H Regression
+
+### 203 — Beams (P1)
+
+- [ ] 203A Activation
+- [ ] 203B Damage intervals
+- [ ] 203C Termination
+- [ ] 203D Correct damage timing
+- [ ] 203E Correct lifecycle
+- [ ] 203F Regression
+
+### 204 — Collision (P1)
+
+- [ ] 204A Candidate selection
+- [ ] 204B Nearest hit
+- [ ] 204C Correct nearest hit
+- [ ] 204D Swept motion
+- [ ] 204E High-speed misses
+- [ ] 204F Correct swept motion
+- [ ] 204G Response
+- [ ] 204H Overlapping candidates test
+- [ ] 204I High-speed test
+
+### 205 — Modes (P1)
+
+- [ ] 205A Mode state
+- [ ] 205B Underwater detection
+- [ ] 205C Underwater movement
+- [ ] 205D Weapon restrictions
+- [ ] 205E Correct underwater defects
+- [ ] 205F Correct transitions
+- [ ] 205G Regression
+
+### 206 — AI (P1)
+
+- [ ] 206A Update cadence
+- [ ] 206B Activation
+- [ ] 206C Targeting
+- [ ] 206D Range
+- [ ] 206E Correct activation
+- [ ] 206F Correct targeting
+- [ ] 206G Correct range
+- [ ] 206H Correct timing
+- [ ] 206I Regression
+
+### 207 — Turrets/carriers (P1)
+
+- [ ] 207A Rotation speed
+- [ ] 207B Correct rotation
+- [ ] 207C Carrier ownership
+- [ ] 207D Self-hit conditions
+- [ ] 207E Correct self-hit
+- [ ] 207F Regression
+
+### 208 — Pickups/animation (P1)
+
+- [ ] 208A Pickup movement
+- [ ] 208B Correct timing
+- [ ] 208C Collection
+- [ ] 208D Reward application
+- [ ] 208E Correct reward
+- [ ] 208F Animation advancement
+- [ ] 208G Correct timing
+- [ ] 208H Regression
+
+### 209 — Keyboard/focus (P1)
+
+- [ ] 209A Acquisition
+- [ ] 209B Focus loss
+- [ ] 209C Focus restoration
+- [ ] 209D Stuck keys
+- [ ] 209E Modifiers
+- [ ] 209F Simultaneous keys
+- [ ] 209G Binding persistence
+- [ ] 209H Regression
+
+### 210 — Mouse (P1)
+
+- [ ] 210A Relative motion
+- [ ] 210B Sensitivity
+- [ ] 210C Mouse-only bindings
+- [ ] 210D Steering
+- [ ] 210E Correct steering timing
+- [ ] 210F Capture/release
+- [ ] 210G Regression
+
+### 211 — Controller (P1)
+
+- [ ] 211A Enumeration
+- [ ] 211B Acquisition
+- [ ] 211C Axis normalization
+- [ ] 211D Ranges
+- [ ] 211E Dead zones
+- [ ] 211F Buttons
+- [ ] 211G POV
+- [ ] 211H Force feedback audit
+- [ ] 211I Verified missing force feedback
+- [ ] 211J Regression
+
+Evidence gates: nonlocal transfer must not abandon active Rust frames; codec owner drawing requires actual callback evidence; retail fixes require verified routine mapping and behavioral fixtures. Do not invent addresses or implement speculative balance changes. Existing P2 batch 180 gates remain applicable. Shared P1/P2 fixes are implemented once.

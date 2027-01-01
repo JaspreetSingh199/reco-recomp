@@ -1,0 +1,14 @@
+# Mechanical modularization backlog
+
+- [x] M1: compact active handoffs, preserve historical documents in indexed parts; extract P1/P2 checklists.
+- [ ] M2: dispatch_discovery.rs (~1.19 MB), provider families and tests.
+- [ ] M3: d3d2.rs (~273 KB), rendering and tests.
+- [ ] M4: AVI, audio, VFW, GPU C.
+- [ ] M5: native image, PE, live, frontend, main.
+- [ ] M6: remaining oversized native_memory modules.
+- [ ] M7: oversized regression modules.
+- [ ] M8: remaining research docs.
+- [ ] M9: historical diagnostic logs (retain evidence).
+- [ ] M10: tracked text size audit and enforcement.
+
+Source changes must preserve public interfaces, cfg gates, dispatch order, ABI, scheduling, behavior and tests. Compile locally before treating a source refactor as validated. P2 stays at 83.3%; resume 195E after modularization.

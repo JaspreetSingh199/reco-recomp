@@ -1,0 +1,465 @@
+## Active native launcher (work/native-x86)
+
+The custom launcher starts the original game directly through the native i686 runtime. Native execution, cooperative workers, audio and a 60 FPS limit are default. Use your own legitimate installed game and local 32-bit MFC/CRT files.
+
+```fish
+fish runtime/tools/play_recoil.fish
+fish runtime/tools/play_recoil.fish --settings
+fish runtime/tools/play_recoil.fish --configure --fullscreen --fps 60 --audio --volume 80 --resolution 1280x960
+```
+
+Use `--no-audio`, `--fps 0`, `--windowed`, `--software` or `--hardware` for one-shot overrides. `--native-probe` is headless. The window resolution only changes host presentation dimensions. The interpreter and its execution tools are retired here; historical instructions below refer to the preserved research branch `work/discovery-shadow`. See NEXT_CHAT_PROMPT.md and runtime/discovery/SHADOW_HANDOFF.md for current validation status.
+
+# Recoil Runtime
+
+A from-scratch Rust PE32/i386 guest runtime for the 1999 retail Recoil executable. The goal is to execute the original game code inside a controlled guest environment, then incrementally reproduce the Win32/DirectDraw/GDI services it actually uses.
+
+The retail executable and game assets are read-only evidence. The runtime does **not** patch the executable or execute it natively through Wine. It interprets guest x86 instructions and loads explicitly selected PE32 guest modules. When a module is sourced from a Wine prefix (currently MFC42.DLL), it is read as a guest PE32 image; the prefix is not modified.
+
+## Build and validate
+
+Run from `~/Desktop/HW/reco-recomp/runtime`:
+
+```fish
+cargo fmt --check
+cargo test --all-targets
+cargo build --release
+```
+
+## Analyze the retail executable
+
+```fish
+cargo run --release -- analyze /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe \
+  --manifest recoil-dependencies-mfc.json \
+  --exports MFC42.DLL=$HOME/.local/share/wineprefixes/recoil/drive_c/windows/syswow64/mfc42.dll
+```
+
+The PE32/i386 executable uses image base `0x00400000`, entry RVA `0x000C6140`, SizeOfImage `0x003C9000`, 18 imported DLLs and 436 static imported symbols. Its base-relocation directory is absent, so the current mapper is preferred-base-only.
+
+## Run the guest boot probe
+
+```fish
+cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe \
+  --max-steps 2000000 \
+  --module "MFC42.DLL=$HOME/.local/share/wineprefixes/recoil/drive_c/windows/syswow64/mfc42.dll"
+```
+
+Enable focused diagnostics when investigating the retail startup path:
+
+```fish
+set -lx RECOIL_API_TRACE 1
+set -lx RECOIL_EIP_TRACE 1
+set -lx RECOIL_DDRAW_METHOD_TRACE 1
+set -lx RECOIL_WINDOW_TRACE 1
+set -lx RECOIL_MENU_TRACE 1
+cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe \
+  --max-steps 2000000 \
+  --module "MFC42.DLL=$HOME/.local/share/wineprefixes/recoil/drive_c/windows/syswow64/mfc42.dll" \
+  2>&1 | tee /tmp/recoil-startup-trace.log
+```
+
+The probe writes a primary-surface framebuffer dump to `/tmp/recoil-frame.ppm`. When the guest reaches USER32 `WaitMessage` with no asynchronous host event source, the probe reports the explicit `WaitMessageIdle` stop boundary instead of blocking or spinning. This is a headless observation boundary, not a completed interactive game session.
+
+## Current implementation
+
+- PE32 parser, preferred-base image mapper, guest memory, and transactional IAT binding.
+- Exact DLL/symbol import identity; explicit provider registry.
+- x86 guest CPU with stack, FS/TEB, SEH-related support, CRT execution and native guest PE32 module loading.
+- Kernel32/CRT file APIs and isolated runtime filesystem.
+- USER32 window hierarchy, window procedures, message queue, timers and paint lifecycle.
+- Guest DirectDraw COM objects, surfaces, palettes, display mode, locking, blitting and flipping, with descriptor-size-aware legacy/extended capability fields and mask-aware 16-bit pixel conversion (including ARGB1555 and ARGB4444 layouts).
+- GDI DC/bitmap/font objects, PE bitmap resource loading, mask-aware BitBlt/StretchBlt to the primary DirectDraw surface, and limited 5x7 ASCII text rasterization.
+- Retail menu resource parsing, including classic popup label encoding.
+
+- A monotonic `WINMM!timeGetTime` provider for the retail intro-animation transition path. This supplies elapsed milliseconds; the guest animation/controller logic still determines when a screen transition occurs.
+
+- Framebuffer evidence export.
+
+### Verified retail milestone
+
+The latest recorded retail probe executed 2,000,000 guest instructions and rendered genuine Recoil startup/splash artwork through the game's own GDI paint path:
+
+- Display mode: 1024x768x16.
+- Primary DirectDraw surface: one.
+- Non-black framebuffer pixels: 324,984.
+- Final EIP: `0x0048ae8b`, instruction budget exhausted.
+
+**This is not the retail main menu.** The game reaches its message loop, but the recorded idle state has no selected screen (`+0xc8 == -1`) and no pending screen/event work (`+0x144 == 0`). The next investigation traces the natural screen activation callback and event insertion path. Do not fake a screen transition or force DirectPlay success.
+
+## Current validation
+
+The last recorded GitHub Actions validation predates the latest unverified loader, WINMM, startup-window, and GDI changes:
+
+- rustfmt application and verification: passed.
+- `cargo test --all-targets`: 78 passed, 0 failed.
+- `cargo build --release`: passed.
+
+## Known gaps
+
+- No general PE relocations or full Windows loader.
+- x86 implementation is a deliberately scoped instruction subset, not a complete 80386 emulator. The implemented integer/control subset includes CMC/CLC/STC, CLI/STI with CPL/IOPL checks, CLD/STD, DAA/DAS/AAA/AAS/AAM/AAD, PUSHA/POPA (16/32-bit), BSF/BSR (16/32-bit operands), SETcc (byte destinations), SHLD/SHRD double-precision shifts, BOUND/#BR, ARPL, ENTER/LEAVE stack frames, maskable external interrupts, STI/MOV-SS/POP-SS/LSS one-instruction interrupt shadows, HLT wakeup, FE/FF INC/DEC, indirect near and far CALL/JMP, indirect PUSH, BT/BTS/BTR/BTC register-indexed and immediate bit operations, LOCK-prefix validation for supported memory read-modify-write operations (the single-threaded interpreter has no guest-thread atomicity model), LAR/LSL descriptor queries, x87 FNSAVE/FRSTOR 16-bit and 32-bit state images, operand-order-aware DC register arithmetic, FCOMI/FUCOMI integer flags and popping variants, FCMOV condition families, FFREE/FUCOM register forms, typed #UD propagation for unsupported x87 encodings, and pop-after-success semantics for memory FSTP stores; protected-mode 16-bit and 32-bit interrupt/trap gates (VM86 entry remains 32-bit-gate-only), CBW/CWDE/CWD/CDQ, SAHF/LAHF, and operand-size-aware PUSH/POP for legacy and FS/GS segment registers. The system-instruction subset includes SGDT/SIDT/LGDT/LIDT, SMSW/LMSW, INVLPG (architectural no-op without a TLB), and the supported SLDT/STR/LLDT/LTR/VERR/VERW forms. External interrupt delivery observes IF and the instruction-inhibition shadow; a queued vector is delivered at an eligible instruction boundary. Exception delivery continues with a replacement guest exception when a benign fault occurs while delivering another exception, and escalates contributory/page-fault pairs to #DF; a fault while delivering #DF remains a triple-fault stop.
+- DrawTextA has a limited built-in 5x7 ASCII glyph rasterizer for memory bitmaps and the primary DirectDraw-backed window DC. It is not a complete Windows font engine; font selection/metrics, glyph coverage, clipping and presentation semantics remain partial.
+- DirectDraw/GDI/USER32 are partial compatibility implementations.
+- OLE32/DirectPlay COM activation is not implemented; the existing startup trace has not yet established that this is the menu blocker.
+- Full guest threading, audio, video and input behaviour are incomplete.
+- The shared root archive `zbd/zrdr.zbd` is distinct from Mission 1's `zbd/m1/zrdr.zbd`. The root archive contains `fmv.zrd` and `detail.zrd`; the `fmv.zrd` INTRO script starts with the `zipperlogo.avi` and `intro_01.avi` clips. The root archive can be recovered from InstallShield `data1.cab` file entry 95.
+- AVIFile/MSVFW32 currently use a graceful unsupported-codec path: the retail intro AVI player is disabled, allowing the guest's null-controller fallback to enqueue the main-menu candidate. Actual AVI frame/audio playback is not implemented; WINMM MCI/CD-audio calls report no device.
+- The last recorded retail probe rendered splash artwork but still had no accepted screen on the manager stack; no main-menu boot has been confirmed.
+
+## Bootstrap provider limitations
+
+The KERNEL32/CRT providers are intentionally scoped compatibility shims, not a claim of full Win32/NLS/SEH support:
+
+- **VirtualAlloc/VirtualFree:** Reservations come from the synthetic guest heap with a 64 KiB-aligned base and 4 KiB page-rounded sizes. Explicit region state tracks reserved pages and committed pages; `MEM_COMMIT` adds pages, `MEM_DECOMMIT` removes commitment for every page intersecting the requested byte range (including the base-address/zero-size whole-reservation form) and zeroes those pages, and `MEM_RELEASE` frees the whole reservation. Only `MEM_COMMIT`, `MEM_RESERVE`, `MEM_DECOMMIT`, and `MEM_RELEASE` are supported. Fixed-address reservations outside the synthetic heap, protection changes, guard/no-access faults, shared memory, and page-protection enforcement are not implemented; reserved-but-uncommitted pages remain backed by guest heap RAM and are not access-faulted.
+- **Code pages:** `GetACP()` reports 1252 and `GetOEMCP()` reports 437. `WideCharToMultiByte`/`MultiByteToWideChar` implement CP1252, CP437, and UTF-8 (65001); CP1252/CP437 use fixed single-byte tables (undefined CP1252 bytes map one-to-one to their C1 code points). Other code pages fail with `ERROR_INVALID_PARAMETER`. Conversion flags and best-fit mappings are ignored, and UTF-8 decoding replaces malformed byte sequences instead of implementing strict `MB_ERR_INVALID_CHARS` handling. `GetCPInfo` reports a basic `MaxCharSize`/`?` default and zero lead-byte table.
+- **Environment:** `GetEnvironmentStrings[A/W]` returns a fresh empty double-NUL block because the bootstrap has no inherited process environment. `FreeEnvironmentStrings[A/W]` accepts a returned block once and rejects unknown/double-freed pointers with `ERROR_INVALID_HANDLE`. Module/attach callbacks and CRT startup continue to use explicit guest memory and synthetic state; this is not evidence of a complete Windows loader or MFC application initialization.
+
+## Important research documents
+
+- `../NEXT_CHAT_PROMPT.md` — chronological handoff and current next steps.
+- `docs/RETAIL_STARTUP_LOOP_ANALYSIS.md` — screen/event loop and DirectPlay path evidence.
+- `docs/RETAIL_MENU_RESOURCE.md` — MYMENU and GAMEBMP resource decoding.
+- `docs/RETAIL_CD_MEDIA_LOOKUP.md` — static evidence for the retail CD-ROM media search and installer package.
+- `recoil-dependencies-mfc.json` — import dependency manifest.
+
+## Safety and project boundaries
+
+- Never modify `main`.
+- Keep rendering-modernization and mod-support research on their separate research branches.
+- Do not modify the retail executable, original ISO, game assets, saves, or Wine prefix.
+- Guest writes to retail assets must be redirected into `RECOIL_RUNTIME_FS` (default `/tmp/recoil-runtime-fs`). Writable opens copy existing retail assets into the runtime filesystem before modification.
+- Preserve user changes and diagnostic evidence. Do not reset, clean, or drop stashes without explicit approval.
+
+
+## DirectInput headless bootstrap provider
+
+The bootstrap runtime now provides a deliberately narrow DirectInput 5-compatible surface for the retail startup path:
+
+- `DINPUT.dll!DirectInputCreateA` creates a guest `IDirectInputA` COM object using the correct four-argument stdcall ABI.
+- `CreateDevice` supports the retail System Keyboard and System Mouse GUIDs.
+- Device setup supports the observed `QueryInterface` upgrade to `IDirectInputDevice2A`, `SetCooperativeLevel`, `SetProperty(DIPROP_BUFFERSIZE)`, `SetDataFormat`, `Acquire`/`Unacquire`, `Poll`, `GetDeviceData`, and `GetDeviceState` calls.
+- Headless input is intentionally empty: buffered input reports zero events and device-state buffers are zeroed. No host keyboard/mouse forwarding is implemented.
+- `GetDeviceData`, `GetDeviceState`, and `Poll` return `DIERR_NOTACQUIRED` until the device has been acquired; rejected calls preserve the caller's output state/count.
+
+This is not full DirectInput compatibility. Device enumeration, force feedback/effects, arbitrary device GUIDs, host input delivery, and unobserved methods remain unsupported. Set `RECOIL_DINPUT_TRACE=1` to log DirectInput object and device creation. Set `RECOIL_WINDOW_TRACE=1` to log the startup HWND chosen for initial activation/focus/paint messages and each dispatched guest window message. Set `RECOIL_MENU_TRACE=1` to log loaded menu trees, menu removal results, and submenu selection. Set `RECOIL_AVI_TRACE=1` to log AVI open attempts, resolved host paths and fallback HRESULTs; set `RECOIL_MCI_TRACE=1` to log optional MCI/CD-audio commands. Set `RECOIL_DDRAW_METHOD_TRACE=1` to log DirectDraw interface/surface method indices and guest arguments during graphics initialization.
+
+
+When `boot-probe` exits, it writes the primary DirectDraw framebuffer as a binary PPM image to `/tmp/recoil-frame.ppm`. Set `RECOIL_FRAMEBUFFER_OUT=/absolute/path/frame.ppm` to choose a different destination (useful for collecting successive boot attempts without overwriting the previous frame). The dump is a raw framebuffer capture, not a reconstructed UI image; a non-black pixel count alone is not proof that the retail menu rendered.
+
+
+The USER32 menu-bar renderer paints attached top-level captions into the primary DirectDraw surface using the existing GDI text rasterizer. It is triggered by SetMenu/RemoveMenu, primary-surface creation, and after EndPaint, so it does not depend on the retail executable importing DrawMenuBar. Popup tracking and interactive menu selection are not implemented. A source-level test covers SetMenu and DrawMenuBar; it has not yet been run.
+
+
+## CPU paging and reference-vector checks
+
+The guest CPU currently uses a 32-bit non-PAE, 4 KiB page-table walker. It applies PDE/PTE present, user/supervisor and read/write checks, CR0.WP supervisor-write semantics, accessed/dirty-bit updates, and 80386-format reserved-bit checks. CR4.PSE may be set for ordinary 4 KiB tables and enables 4 MiB pages; PAE remains unsupported. The walker has no TLB, so each memory access observes the current page tables and INVLPG remains a no-op.
+
+CR4.PSE and CR4.DE are implemented by the CPU execution profile. DE enables I/O-breakpoint RW=10 behavior and makes MOV DR4/DR5 raise #UD; with DE clear, DR4/DR5 alias DR6/DR7. Attempts to set PAE, other unimplemented CR4 feature bits, or reserved bits raise #GP(0), rather than silently advertising unsupported feature semantics.
+
+Run the pinned one-instruction architectural vectors with:
+
+```fish
+cargo run --manifest-path runtime/Cargo.toml -- diff-run runtime/tests/reference_vectors.tsv
+```
+
+The reference_vectors.tsv corpus records 13 expected state transitions and exception outcomes. The x86_arithmetic vectors in x86_reference_vectors.tsv record nine additional vectors, including carry/borrow, parity, zero, signed overflow, and explicit initial EFLAGS. Both corpora are hand-derived from Intel 80386 Programmer's Reference Manual semantics; they are not yet outputs captured from an independent emulator. The runner and fixtures are reproducible, but independent QEMU/Bochs differential validation remains a separate task.
+
+The latest vector-parser changes reject non-ASCII/odd-length instruction encodings before byte slicing and compare ESP using architectural 32-bit wrap semantics. Tests have been added but not executed in the current environment. The historical CI result above predates these CPU changes and must not be treated as validation of this revision.
+
+
+## 32-bit hardware task switching
+
+The runtime now has a first integrated 32-bit task-switch path:
+
+- IDT task-gate delivery performs a nested task switch, including outgoing TSS save, incoming TSS readability/descriptor-write preflight, backlink write before the TR commit point, incoming BUSY/TR/CR0.TS transition, incoming register/segment restore, and exception error-code push onto the new task stack when supplied.
+- Far immediate CALL/JMP through a 32-bit TSS descriptor or task gate are recognized.
+- Far indirect `FF /3` CALL and `FF /5` JMP through a memory far pointer support both ordinary code-segment transfers and 32-bit TSS/task-gate switches.
+- The far-indirect implementation is decoded under the architectural one-byte `FF` opcode group (not the `0F FE/FF` extended-opcode map); `FE /0` and `FE /1` remain byte INC/DEC, while unsupported `0F FE/FF` forms fail closed.
+- NT IRET reads the current TSS backlink, validates the busy 32-bit target TSS, restores that task, clears the abandoned task's busy state and saved NT bit, and preserves the backlink task's busy state.
+- Task-switch reason effects distinguish CALL, JMP, interrupt/exception task gates, and NT IRET.
+- Outgoing TSS dynamic state (EIP, EFLAGS, GPRs, ES/CS/SS/DS/FS/GS, and LDTR selector) is staged with the post-instruction EIP and stored field-by-field through the paging-aware write path. Static CR3, I/O-map base, backlink (except the separate nested-task write), and reserved bytes are not overwritten during the outgoing save; a fault can leave earlier dynamic-field stores visible.
+- The incoming 32-bit TSS readability probe checks the CR3 field and final dynamic-state byte after the outgoing save but before the TR/BUSY commit point. Descriptor access-byte writes are preflighted; CALL/interrupt backlink is written before TR installation, and outgoing BUSY clearing follows the TR/TS transition.
+- Incoming TSS state is decoded from the 104-byte image after task metadata commits. Incoming LDTR is validated first; protected-mode CS/SS/data selectors follow 80386 fault precedence and DS/ES/FS/GS order, while VM86 tasks build real-mode segment caches. Accessed bits are set for protected-mode descriptors, and incoming EIP is checked against CS limit. The incoming PDBR is loaded only when paging is enabled and only after segment-register loading. Incoming CR3 validation matches the non-PAE format: PWT/PCD bits 3-4 are accepted, while reserved low bits are rejected.
+- Incoming task selector checks preserve the 80386 Table 7-1 fault order: CS presence is checked before its DPL/CPL match; SS presence precedes SS DPL/RPL checks; and data selectors are checked DS, ES, FS, GS. The raw incoming LDTR selector is retained until GPR/EIP state has entered the new task context, then validated before segment loading.
+- Incoming hidden segment caches are installed as each selector validates, so a later data-selector fault retains the already validated incoming LDTR/CS/SS and earlier data caches for exception delivery in the new task context.
+- TSS busy-state updates preserve the rest of the descriptor access byte.
+
+The task-switch path now supports 16-bit and 32-bit TSS descriptors, including mixed-width switches in both directions, dynamic-only outgoing saves (including LDTR), incoming field-by-field loads, LTR, far TSS CALL/JMP, IDT task gates, and NT IRET. A 16-bit TSS loads 16-bit IP/FLAGS and GPR images (the upper EIP/EFLAGS halves are cleared; the upper GPR halves are modified to `0xffff`, matching the Bochs 286-format task-load behavior), plus ES/CS/SS/DS and LDTR. It cannot represent a VM86 task and has no CR3, FS/GS, TSS.T debug-trap bit, or I/O permission bitmap. Its SPn/SSn pairs are used for privilege stack transitions, privileged I/O is denied when bitmap checks are required, and task-gate exception error codes are pushed as 16-bit words. The mixed-width paths now have source-level regression coverage, including an integrated 16-bit IDT task-gate entry followed by NT IRET back to the original 32-bit task; the round trip checks backlink retention and both TSS BUSY-bit transitions. Tests remain unexecuted and independent QEMU/Bochs differential validation is still pending. VM86-mode IRET is supported only at IOPL=3; lower IOPL raises #GP(0). A 32-bit TSS with EFLAGS.VM set restores VM86 segment caches using selector<<4 bases, 64 KiB limits, and virtual CPL 3. A VM86 interrupt/exception through a 32-bit CPL0 trap/interrupt gate now saves the full VM86 frame (including GS/FS/DS/ES), nulls those data selectors, and clears VM; a CPL0 32-bit IRET can restore the extended frame and return to VM86. VM86 code defaults to 16-bit operand/address sizes from CS.D/B; 66h/67h toggle them. VM86 PUSHF clears the pushed VM bit, POPF/POPFD require IOPL=3 and cannot modify VM, and VM86 IRET is permitted only at IOPL=3. CPL0 register-direct MOV DR support is present for DR0-DR3/DR6/DR7 (with DR4/DR5 aliases when CR4.DE is clear). DR0-DR3 execution breakpoints, scalar guest data-access breakpoints, GD/BD handling, DR6.BT task-switch traps, and task-switch DR7 local-enable clearing are modeled; full debug-register generation-specific reserved-bit behavior and coverage of every implicit/string/vector memory access remain incomplete. IN/OUT immediate-port and DX-port byte/word/dword instructions, plus INS/OUTS byte/word/dword string forms with REP and address-size handling, use an isolated virtual 64K port bus. When CPL exceeds IOPL (or VM86 runs below IOPL 3), a busy 32-bit TSS I/O-map base and every permission bit touched by the access are enforced; a missing/out-of-limit bitmap denies access with #GP(0). A 16-bit TSS has no I/O bitmap, so privileged I/O is denied with #GP(0); CPL/IOPL and VM86 IOPL=3 bypass rules still apply. CR4.DE enables DR7 I/O breakpoints. The virtual bus is not host hardware passthrough. The CPU's existing paging profile has no TLB; CR3 changes therefore take effect immediately in the current page walker. The 0F opcode subset also includes MOVZX/MOVSX byte/word sources and BSF/BSR at 16-bit and 32-bit operand sizes; zero-source bit scans set ZF without modifying the destination. Protected-mode 16-bit IDT gates validate their reserved upper-offset bytes and construct word-sized frames, including privilege-changing TSS stack transitions. The 16-bit IRET path also handles outer-privilege returns by validating the candidate SP/SS pair before committing the new stack, with 16-bit SP semantics. Source regressions now cover a successful ring-0 to ring-3 16-bit IRET and a non-present outer SS fault that must preserve the current context. LSS/LFS/LGS far-pointer loads are implemented for 16-bit and 32-bit operand sizes: the memory offset and selector are fetched first, segment loading is validated, and the destination GPR is committed only after the segment load succeeds; LSS uses the SS interrupt shadow. The x87 register instruction subset also implements FUCOMPP (DA E9), including unordered NaN condition-code reporting and the two required stack pops. Regression coverage also includes FCOMIP (DF F0+i), confirming integer-flag updates, clearing of the defined arithmetic flags, and exactly one x87 stack pop. Interrupt-delivery coverage includes VM86 attempts to enter through a 16-bit gate: the gate is rejected with #GP before target-code lookup or architectural context mutation. This remains f64-backed and does not imply complete 80-bit precision or x87 exception fidelity. The x87 register subset includes FCOMI/FUCOMI and popping variants, FCMOV conditions, FFREE/FST/FSTP/FUCOM/FUCOMP; arithmetic remains limited by the f64 host-side register representation and is not full 80-bit extended precision.
+
+### Task-switch validation status
+
+Source-level regression tests now cover TSS field decoding and partial outgoing saves, incoming selector fault precedence/context, busy/backlink/NT effects, task gates, far CALL/JMP task switches, NT IRET, VM86 task/interrupt/IRET/far-transfer behavior, CS.D/B default sizes, execution/data/I/O breakpoints, and TSS I/O-map permission enforcement. **These tests have not been executed in this environment.** No Rust formatting, compilation, all-target test run, release build, reference-vector run, QEMU/Bochs comparison, or retail boot is claimed for this revision.
+
+The task-switch phase ordering follows the 80386 Programmer's Reference Manual and Intel task-switch pseudocode: validate outgoing/incoming task descriptors; save outgoing dynamic TSS fields; check incoming TSS readability; preflight required descriptor access-byte writes; write the CALL/interrupt backlink; set incoming BUSY; install TR and CR0.TS; clear outgoing BUSY for JMP/IRET where required; then load incoming TSS state. Faults in incoming-state selector validation belong to the incoming task. This is not a globally rollbackable transaction. The integer decoder also supports CMOVcc (0F 40–4F) for 16-bit and 32-bit destinations, preserving flags and leaving the destination unchanged when the condition is false. CMOVcc is a Pentium Pro-era extension, not an original 80386 instruction; it is included as a later compatibility extension. The 0F C8–CF BSWAP register opcodes are also implemented as 32-bit byte reversals without ModR/M decoding, preserving EFLAGS; this is a 486-era instruction extension. Incoming dynamic TSS fields are now read individually in load order, and successful EIP/EFLAGS/GPR/selector loads are applied immediately so a later field fault retains earlier incoming state. CR3 is not read until after incoming segment validation and is skipped entirely when paging is disabled. The preflight readability probe still checks the CR3 field and final TSS byte before metadata commit. The remaining high-risk validation work is to run the suite locally and audit fault delivery/page-fault context at every partial-commit boundary, plus verify the 80386 debug-trap and I/O-map details. See Chapter 7, §7.5 and Table 7-1, Chapter 9, §9.8.10, and the CALL/JMP/IRET operation pseudocode.
+
+
+## Phase C/D implementation checkpoint — 2026-12-24
+
+The CPU implementation is still under source-level architectural audit. Phase C and Phase D are both open; the source-only estimates recorded in the handoff remain C 90% and D 93%, with validation deferred. In particular, interrupt stack-limit ordering has a same-privilege regression but still needs a privilege-transition collision regression. Phase D still has unresolved 16-bit CS:IP wrap/fetch precedence, flags and partial-commit review, and extended-precision 80-bit x87 semantics. No current Cargo/test/build/runtime/differential result should be inferred from the source additions. See the root `NEXT_CHAT_PROMPT.md` and `NEXT_CHAT_PROMPT_C_D_CONTINUATION.md` for the active audit log and next tasks.
+
+
+A source-only regression now also covers privilege-transition stack-limit versus invalid target-EIP precedence. It is uncompiled and unverified; Phase C remains open. See the two handoff files for the current audit checkpoint.
+
+
+## Latest Phase C/D audit checkpoint — 2026-12-24
+
+- Source-only estimates remain **Phase C: 90%**, **Phase D: 93%**; validation of the deferred changes remains **0%**.
+- Task-gate and incoming task-segment ordering were re-read; no additional source correction was made without a proven precedence mismatch.
+- The 16-bit CS:IP wrap boundary remains open across fetch, decode and final EIP commit. Do not infer correctness from 16-bit operand or stack tests.
+- See `NEXT_CHAT_PROMPT.md` and `NEXT_CHAT_PROMPT_C_D_CONTINUATION.md` for the complete audit and next tasks. No Cargo commands, runtime probes, differential verification or CI were run.
+
+
+## Phase D update — 16-bit code-offset wrapping
+
+The shared decoder now advances offsets according to CS.D/B, wraps 16-bit code offsets, and fetches multi-byte instruction fields byte-by-byte across the IP wrap. A regression covers a 16-bit immediate crossing IP=0xffff. This source change is uncompiled and untested; Phase D remains open and validation remains deferred. Review the full diff before running Cargo. See both handoff files for details.
+
+
+A second Phase D regression covers ModR/M/displacement decoding across the 16-bit IP wrap. Fetch logic preflights all byte-level CS segment checks before page reads to preserve fault precedence. Both wrap regressions are uncompiled and unverified; Phase D remains open.
+
+
+A third Phase D regression now covers a 0x66-prefixed rel32 branch in a 16-bit CS: the displacement fetch crosses IP=0xffff and the target wraps as a 16-bit IP. The three wrap regressions remain uncompiled/unverified.
+
+
+Latest review: 127 simple plus 7 multiline instruction-offset calculations were routed through the 16-bit-aware helper. Three source-only regressions cover immediate, ModR/M/displacement, and 0x66 rel32 wrap cases. Maximum-length/fault-boundary and control-transfer review remain open; validation has not been run.
+
+
+Two additional Phase D source regressions now cover an exactly-15-byte instruction across 16-bit IP wrap and rejection of a 16th byte after wrap. Neither has been compiled or executed. Phase C's privilege-transition stack-limit collision regression already exists; further Phase C work should focus on task-selector and incoming-task fault ordering.
+
+
+## Phase D correction — protected-mode USE16 retains 32-bit EIP
+
+A source audit corrected the prior assumption that CS.D=0 wraps protected-mode instruction fetch at 0xffff. The 80386 D bit selects default operand/address sizes; EIP remains 32-bit in protected mode. Only VM86 uses 16-bit IP wrap here. Relative near targets truncate only for effective 16-bit operand size. The five earlier boundary regressions now exercise contiguous EIP crossing 0xffff, including rel32 target 0x10003. This change is uncompiled and untested; Phase D is revised to 88%, validation remains 0%.
+
+
+A further Phase D regression distinguishes rel16 target truncation from rel32 EIP preservation in a protected-mode USE16 segment. The source changes remain uncompiled and untested; Phase D remains 88%, validation 0%.
+
+
+## 2026-12-24 correction — effective operand size is CS.D toggled by 66h
+
+- Found and corrected a second defect in the new near-target code: the previous condition treated the presence of 66h as selecting rel16, which is backwards in USE16. Effective operand size is the CS.D default toggled by 66h.
+- `near_target` now truncates iff `operand_override != CS.D`: USE16/no-66 => rel16; USE16/66 => rel32; USE32/no-66 => rel32; USE32/66 => rel16.
+- Added `use32_operand_override_truncates_rel16_near_target` to cover the fourth quadrant (USE32 + 66h => rel16). Existing USE16 rel16/rel32 regressions cover the other two relevant quadrants.
+- Source-only and uncompiled/unexecuted. Phase D estimate reduced to 86% pending a complete review of operand-size use in all near/far control transfers. Phase C remains 90%; validation 0%.
+
+
+## 2026-12-24 follow-up — corrected boolean for effective operand-size selection
+
+- A second self-review caught an inverted boolean in the preceding fix. The correct predicate is `operand_override == CS.D`: USE16/no-66 and USE32/66 are 16-bit; USE16/66 and USE32/no-66 are 32-bit.
+- Corrected `near_target` to use equality, not inequality. This is why the rel32 USE16 and rel16 USE32 regressions are particularly important.
+- Phase D remains at 84% until the full operand-size/control-transfer path is reviewed. Phase C remains 90%; validation 0%.
+- Source-only; all regressions remain uncompiled and unexecuted. Do not claim this correction is validated.
+
+
+## 2026-12-24 correction — near_target consumes the decoder's effective-size flag
+
+- Re-read the prefix decoder and found that `operand_override` is **not** a raw 66h-present flag. It is already the effective OperandSize=16 boolean: initialized to `!CS.D`, and set to `CS.D` when 66h is decoded.
+- Therefore the previous `operand_override == CS.D` predicate was wrong. Corrected `near_target` to truncate when `operand_override` is true. This yields the four correct cases: USE16/no-66 rel16; USE16/66 rel32; USE32/no-66 rel32; USE32/66 rel16.
+- Existing source regressions cover USE16 rel16, USE16+66 rel32, and USE32+66 rel16. They remain uncompiled and unexecuted. The test fixtures and broad control-transfer path still need validation.
+- Updated source-only estimate: Phase C 90%; Phase D 82%; validation 0%. Phase D remains open; no Cargo commands or runtime verification performed.
+
+
+## Latest verified source checkpoint — near-target operand-size correction
+
+The decoder initializes `operand_override` to `!CS.D`, then sets it to `CS.D` when a 66h prefix is decoded. Thus this variable is already the effective 16-bit operand-size flag, not a raw prefix-present flag. `near_target` now truncates when `operand_override` is true. The four cases are:
+- USE16 without 66h: rel16.
+- USE16 with 66h: rel32.
+- USE32 without 66h: rel32.
+- USE32 with 66h: rel16.
+
+This supersedes the earlier equality-predicate notes in this file and previous checkpoints. The existing regressions cover USE16 rel16, USE16+66 rel32, and USE32+66 rel16. They are still uncompiled/unexecuted.
+
+Latest source-only progress estimate: Phase C 90%, Phase D 82%, validation 0%. No tests, formatting, build, runtime or differential verification performed. Phase C/D remain open.
+
+
+## Authoritative phase inventory and progress — 2026-12-24
+
+This section supersedes older conflicting percentage snapshots earlier in the chronological handoff. Use these estimates until a fresh source audit changes them:
+
+| Phase | Scope | Implementation / evidence status |
+|---|---|---:|
+| A | Task switching | 100% source implementation; validation deferred |
+| B | Paging | 100% source implementation; validation deferred |
+| C | Exception and interrupt delivery | 90% source-only; audit open |
+| D | CPU instruction semantics | 82% source-only; audit open |
+| E | Independent differential verification | 0%; not started |
+| F | Retail menu/gameplay proof | 0%; not achieved |
+
+Separate validation status: **0% for the current unverified source changes**. No Cargo formatting, tests, build, runtime probe, independent QEMU/Bochs differential run or current-revision retail boot has been performed. Phase A/B's 100% values describe implementation scope only, not validated correctness. Phase F is not demonstrated by the historical splash-screen/message-loop milestone; it requires the actual retail menu/gameplay proof defined by the project.
+
+Current branch: `runtime/v0-bootstrap`. Latest source checkpoint: near-target branch width uses the decoder's effective OperandSize=16 flag (`operand_override`). Current HEAD is recorded by the GitHub ref; always fetch it again before any future commit.
+
+
+## 2026-12-24 continuation — near RET immediate fault ordering
+
+- Reviewed the near/far CALL, JMP and RET paths after the effective-operand-size correction.
+- Found a partial-commit ordering defect in 16-bit near `RET imm16`: the implementation applied the immediate stack adjustment before validating the popped return IP against CS. The 32-bit path and far-return path already validate the destination before applying their immediate adjustment.
+- Corrected the 16-bit path to pop the return IP, validate CS:EIP, then apply the immediate stack adjustment and commit EIP.
+- Added `ret_imm16_validates_return_ip_before_applying_immediate_stack_adjustment`, which configures an out-of-limit return IP and asserts #GP, ESP advanced only by the popped word (not the immediate), and EIP unchanged.
+- This is source-only. The regression is uncompiled/unexecuted; no Cargo formatting, tests, build, runtime probe or differential verification was run.
+- Phase D remains estimated at 82% source-only pending the remaining control-transfer/flag/partial-commit audit. Phase C remains 90%; validation remains 0%. Do not claim phase closure.
+
+
+## 2026-12-24 continuation — near CALL validates destination, not saved return offset
+
+- The Intel 80386 PRM §6.3.3/§6.3.4.2 distinguishes near-transfer destination checking from the saved return offset: near CALL must validate its destination; the pushed offset is checked when a later RET attempts to use it. The CALL operation pushes the address after the instruction and transfers to the computed destination.
+- Found the near-relative CALL path was additionally validating the fallthrough/return offset against CS before pushing it. This incorrectly rejects a legal CALL at the end of a code segment when its target is within the segment, even though the saved return address itself is beyond the limit.
+- Removed that extra return-offset check; target validation remains before stack mutation.
+- Added `near_call_can_save_return_offset_past_cs_limit_when_target_is_valid`: USE16 CALL at offsets 0..2 with CS.limit=2 branches back to offset 0, pushes return IP=3, and should succeed.
+- Source-only regression, uncompiled and unexecuted. No Cargo formatting/tests/build/runtime/differential/CI run.
+- Phase D remains 82% source-only; Phase C 90%; validation 0%. Full control-transfer audit remains open.
+
+
+## 2026-12-24 continuation — protected-mode 32-bit EIP arithmetic wraps
+
+- Continued the control-transfer/fetch audit and found protected-mode 32-bit EIP arithmetic used checked arithmetic:
+  - sequential cursor advancement returned a host error on 32-bit overflow;
+  - instruction-length accounting rejected a cursor wrapping from FFFFFFFFh to 00000000h;
+  - 32-bit relative near-target arithmetic returned an error instead of wrapping.
+- Corrected protected-mode cursor advancement and 32-bit relative targets to use 32-bit wrapping arithmetic. Instruction-length distance now uses modular 32-bit subtraction (VM86 retains 16-bit modular arithmetic).
+- Added `protected_mode_eip_and_near_targets_wrap_at_32_bits` covering cursor wrap, instruction-length distance across wrap, positive rel32 wrap and negative rel32 arithmetic.
+- Source-only; regression uncompiled/unexecuted. No Cargo formatting, tests, build, runtime probe or differential verification.
+- Phase D remains 82% source-only pending review/validation; Phase C 90%; validation 0%. The control-transfer/fetch audit remains open.
+
+
+## 2026-12-24 continuation — protected-mode far return to outer privilege
+
+- The control-transfer audit found that the prior `RETF` (`CB/CA`) path only popped the return offset and CS, then loaded CS using the ordinary far-transfer validator. It did not restore the outer SS:ESP frame, so a protected-mode far return from CPL0 to CPL3 was not implemented.
+- Added `execute_far_return` for protected mode:
+  - Reads the return frame without committing ESP.
+  - Validates non-null executable target CS, presence, RPL/CPL/DPL rules and target offset.
+  - For an outer-privilege return, reads and validates the saved SP/ESP and SS, checks SS presence/type/privilege, sets descriptor accessed bits, invalidates data-segment caches no longer usable at the new CPL, and installs the new CS:SS:EIP:ESP.
+  - Applies `RETF imm16` adjustment to the restored outer stack pointer; same-privilege returns adjust the current stack.
+- VM86 far returns retain their separate real-mode segment-cache path and operand-size-based stack adjustment.
+- Added `far_return_to_outer_privilege_restores_stack_and_applies_immediate`, covering a 32-bit RETF immediate from CPL0 to CPL3 and checking CS, SS, CPL, EIP and the adjusted new ESP.
+- The earlier `far_return_immediate_fetch_fault_preserves_stack_pointer` regression covers the immediate instruction-fetch fault before any return-frame pop.
+- Source commits in this session:
+  - `7c7af2165b82d78a5010a0f1a1b57a32bc6fe874` — outer-privilege far return implementation and regression.
+  - `72f6b25de5de3b5ad5bc25b3a4919fd4b2553a8a` — keep VM86 far-return adjustment in the expected i32 helper width.
+- **Important:** these changes are source-only and uncompiled/unexecuted. The outer-return privilege matrix (same-level, outer-level, conforming code, 16-bit operand size, invalid SS, page-fault partial commits, VM86) remains incomplete. Do not mark far-return semantics or Phase D complete.
+- No Cargo fmt/test/build, runtime probe, differential verification or CI was run. Current phase estimates remain A 100% source implementation (validation deferred), B 100% source implementation (validation deferred), C 90% source-only, D 82% source-only, E 0%, F 0%; current validation 0%.
+
+### Next control-transfer audit
+
+Review far-return descriptor/fault precedence against Intel 80386 pseudocode, especially conforming-code returns and SS/CS descriptor accessed-bit write ordering. Add 16-bit and invalid-outer-SS regressions, then audit IRET/RETF consistency. Keep the implementation freeze/testing restriction in force.
+
+
+## 2026-12-24 continuation — control-transfer target paging fault timing
+
+- Re-audited every `validate_code_offset` callsite. The helper previously checked the CS limit and then read the destination byte through the paging-aware instruction-fetch path.
+- That prefetch caused a target-page #PF during CALL/JMP/RET itself, before the transfer's EIP/CS and stack effects had committed. Ordinary control transfers validate the destination offset against the code-segment limit; the actual instruction fetch happens after the transfer, with EIP already set to the target.
+- Changed `validate_code_offset` to perform only the code-segment access/limit check. Removed its now-unneeded MappedImage argument from all 19 callsites. `validate_executable_va` remains for explicit runtime/provider callback validation where preflight is intentional.
+- Added `branch_target_page_fault_occurs_after_eip_commits_to_target`: map the branch instruction but leave the target page absent; the branch should commit EIP to 0x00402000, and the following step should raise #PF with CR2 and EIP at that target.
+- This is source-only. The regression is uncompiled/unexecuted. No Cargo formatting, tests, build, runtime probe or differential verification was run.
+- Phase D remains 82% source-only; Phase C 90%; validation 0%. Control-transfer and exception-return audit remains open.
+
+
+## 2026-12-24 continuation — far-return privilege semantics and 16-bit path
+
+- Extended the protected-mode far-return implementation after reviewing it against the existing IRET outer-privilege path.
+- Reordered target descriptor checks to test presence before executable/type validity, matching the current IRET/ordinary code-segment validation order.
+- Far-return target EIP now goes through `validate_code_offset`, preserving the existing instruction-target validation behaviour (segment limit plus executable-memory check).
+- Added `far_return_16_bit_operand_restores_outer_stack_pointer`: a 66h-prefixed RETF returns from CPL0 to a 16-bit CPL3 code segment and 16-bit CPL3 stack. It checks the restored 16-bit SP semantics and the resulting CS/SS/CPL/EIP.
+- Corrected the test's ring-3 stack descriptor base to encode 0x7fff0000 exactly (base high byte and upper base byte are separate descriptor fields).
+- Commits:
+  - `fdada8fbbee558fff6eb8b28a22ed3922e169965` — target descriptor precedence, executable target validation, and 16-bit outer-return regression.
+  - `8c9c76315f2067ae31deac1b1d84959909f416fb` — correct the 16-bit outer stack descriptor base fixture.
+- These changes remain uncompiled and unexecuted. No Cargo formatting/tests/build, runtime probe, differential verification or CI was run. The far-return matrix is still incomplete: invalid outer SS and simultaneous-invalid CS/SS cases, conforming code, selector RPL/DPL collisions, page-fault partial commits, and VM86 edge cases remain open.
+- Progress remains Phase A 100% source implementation (validation deferred), Phase B 100% source implementation (validation deferred), Phase C 90% source-only, Phase D 82% source-only, Phase E 0%, Phase F 0%; validation 0%. Do not claim Phase D or far-return semantics complete.
+
+### Next work
+
+Add invalid outer-SS and descriptor-fault precedence regressions for both 16-bit and 32-bit RETF. Then compare RETF and IRET descriptor validation and partial-commit ordering against the Intel 80386 Programmer's Reference Manual before considering the control-transfer audit complete.
+
+
+## 2026-12-24 continuation — far-return outer SS fault regression
+
+- Added `far_return_non_present_outer_stack_fault_preserves_current_context`.
+- The fixture returns from CPL0 to a present ring-3 code descriptor but supplies a non-present ring-3 SS descriptor. It expects #SS(selector 0x28), with the old ESP, EIP, CS and SS preserved.
+- This covers the non-present outer-SS branch of the new far-return path. It does not yet cover invalid SS type/RPL/DPL collisions or descriptor accessed-bit write faults.
+- Commit: `4701aab771b0212ce286ba1aaf32e181a2ea85df` — pushed to `runtime/v0-bootstrap`, remote HEAD verified.
+- The regression remains uncompiled/unexecuted. No Cargo formatting, tests, build, runtime probe, differential verification or CI was run.
+- Progress remains A 100% source implementation (validation deferred), B 100% source implementation (validation deferred), C 90% source-only, D 82% source-only, E 0%, F 0%; validation 0%. Far-return semantics and Phase D remain open.
+
+
+### Follow-up: far-return helper signature after latest implementation
+
+The latest far-return implementation added one additional `validate_code_offset(mapped, ...)` use after the earlier 19-callsite sweep. Updated this new callsite to the segment-only helper signature. Textual verification: 20 uses of `validate_code_offset`, zero remaining `validate_code_offset(mapped, ...)` calls. No compilation was performed.
+
+
+## 2026-12-24 continuation — near RET target paging is deferred until the next instruction fetch
+
+- Independent Phase D control-transfer review found that 32-bit near RET (C3 and C2) used `fetch_u8(return_address)` to validate the popped target before committing EIP. This performed a page-table access too early and differed from the existing 16-bit RET path and the shared `validate_code_offset` contract.
+- Replaced the target-byte prefetch in both 32-bit near RET forms with CS-limit-only `validate_code_offset`. The popped return address and any C2 immediate stack adjustment now commit after segment-limit validation; a non-present target page faults on the subsequent instruction fetch, not during RET.
+- Added source regression `near_ret_defers_target_page_fault_until_after_return_state_commits`, covering C3 and C2 with a readable return stack and a valid-CS target on a non-present page. It expects EIP/ESP to commit, then #PF(0) with CR2 at the target on the next step.
+- This is source-only. The regression, page-table fixture and changed paths have not been compiled or executed. No Cargo fmt/test/build, runtime probe, differential verification or CI was run.
+- Phase D remains 82% source-only pending broader control-transfer audit and eventual validation; Phase C remains 90%. Validation remains 0%; Phase E 0%; Phase F 0%.
+
+
+## 2026-12-24 continuation — RETF descriptor-class / presence precedence
+
+- Continued the far-return validation audit and found `execute_far_return` checked the target descriptor's P bit before checking whether it was an executable code descriptor.
+- This reverses selector-validation precedence for a collision case: a not-present data descriptor used as RETF's CS target must fail the descriptor-class check with #GP(selector), rather than #NP(selector). RETF target validation requires a code segment before checking presence.
+- Reordered the checks: descriptor must first be a code segment (#GP otherwise), then its present bit is checked (#NP).
+- Added `far_return_non_code_descriptor_fault_precedes_not_present`, using a non-present data descriptor as the return CS and asserting #GP(0x10), with ESP and EIP unchanged.
+- Source-only; regression uncompiled/unexecuted. No Cargo fmt/test/build, runtime or differential validation was run.
+- This is a narrow far-return ordering correction, not closure of the IRET/far-return audit. Outer SS validation, descriptor accessed-bit write timing, IRET selector/flags precedence, and VM86 return frame behavior remain open.
+- Keep Phase C/D validation at 0%; do not mark either phase complete.
+
+
+## 2026-12-24 continuation — immediate far CALL/JMP operand cursors use architectural code-offset advancement
+
+- Continued the near/far control-transfer audit and found the immediate far CALL/JMP (9A/EA) decoder used raw `next + 2/4/6` arithmetic to locate the selector and instruction end.
+- Replaced those additions with `advance_code_offset`, which applies 16-bit IP wrapping in VM86 and 32-bit EIP modular arithmetic in protected mode. This also avoids debug-overflow behaviour at the 32-bit EIP boundary.
+- Added `vm86_code_offset_advance_wraps_at_sixteen_bits` to cover 16-bit cursor wrap and modular distance.
+- Source-only and uncompiled/unexecuted. No Cargo fmt/test/build, runtime probe, differential verification or CI was run. The far-transfer boundary itself still needs an integration regression and validation.
+- Phase D remains 82% source-only; Phase C 90%; validation 0%; Phase E 0%; Phase F 0%.
+
+
+## 2026-12-24 continuation — IRET descriptor-class / presence precedence
+
+- The RETF audit exposed the same ordering defect in both ordinary 16-bit and 32-bit IRET paths: they checked descriptor P before confirming that the selector names an executable code descriptor.
+- Corrected both paths to validate descriptor class first (#GP(selector) for data/system descriptors), then presence (#NP(selector) for a valid but not-present code descriptor). This also explicitly rejects system descriptors as return CS targets.
+- Added `iret_descriptor_class_fault_precedes_not_present_for_16_and_32_bit_frames`, exercising 16-bit and 32-bit IRET frames with a non-present data descriptor in the return CS slot. Both expect #GP(0x10) and unchanged ESP/EIP.
+- Source-only; test uncompiled/unexecuted. No Cargo fmt/test/build/runtime/differential/CI.
+- Remaining IRET audit: privilege/DPL collision ordering, target EIP limit ordering vs outer SS reads, VM86 16/32-bit frame semantics, flags privilege mask and descriptor accessed-bit side effects. Keep Phase C/D validation at 0%.
+
+
+## 2026-12-24 continuation — enforce outer-SS validation order without shared-helper side effects
+
+- Follow-up source inspection caught an important flaw in the first implementation of the Table 6-3 ordering correction: the shared `validate_segment_load` helper itself checks P before descriptor type. Merely moving that call before the explicit P check did not actually change the observed precedence.
+- Replaced that attempted ordering with two narrowly scoped helpers:
+  - `validate_stack_segment_type`: non-null selector, segment descriptor, writable data type; no P or DPL/RPL check.
+  - `validate_stack_segment_privilege`: DPL and RPL must equal the return CPL.
+- RETF, 16-bit IRET and 32-bit IRET outer-stack paths now perform the Table 6-3 order explicitly: type -> P (#SS if absent) -> privilege. The existing generic segment-load helper remains unchanged for unrelated instructions.
+- Added `far_return_outer_ss_type_fault_precedes_not_present` and `iret_outer_ss_type_fault_precedes_not_present_for_16_and_32_bit_frames`; these use a non-present executable descriptor in the SS slot and expect #GP(selector) before #SS, while preserving ESP/EIP.
+- This replaces the previous attempted correction in this session. The source is now split so the ordering is real, not merely apparent from call order.
+- Source-only; tests uncompiled/unexecuted. No Cargo fmt/test/build/runtime/differential/CI. Phase A/B source completion claims remain unvalidated; Phase C 90%, Phase D 82%, Phase E/F 0%, validation 0%.
+- Next: add the complementary simultaneous-invalid SS privilege-vs-presence collision (#SS should win for a not-present writable data descriptor whose DPL/RPL are also wrong), and descriptor-table-limit vs type/presence collision tests. Then review descriptor accessed-bit update timing and flags restoration.
+
+
+### Follow-up regression coverage — outer SS presence precedes DPL/RPL
+
+- Added the complementary collision tests for the Table 6-3 SS ordering:
+  - `far_return_outer_ss_presence_fault_precedes_privilege_fault`
+  - `iret_outer_ss_presence_fault_precedes_privilege_for_16_and_32_bit_frames`
+- The candidate outer SS is a writable data descriptor with P=0 and DPL=2, while the saved SS selector has RPL=3 and the return CPL is 3. The descriptor type is valid, but both presence and privilege checks fail. Expected result is #SS(selector), proving the P check precedes the DPL/RPL check.
+- These complement the prior not-present executable-SS tests, which expect #GP for type before presence. Together the tests encode type -> presence -> privilege.
+- Source-only, uncompiled/unexecuted. No Cargo fmt/test/build/runtime/differential/CI. Phase C/D percentages unchanged; validation remains 0%.
+
+
+## 2026-12-24 continuation — conforming-code interlevel return CPL
+
+- The far-return review of Intel 80386 Table 6-3 found a separate conforming-code issue. The table permits a conforming return code descriptor when DPL <= the return CS selector's RPL. The previous implementation instead required RPL == old CPL and retained old CPL, which rejected a valid interlevel return to a conforming code segment.
+- Updated RETF: for conforming code, require return RPL >= old CPL and descriptor DPL <= return RPL; the resulting CPL is the return selector RPL. Nonconforming code retains DPL == RPL. This permits a CPL0 -> CPL3 return into conforming code with DPL2, while executing at CPL3.
+- Updated both 16-bit and 32-bit IRET code-segment privilege checks to permit a conforming return descriptor whose DPL <= the return selector RPL; the IRET frame's selector RPL determines the restored CPL. This is consistent with the 80386 system software guide's statement that conforming procedures run at the privilege level of the task invoking them.
+- Added `far_return_to_outer_conforming_code_uses_return_selector_rpl_as_cpl` and `iret_to_outer_conforming_code_uses_return_selector_rpl_as_cpl`; the latter covers both 16-bit and 32-bit IRET frames. Fixtures use conforming readable code DPL2, return CS RPL3 and writable SS DPL3.
+- References: Intel 80386 Programmer's Reference Manual, §6.3.4.2 / Table 6-3 (https://www.bitsavers.org/components/intel/80386/230985-001_80386_Programmers_Reference_Manual_1986.pdf); Intel 80386 System Software Writer's Guide, §3.2.2, conforming handlers (https://www.bitsavers.org/components/intel/80386/231499-001_80386_System_Software_Writers_Guide_1987.pdf).
+- Source-only; tests uncompiled/unexecuted. No Cargo fmt/test/build/runtime/differential/CI. Phase A/B source implementation 100% (validation deferred), Phase C 90%, Phase D 82%, Phase E/F 0%; validation 0%.
+- Remaining: verify the full interlevel return table order and accessed-bit effects, confirm IRET conforming-code privilege behaviour against the original IRET pseudocode/errata, then finish VM86 and EFLAGS semantics. Do not infer completion from these focused fixes.
+
+
+### Verification follow-up — ensure RETF conforming-return hunk is present
+
+A final source-vs-handoff cross-check caught that the prior commit included the 16/32-bit IRET conforming-return change but did not include the corresponding RETF source hunk or its regression, despite the preceding note describing both. This continuation now applies the RETF CPL/RPL correction and adds `far_return_to_outer_conforming_code_uses_return_selector_rpl_as_cpl`. The IRET correction and its test remain present. Both source paths are now included in the next commit; this is a textual check, not a test result.
+
+
