@@ -33,3 +33,7 @@ Feature freeze: finish and validate existing P2, then P1. Preserve P0. No new fe
 ## Resource efficiency
 
 Read targeted source ranges, filter large logs, reuse established research and maintain concise persistent checkpoints. Prefer actual implementation and tests over lengthy narration. Use bounded tool execution and avoid repeated full builds when focused checks suffice. Preserve user control over manual gameplay validation and remote publication.
+
+## Modularization policy (all contributors)
+
+Keep source organized by cohesive responsibility. Prefer files around 200–500 lines; review files approaching 800 lines for safe extraction. These are guidance, not mandatory limits. Keep functions, tests and assembly blocks intact; avoid artificial fragmentation. Extend the relevant existing module rather than rebuilding monolithic dispatch files. Preserve visibility, cfg gates, ABI, provider ownership and behavior. Separate mechanical refactors from functional changes, and validate each independently. Update runtime/docs/NATIVE_MODULE_MAP.md when module boundaries change. Read only relevant modules and targeted dependencies; never dump a large source tree into an agent context. Use bounded tasks and persistent checkpoints. During P2/P1 feature freeze, do not initiate unrelated broad refactors; ask before architectural changes. Applies to local and remote implementation alike.
