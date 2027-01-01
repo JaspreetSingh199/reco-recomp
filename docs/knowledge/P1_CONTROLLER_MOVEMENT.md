@@ -1,4 +1,6 @@
-# P1 controller movement — 211G/H
+# P1 controller movement — historical notes
+
+Legacy 211G/H/I headings below are historical labels, not completion of the current POV and force-feedback checklist. See [P1 input compatibility](P1_INPUT_COMPATIBILITY.md) for verified standard API evidence.
 
 Static evidence from owner-supplied Recoil.exe; no retail bytes bundled. Research only, not implementation or gameplay validation.
 

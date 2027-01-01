@@ -2,6 +2,8 @@
 
 Current phase status and next assignment: [STATUS](../../docs/state/STATUS.md) and [ACTIVE](../../docs/tasks/ACTIVE.md).
 
+Research: [16-group evidence ledger](../../docs/knowledge/P1_RESEARCH_LEDGER.md), [presentation and timing](../../docs/knowledge/P1_PRESENTATION_TIMING.md), [input API compatibility](../../docs/knowledge/P1_INPUT_COMPATIBILITY.md). Scope coverage is separate from verified behavior and implementation.
+
 ### 196 — Projection (P1)
 
 - [x] 196A Locate initialization (static camera constructor and setter)
@@ -172,15 +174,15 @@ Evidence: [198 timing foundation](P1_TIMING_FOUNDATION.md). No runtime changes; 
 
 ### 211 — Controller (P1)
 
-- [ ] 211A Enumeration
+- [x] 211A Enumeration research (static EnumDevices callback and CreateDevice/QI mapped; provider implementation pending)
 - [ ] 211B Acquisition
 - [ ] 211C Axis normalization
 - [ ] 211D Ranges
 - [ ] 211E Dead zones
 - [ ] 211F Buttons
 - [ ] 211G POV
-- [ ] 211H Force feedback audit
-- [ ] 211I Verified missing force feedback
+- [x] 211H Force feedback audit (static CreateEffect request identified; live device support pending)
+- [ ] 211I Verified missing force feedback (source provider gap verified; live behavior and implementation pending)
 - [ ] 211J Regression
 
 Evidence gates: nonlocal transfer must not abandon active Rust frames; codec owner drawing requires actual callback evidence; retail fixes require verified routine mapping and behavioral fixtures. Do not invent addresses or implement speculative balance changes. Existing P2 batch 180 gates remain applicable. Shared P1/P2 fixes are implemented once.
