@@ -48,7 +48,7 @@
             for msg in [2,0x82]{
                 // WM_DESTROY can subclass or destroy its own window. Do not
                 // invoke a stale procedure for the next notification.
-                let Some(target)=unsafe{(&*p).crt.window_proc.get(&hwnd).copied()}else{break;};
+                let Some(target)=(unsafe{(&*p).crt.window_proc.get(&hwnd).copied()})else{break;};
                 cleanup=unsafe{call_guest(p,&crate::dispatch::GuestCall{target,arguments:vec![hwnd,msg,0,0]})};
                 if cleanup.is_err(){break;}
             }

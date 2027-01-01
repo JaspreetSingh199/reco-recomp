@@ -173,7 +173,9 @@
     }
 
     fn single_avih_file(avih: &[u8]) -> Vec<u8> {
-        let hdrl = hdrl_body(&[(b"avih", avih)]);
+        let mut hdrl = Vec::new();
+        hdrl.extend_from_slice(b"hdrl");
+        hdrl.extend_from_slice(&hdrl_body(&[(b"avih", avih)]));
         let mut body = Vec::new();
         push_chunk(&mut body, b"LIST", &hdrl);
         riff_avi(&body)
