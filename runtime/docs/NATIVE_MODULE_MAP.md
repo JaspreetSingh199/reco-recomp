@@ -56,3 +56,7 @@ PE, native_image, live, frontend and main split into same-scope fragments. Origi
 ## Native-memory follow-up (M6/M7)
 
 Split bridge SEH code/tests, native provider tests, menu/HUD regressions, menu geometry helpers and native dispatch boundary entry/test from its captured method. Assembly templates split only at complete global_asm blocks; symbol/section order and raw bytes unchanged. The menu-button assembly block (875 lines including comments) is an explicit indivisible exception; captured dispatch method (~566 lines) is kept intact until a separately reviewed functional extraction. All other new fragments <=500 lines. Original scopes, cfg gates and test paths retained. Exact reconstruction passed (remove extra impl wrappers). Compilation pending.
+
+## Shared dispatch final split
+
+The registry_01 file now holds registration/lookup and include wiring (244 lines), registry_invoke.rs contains the unchanged input checks and exhaustive match (369 lines), and registry_handlers/ contains cohesive provider family fragments (32 files <=500 lines). Extracted 329 original arms and 28 DirectDrawSurface sub-arms into 357 inline helpers. Static verification compared every unchanged expression body (356), checked nested surface routing and unchanged prelude, and all 362 enum variants exactly once with original D3D2 cfg. Original return/error type retained, no intended behavior change. This is a real method extraction rather than purely lexical include movement; compilation, regression and performance must be validated locally before treating it as safe.

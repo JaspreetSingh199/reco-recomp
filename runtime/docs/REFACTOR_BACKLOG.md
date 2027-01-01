@@ -1,7 +1,7 @@
 # Mechanical modularization backlog
 
 - [x] M1: compact active handoffs, preserve historical documents in indexed parts; extract P1/P2 checklists.
-- [ ] M2: first slice extracted 46 fragments, root 70 lines; remaining 7,709-line registry match needs independently validated decomposition.
+- [x] M2: registry dispatch further decomposed: 329 original match arms routed to 357 inline helpers (including 28 surface slots), 32 handler files <=500 lines and 369-line exhaustive invoke. Static body equivalence and enum coverage checked; compile/performance pending.
 - [x] M3: d3d2.rs split into 15 fragments, root 32 lines, largest 499 lines; local compile pending.
 - [x] M4: AVI, audio, VFW and GPU C split; all fragments <=500 lines; local compilation pending.
 - [x] M5: native image, PE, live, frontend and main split into <=500-line fragments; local compilation pending.

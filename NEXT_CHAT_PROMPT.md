@@ -4,13 +4,15 @@ Baseline before documentation modularization: `1cf52bed0c3fd8af4bcbbf29458b6cb45
 Branch `work/native-x86` only. P0 recorded implementation 100%; P1 0%; P2 10/12 (83.3%). Implementation is not validation.
 
 ## Modularization checkpoint
-M2 first slice: dispatch wiring only, 46 same-scope fragments; registry invoke match still oversized. Source round-trip passed; native build/test pending. M3: D3D2 split into 15 fragments (32-line root, max 499 lines); exact source reassembly passed, local validation pending. M4: AVI/audio/VFW/GPU C split; exact reconstruction passed, C build dependency tracking updated, compilation pending.
+M2 complete source extraction: 329 arms, 357 inline helpers, 32 handler fragments <=500 lines; registry invoke exhaustive and 369 lines. Static expression and enum coverage verification passed; local compilation/performance pending. Source round-trip passed; native build/test pending. M3: D3D2 split into 15 fragments (32-line root, max 499 lines); exact source reassembly passed, local validation pending. M4: AVI/audio/VFW/GPU C split; exact reconstruction passed, C build dependency tracking updated, compilation pending.
 
 M5: loader, PE, live, frontend and main source fragments extracted; exact round-trip passed, compilation pending.
 
 M8–10: research documents indexed, diagnostic archive index added, manual size audit added; existing oversized registry and native_memory fragments remain.
 
 M6/M7: native-memory and regression fragments extracted; only indivisible menu-button assembly and captured boundary method remain as explicit exceptions. Mechanical round-trip passed, local compilation pending.
+
+M2 final: registry helpers now modularized; perform local build/regressions and size audit, verify performance before resuming P2.
 
 ## Resume order
 - User requested repository-wide mechanical modularization before resuming P2; no local AI until P2 completion.
