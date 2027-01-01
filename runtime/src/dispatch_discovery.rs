@@ -1516,6 +1516,22 @@ pub(crate) fn modal_combo_select(crt:&mut CrtState,hwnd:u32,index:usize)->bool{
     let changed=crt.window_combo_selection.insert(hwnd,index)!=Some(index);
     crt.window_text.insert(hwnd,text);changed
 }
+// Auto-radio controls clear only radio siblings in their WS_GROUP span.
+// Manual radio controls still notify their parent without changing selection.
+pub(crate) fn modal_auto_radio_select(crt:&mut CrtState,hwnd:u32)->bool{
+    let Some(&parent)=crt.window_parent.get(&hwnd)else{return false;};
+    let radio=|h|crt.window_class.get(&h).is_some_and(|s|s=="button")&&
+        matches!(crt.window_style.get(&h).copied().unwrap_or(0)&0xf,4|9);
+    if !radio(hwnd)||crt.window_style.get(&hwnd).copied().unwrap_or(0)&0xf!=9{return false;}
+    let siblings:Vec<_>=crt.window_parent.iter().filter_map(|(&h,&p)|(p==parent&&crt.window_proc.contains_key(&h)).then_some(h)).collect();
+    let Some(index)=siblings.iter().position(|&h|h==hwnd)else{return false;};
+    let group_start=|h|crt.window_style.get(&h).copied().unwrap_or(0)&0x0002_0000!=0;
+    let first=(0..=index).rev().find(|&i|group_start(siblings[i])).unwrap_or(0);
+    let last=(index+1..siblings.len()).find(|&i|group_start(siblings[i])).unwrap_or(siblings.len());
+    let buttons:Vec<_>=siblings[first..last].iter().copied().filter(|&h|radio(h)).collect();
+    for h in buttons{crt.window_button_checks.insert(h,u32::from(h==hwnd));}
+    true
+}
 pub(crate) fn modal_numeric_key(crt:&mut CrtState,hwnd:u32,key:i32)->bool{
     let text=crt.window_text.entry(hwnd).or_default();
     if !text.is_ascii(){return false;}
@@ -20492,6 +20508,26 @@ mod tests {
         crt.ddraw.display_width=u32::MAX;
         assert_eq!(call(&mut crt,&mut io,"GetWindowRect",vec![DESKTOP_WINDOW_HANDLE,0x100]),ProviderReturn::U32(0));
         assert_eq!(io.read_u32(0x100).unwrap(),20);
+    }
+
+    #[test]
+    fn codec_modal_auto_radio_selection_stays_within_page_group(){
+        let mut crt=CrtState::default();
+        for (h,p,s) in [(20,10,0x50020009),(24,10,0x50000009),(28,10,0x50000003),
+            (32,10,0x50020009),(36,10,0x50000004),(40,12,0x50020009)]{
+            crt.window_parent.insert(h,p);
+            crt.window_proc.insert(h,0x7ffe0254);
+            crt.window_style.insert(h,s);
+            crt.window_class.insert(h,"button".into());
+            crt.window_button_checks.insert(h,1);
+        }
+        assert!(modal_auto_radio_select(&mut crt,24));
+        assert_eq!(crt.window_button_checks[&20],0);
+        for h in [24,28,32,36,40]{assert_eq!(crt.window_button_checks[&h],1);}
+        assert!(!modal_auto_radio_select(&mut crt,36));
+        assert!(modal_auto_radio_select(&mut crt,32));
+        assert_eq!(crt.window_button_checks[&36],0);
+        assert_eq!(crt.window_button_checks[&24],1);
     }
 
     #[test]
