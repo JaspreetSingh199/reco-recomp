@@ -1386,7 +1386,8 @@ pub(crate) fn modal_descendant_geometry(crt:&CrtState,root:u32,hwnd:u32)
 }
 pub(crate) fn take_modal_message(crt:&mut CrtState,root:u32)->Option<GuestMessage>{
     let i=crt.message_queue.iter().position(|m|m.hwnd==root||
-        (m.message==0xf&&modal_window_belongs_to(crt,root,m.hwnd)))?;
+        (modal_window_belongs_to(crt,root,m.hwnd)&&
+            (m.message==0xf||(m.message==0x111&&crt.window_proc.get(&m.hwnd).is_some_and(|&proc|proc!=0&&proc!=0x7ffe0254)))))?;
     crt.message_queue.remove(i)
 }
 // Geometry changes must update retained drawing and invalid regions
@@ -20559,8 +20560,11 @@ mod tests {
         assert!(!modal_owns_window(&crt,40));
         push_guest_message(&mut crt,30,0xf,0,0);
         modal_invalidate(&mut crt,24,None,false);
+        push_guest_message(&mut crt,20,0x111,2,24);
         push_guest_message(&mut crt,10,0x111,1,0);
         assert_eq!(take_modal_message(&mut crt,10).unwrap().hwnd,24);
+        let command=take_modal_message(&mut crt,10).unwrap();
+        assert_eq!((command.hwnd,command.message,command.wparam,command.lparam),(20,0x111,2,24));
         assert_eq!(take_modal_message(&mut crt,10).unwrap().hwnd,10);
         assert!(take_modal_message(&mut crt,10).is_none());
         assert_eq!(crt.message_queue.front().unwrap().hwnd,30);
