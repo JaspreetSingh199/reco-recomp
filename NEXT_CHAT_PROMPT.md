@@ -5843,3 +5843,7 @@ Focused regression source: codec_modal_nested_page_owns_drawing_and_paint_messag
 
 
 P2 small batch 786d33e086d9ed9354504f562a25f05044f3cde8: queued WM_COMMAND for nested modal guest pages now delivered in queue order alongside WM_PAINT; default-control sentinel and unrelated windows excluded. Extended codec_modal_nested_page_owns_drawing_and_paint_messages regression. Source only, local i686 validation pending; P2 remains 83.3%. Continue bounded independent batches.
+
+
+### P2 bounded SEH continuation checkpoint
+6c50b3c checks original and live noncontinuable flags before resuming. Regression native_seh_rejects_handler_marked_noncontinuable_record added; local execution pending. Restricted same-stack architecture unchanged; P2 remains 10/12 packages. Continue independent actionable P2 tasks.
