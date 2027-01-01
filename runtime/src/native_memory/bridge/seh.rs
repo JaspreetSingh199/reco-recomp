@@ -1,3 +1,20 @@
+    fn finish_seh_cleanup<T,U>(result:Result<T,String>,cleanup:Result<U,String>)->Result<T,String>{
+        match (result,cleanup){
+            (Ok(value),Ok(_))=>Ok(value),
+            (Err(error),Ok(_))=>Err(error),
+            (Ok(_),Err(error))=>Err(error),
+            (Err(error),Err(cleanup))=>Err(format!("{error}; SEH scratch cleanup failed: {cleanup}")),
+        }
+    }
+    #[cfg(test)]
+    #[test]
+    fn native_seh_cleanup_preserves_both_failures(){
+        assert_eq!(finish_seh_cleanup(Ok(42),Ok(())),Ok(42));
+        assert_eq!(finish_seh_cleanup::<u32,()>(Err("handler".into()),Ok(())),Err("handler".into()));
+        assert_eq!(finish_seh_cleanup(Ok(42),Err::<(),String>("free".into())),Err("free".into()));
+        assert_eq!(finish_seh_cleanup::<u32,()>(Err("handler".into()),Err("free".into())),
+            Err("handler; SEH scratch cleanup failed: free".into()));
+    }
     // x86 registration handlers are cdecl, not the stdcall window callback ABI.
     // Only a continuable exception with an unmodified context can return here.
     // ContinueExecution can modify integer/control state without a nonlocal
@@ -100,12 +117,7 @@
         let d=unsafe{&mut *p};
         d.seh_search_active=false;
         let cleanup=d.memory.free(scratch);
-        match (result,cleanup){
-            (Ok(value),Ok(_))=>Ok(value),
-            (Err(error),Ok(_))=>Err(error),
-            (Ok(_),Err(error))=>Err(error),
-            (Err(error),Err(cleanup))=>Err(format!("{error}; SEH scratch cleanup failed: {cleanup}")),
-        }
+        finish_seh_cleanup(result,cleanup)
     }
     // Targeted x86 unwind with the caller's original stack/context preserved.
     // The registration at target remains installed; only completed frames are
@@ -182,12 +194,7 @@
         let d=unsafe{&mut *p};
         d.seh_search_active=false;
         let cleanup=d.memory.free(scratch);
-        match (result,cleanup){
-            (Ok(value),Ok(_))=>Ok(value),
-            (Err(error),Ok(_))=>Err(error),
-            (Ok(_),Err(error))=>Err(error),
-            (Err(error),Err(cleanup))=>Err(format!("{error}; SEH scratch cleanup failed: {cleanup}")),
-        }
+        finish_seh_cleanup(result,cleanup)
     }
     #[cfg(test)]
     #[test]
