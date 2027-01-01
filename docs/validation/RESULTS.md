@@ -20,6 +20,8 @@ Remote V-01 repair: unanchored UI group allocated 720 stack bytes but restored 2
 
 Remote menu-list admission repair: existing production installer and regression request unanchored capacity 3, but the helper accepted only 4 or 21. Admit exactly 3 alongside the existing capacities, with the same zero-layout guard. New parameter regression checks accepted/rejected capacities; existing transactional command-list test remains unchanged. Native run pending.
 
+Remote checkpoint audit: source-size script `--check --all` exit 0 on the 14-file targeted checkout, including all changed files plus audit script and existing AVI fixture; whitespace check exit 0. GNU assembler/disassembly checks passed for UI group stack repair; no full repository audit or Rust/i686 execution was performed.
+
 Binary analysis index V2: generator 5/5 synthetic tests, SQLite integrity and foreign-key checks passed; all prior call-site/API references retained. These are index tests, NOT runtime tests. See [binary index](../knowledge/BINARY_INDEX.md).
 
 For new runs append a small dated record containing actual HEAD, target/features, command/exit, selected/pass/fail/ignored counts, log location, and evidence. For unavailable fixtures explicitly say not run. Archive older result records when this file grows past 100 lines.
