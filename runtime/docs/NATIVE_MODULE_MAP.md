@@ -64,3 +64,7 @@ The registry_01 file now holds registration/lookup and include wiring (244 lines
 ## Image mapper regression split
 
 `runtime/src/image.rs` retains the mapper and includes `image/guest_memory_tests.rs`; exact original source reconstruction verified. The manual audit caps the two indivisible native-memory exceptions at 875 and 565 lines respectively, rather than allowing further growth.
+
+## Registration table audit
+
+Final remote audit: all 327 tracked source/documentation files at 6a44c1a were read with matching blob IDs; two registration tables exceeded the 500-line target and an extra trailing blank line exceeded the captured-boundary cap. Both registration tables now use ordered, expression-only include arrays (Rust 2021 array iteration; exact tuple text/order preserved), and the blank line was removed. The two approved exceptions remain 875 and 565 lines. Static include-path checks passed; local compile, tests and FPS validation remain pending.
