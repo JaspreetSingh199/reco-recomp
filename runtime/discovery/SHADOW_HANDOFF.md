@@ -19,6 +19,9 @@ Final remote audit: all 327 tracked source/documentation files at 6a44c1a were r
 ## 195E provider trace
 Opt-in RECOIL_WARNING_AUDIO_TRACE correlates duplicate storage, accepted volume and Play state (PCM length, cursor, focus and flags). Diagnostics only; no root cause confirmed. Local compilation and playback pending.
 
+## 195F queued one-shot completion
+Retail voice dispatch checks DirectSound GetStatus PLAYING before reusing a buffer. The shared mixer previously retired one-shots at PCM submission, ahead of host consumption. Track the precise last submitted host frame and retain PLAYING/clock ownership through the queued tail; retire on consumption, Stop, Release or output failure, and resume mixing on an explicit seek. Added synthetic queue/status/replay/seek/cleanup regression. Existing SDL shared-queue limitation remains: already submitted samples cannot be selectively recalled. This is a confirmed provider timing gap, not a confirmed cause of the retail warning silence. Local compile and gameplay/audio playback pending.
+
 ## Resume order
 - User requested repository-wide mechanical modularization before resuming P2; no local AI until P2 completion.
 - See ../../AGENTS.md, ../docs/NATIVE_MODULE_MAP.md and ../docs/REFACTOR_BACKLOG.md. No gameplay/ABI/provider behavior changes during refactors.

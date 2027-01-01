@@ -260,3 +260,41 @@
             volume:0,pan:0,cursor:0.0,playing:true,looping:false,lock:None});
         assert_eq!(a.mix(1),vec![-32768,32512]);
     }
+
+    #[test]
+    fn queued_one_shot_stays_busy_until_last_submitted_frame(){
+        let mut m=Mem::new();let mut a=AudioState::default();
+        assert_eq!(a.create_device(&mut m,64).unwrap(),OK);
+        let dev=m.read_u32(64).unwrap();
+        let f=Format{channels:1,rate:48000,bits:16};
+        m.write_bytes(100,&f.bytes()).unwrap();words(&mut m,128,&[20,0,4,0,100]).unwrap();
+        assert_eq!(a.device(&mut m,3,&[dev,128,68,0]).unwrap(),OK);
+        let b=m.read_u32(68).unwrap();
+        a.mixed_host_frames=100;
+        a.buffer(&mut m,12,&[b,0,0,0]).unwrap();
+        a.mix_with_gain_impl(4,1.0,Some(100));
+        a.mixed_host_frames=104;
+        assert!(!a.buffers[&b].playing);
+        assert_eq!(a.queued_one_shot_ends.get(&b),Some(&102));
+        a.retire_queued_tails(AudioState::played_host_frames(104,12,0));
+        a.buffer(&mut m,9,&[b,80]).unwrap();assert_eq!(m.read_u32(80).unwrap(),1);
+        a.buffer(&mut m,12,&[b,0,0,0]).unwrap();
+        assert!(!a.buffers[&b].playing);
+        assert_eq!(a.playback_starts.get(&b),Some(&100));
+        a.retire_queued_tails(AudioState::played_host_frames(104,8,0));
+        a.buffer(&mut m,9,&[b,80]).unwrap();assert_eq!(m.read_u32(80).unwrap(),0);
+        assert!(!a.playback_starts.contains_key(&b));
+        a.buffer(&mut m,12,&[b,0,0,0]).unwrap();
+        a.mix_with_gain_impl(4,1.0,Some(104));
+        a.buffer(&mut m,13,&[b,0]).unwrap();
+        assert!(!a.queued_one_shot_ends.contains_key(&b));
+        assert!(a.buffers[&b].playing);
+        a.buffer(&mut m,12,&[b,0,0,0]).unwrap();
+        a.mix_with_gain_impl(4,1.0,Some(108));
+        a.buffer(&mut m,18,&[b]).unwrap();
+        assert!(!a.queued_one_shot_ends.contains_key(&b));
+        a.buffer(&mut m,12,&[b,0,0,0]).unwrap();
+        a.mix_with_gain_impl(4,1.0,Some(112));
+        a.buffer(&mut m,2,&[b]).unwrap();
+        assert!(!a.queued_one_shot_ends.contains_key(&b));
+    }

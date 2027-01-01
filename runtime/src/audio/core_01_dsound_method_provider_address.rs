@@ -74,6 +74,7 @@ pub struct AudioState{
     // Absolute host-frame positions; the SDL queue is ahead of playback.
     mixed_host_frames:u64,
     playback_starts:BTreeMap<u32,u64>,
+    queued_one_shot_ends:BTreeMap<u32,u64>,
     // Retail voice pointer plus the original linear operands, scoped to the
     // lifetime of the actual DirectSound buffer (never copied to duplicates).
     retail_source_gain:BTreeMap<u32,(u32,f32,f32)>,
@@ -248,13 +249,18 @@ impl AudioState{
     }
     pub(super) fn buffer(&mut self,io:&mut dyn GuestIo,index:u8,a:&[u32])->Result<u32,String>{
         let p=a[0];
+        #[cfg(feature="interactive")]
+        if self.host!=0 && matches!(index,4|9|12|13){
+            let queued=unsafe{recoil_audio_queued(self.host)};
+            self.retire_queued_tails(Self::played_host_frames(self.mixed_host_frames,queued,0));
+        }
         let Some(b)=self.buffers.get_mut(&p) else{return Ok(INVALID_CALL);};
         let len=self.data.get(&b.storage).map_or(0,|d|d.bytes.len() as u32);
         match index{
             0=>{let r=query(io,p,a,&DSBUFFER)?;if r==OK{b.refs=b.refs.saturating_add(1);}Ok(r)}
             1=>{b.refs=b.refs.saturating_add(1);Ok(b.refs)}
             2=>{b.refs-=1;let refs=b.refs;if refs==0{
-                let storage=b.storage;let owner=b.owner;self.buffers.remove(&p);self.playback_starts.remove(&p);self.retail_source_gain.remove(&p);io.free(p)?;
+                let storage=b.storage;let owner=b.owner;self.buffers.remove(&p);self.playback_starts.remove(&p);self.queued_one_shot_ends.remove(&p);self.retail_source_gain.remove(&p);io.free(p)?;
                 if let Some(data)=self.data.get_mut(&storage){data.refs-=1;if data.refs==0{self.data.remove(&storage);io.free(storage)?;}}
                 let device=self.devices.get_mut(&owner).unwrap();device.children-=1;
                 if device.children==0&&device.refs==0{self.devices.remove(&owner);io.free(owner)?;}
@@ -276,11 +282,13 @@ impl AudioState{
                 if b.flags&flag==0{return Ok(CONTROL_UNAVAILABLE);}
                 if a[1]==0{return Ok(INVALID);}io.write_u32(a[1],value)?;Ok(OK)}
             9=>{if a[1]==0{return Ok(INVALID);}
-                io.write_u32(a[1],if b.playing{1|if b.looping{4}else{0}}else{0})?;Ok(OK)}
+                io.write_u32(a[1],if b.playing{1|if b.looping{4}else{0}}else if self.queued_one_shot_ends.contains_key(&p){1}else{0})?;Ok(OK)}
             10=>Ok(0x8878_0082),
             11=>self.lock_buffer(io,p,a),
             12=>{if a[3]&!1!=0{return Ok(UNSUPPORTED);}
                 if b.storage==0 && a[3]&1==0{return Ok(INVALID_CALL);}
+                if a[3]==0 && self.queued_one_shot_ends.contains_key(&p){return Ok(OK);}
+                self.queued_one_shot_ends.remove(&p);
                 b.looping=a[3]&1!=0;
                 if b.cursor>=f64::from(len)/b.format.align() as f64{b.cursor=0.0;}
                 if !b.playing {self.playback_starts.insert(p,self.mixed_host_frames);}
@@ -289,6 +297,7 @@ impl AudioState{
                 if std::env::var_os("RECOIL_AUDIO_TRACE").is_some(){eprintln!("DSOUND_PLAY id={p:#x} loop={} rate={}",b.looping,b.frequency);}
                 Ok(OK)}
             13=>{if len==0||a[1]>=len||a[1] as usize%b.format.align()!=0{return Ok(INVALID);}
+                if self.queued_one_shot_ends.remove(&p).is_some(){b.playing=true;}
                 b.cursor=f64::from(a[1])/b.format.align() as f64;Ok(OK)}
             14=>{if b.flags&PRIMARY==0{return Ok(INVALID_CALL);}
                 let Some(f)=Format::read(io,a[1])? else{return Ok(BAD_FORMAT);};
@@ -300,7 +309,7 @@ impl AudioState{
             17=>{if b.flags&CTRL_FREQ==0{return Ok(CONTROL_UNAVAILABLE);}
                 if a[1]!=0 && !(100..=200000).contains(&a[1]){return Ok(INVALID);}
                 b.frequency=if a[1]==0{b.format.rate}else{a[1]};Ok(OK)}
-            18=>{b.playing=false;self.playback_starts.remove(&p);if std::env::var_os("RECOIL_AUDIO_TRACE").is_some(){eprintln!("DSOUND_STOP id={p:#x}");}Ok(OK)}
+            18=>{b.playing=false;self.playback_starts.remove(&p);self.queued_one_shot_ends.remove(&p);if std::env::var_os("RECOIL_AUDIO_TRACE").is_some(){eprintln!("DSOUND_STOP id={p:#x}");}Ok(OK)}
             19=>self.unlock_buffer(io,p,a),
             20=>Ok(OK), // software storage is never lost
             _=>Ok(UNSUPPORTED),
@@ -342,12 +351,14 @@ impl AudioState{
 
     #[cfg(test)]
     fn mix(&mut self,frames:usize)->Vec<i16>{self.mix_with_gain(frames,1.0)}
-    fn mix_with_gain(&mut self,frames:usize,host_gain:f32)->Vec<i16>{
+    #[cfg(test)]
+    fn mix_with_gain(&mut self,frames:usize,host_gain:f32)->Vec<i16>{self.mix_with_gain_impl(frames,host_gain,None)}
+    fn mix_with_gain_impl(&mut self,frames:usize,host_gain:f32,timeline:Option<u64>)->Vec<i16>{
         let mut mix=vec![0.0f32;frames*2];
         let data=&self.data;
         let unfocused=self.window_unfocused;
         let master:BTreeMap<_,_>=self.buffers.values().filter(|b|b.flags&PRIMARY!=0).map(|b|(b.owner,b.volume)).collect();
-        for b in self.buffers.values_mut(){
+        for (&handle,b) in self.buffers.iter_mut(){
             if !b.playing||b.storage==0{continue;}
             let bytes=&data[&b.storage].bytes;
             let align=b.format.align();let count=bytes.len()/align;
@@ -360,6 +371,7 @@ impl AudioState{
             let left=volume*gain(-b.pan.max(0));
             let right=volume*gain(b.pan.min(0));
             let step=f64::from(b.frequency)/f64::from(RATE);
+            let mut mixed_frames=0u64;
             for frame in mix.chunks_exact_mut(2){
                 if b.cursor>=count as f64{
                     if b.looping{b.cursor%=count as f64;}else{b.playing=false;b.cursor=0.0;break;}
@@ -385,15 +397,19 @@ impl AudioState{
                 frame[0]+=sample(0)*left;
                 frame[1]+=sample(usize::from(b.format.channels-1))*right;
                 b.cursor+=step;
+                mixed_frames+=1;
             }
             if b.cursor>=count as f64{
                 if b.looping{b.cursor%=count as f64;}else{b.playing=false;b.cursor=0.0;}
             }
+            if !b.playing && mixed_frames!=0{
+                if let Some(start)=timeline{self.queued_one_shot_ends.insert(handle,start.saturating_add(mixed_frames));}
+            }
         }
 
-        // Natural one-shot completion must retire its playback epoch just
-        // like Stop and Release. Retain only active buffer clocks.
-        self.playback_starts.retain(|handle,_|self.buffers.get(handle).is_some_and(|b|b.playing));
+        // A natural one-shot ends when the submitted PCM is consumed, not
+        // when the mixer finishes producing it. Headless mixes retire immediately.
+        self.playback_starts.retain(|handle,_|self.buffers.get(handle).is_some_and(|b|b.playing)||self.queued_one_shot_ends.contains_key(handle));
         self.cd.mix(&mut mix);
         // Apply the output gain to the floating-point bus before quantizing.
         // Reducing a clipped i16 bus cannot undo the lost dynamic range.
@@ -405,16 +421,25 @@ impl AudioState{
     fn played_host_frames(submitted:u64,queued_bytes:u32,start:u64)->u64{
         submitted.saturating_sub(u64::from(queued_bytes).div_ceil(4)).saturating_sub(start)
     }
+    #[cfg(any(feature="interactive",test))]
+    fn retire_queued_tails(&mut self,played:u64){
+        self.queued_one_shot_ends.retain(|handle,end|{
+            if *end<=played{self.playback_starts.remove(handle);false}else{true}
+        });
+    }
     #[cfg(feature="interactive")]
     pub(crate) fn movie_played_frames(&self,buffer:u32)->Option<u64>{
-        if self.host==0||!self.buffers.get(&buffer).is_some_and(|b|b.playing&&b.storage!=0){return None;}
+        if self.host==0||!self.buffers.get(&buffer).is_some_and(|b|(b.playing||self.queued_one_shot_ends.contains_key(&buffer))&&b.storage!=0){return None;}
         let start=*self.playback_starts.get(&buffer)?;
         let queued=unsafe{recoil_audio_queued(self.host)};
-        Some(Self::played_host_frames(self.mixed_host_frames,queued,start))
+        let played=Self::played_host_frames(self.mixed_host_frames,queued,0);
+        if self.queued_one_shot_ends.get(&buffer).is_some_and(|end|played>=*end){return None;}
+        Some(played.saturating_sub(start))
     }
     fn fail_output(&mut self){
         for b in self.buffers.values_mut(){b.playing=false;}
         self.playback_starts.clear();
+        self.queued_one_shot_ends.clear();
         self.cd.fail();
     }
     pub(crate) fn set_window_focus(&mut self,focused:bool){self.window_unfocused=!focused;}
@@ -427,6 +452,7 @@ impl AudioState{
         // SDL owns copied samples, never the guest's memory or Rust state.
         for _ in 0..3{
             let queued=unsafe{recoil_audio_queued(self.host)};
+            self.retire_queued_tails(Self::played_host_frames(self.mixed_host_frames,queued,0));
             if queued>=2*bytes{break;}
             let gain=*self.host_gain.get_or_insert_with(|| {
                 std::env::var("RECOIL_AUDIO_VOLUME").ok()
@@ -434,7 +460,7 @@ impl AudioState{
                     .filter(|&value| value <= 100)
                     .unwrap_or(100) as f32 / 100.0
             });
-            let pcm=self.mix_with_gain(CHUNK,gain);
+            let pcm=self.mix_with_gain_impl(CHUNK,gain,Some(self.mixed_host_frames));
             if unsafe{recoil_audio_queue(self.host,pcm.as_ptr(),bytes)}<0{
                 eprintln!("DSOUND_OUTPUT queue failed; audio disabled");
                 unsafe{recoil_audio_close(self.host)};self.host=0;
