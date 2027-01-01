@@ -8,6 +8,8 @@ M2 first slice: dispatch wiring only, 46 same-scope fragments; registry invoke m
 
 M5: loader, PE, live, frontend and main source fragments extracted; exact round-trip passed, compilation pending.
 
+M8–10: research documents indexed, diagnostic archive index added, manual size audit added; existing oversized registry and native_memory fragments remain.
+
 ## Resume order
 - User requested repository-wide mechanical modularization before resuming P2; no local AI until P2 completion.
 - See ../../AGENTS.md, ../docs/NATIVE_MODULE_MAP.md and ../docs/REFACTOR_BACKLOG.md. No gameplay/ABI/provider behavior changes during refactors.

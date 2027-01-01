@@ -1,0 +1,469 @@
+# Retail startup loop investigation
+
+Status: static analysis complete; next runtime trace pending.
+
+This note separates observed runtime evidence from hypotheses. The retail executable is the uploaded Recoil.exe (PE32/i386, image base 0x00400000).
+
+## What the existing runtime trace proves
+
+The captured two-million-instruction probe reaches the game's window/message loop and repeatedly calls USER32 PeekMessageA. The main window is created and receives paint messages; the GDI path renders a genuine retail splash frame.
+
+The captured screen-manager fields include:
+
+- App object: 0x004f3ca8
+- Current screen index at +0xc8: -1
+- Active flag at +0xd0: observed becoming 1
+- Pending event count at +0x144: 0 at the idle check
+
+The immediate idle condition is therefore that no current screen is selected and the app event queue is empty. The loop continues to call its DirectPlay polling helper, but that helper returning zero is not by itself proof that DirectPlay is the reason the main menu is absent.
+
+## Message-loop path
+
+Relevant retail addresses:
+
+- 0x442d00: main message-loop routine.
+- 0x442d3d: calls PeekMessageA.
+- 0x442d72: no-message path.
+- 0x48ae70: DirectPlay polling helper.
+- 0x443140: returns the current screen pointer from the screen stack.
+- 0x442d91: checks the pending event count at app-object offset +0x144.
+- 0x442fbc: idle/no-pending-event branch.
+
+0x443140 returns null when the screen index at +0xc8 is negative or outside the supported screen-stack range. The previous trace shows +0xc8 == -1.
+
+## DirectPlay is a separate subsystem
+
+0x48ae70 first reads global 0x0056aa28. If it is zero, the helper returns zero immediately.
+
+The flag is set by 0x489d00 only after 0x48b730 returns a non-negative HRESULT. 0x48b730:
+
+1. Calls the OLE32 CoInitialize import with a null argument.
+2. Calls CoCreateInstance with CLSCTX_INPROC_SERVER and no aggregation.
+3. Writes the returned interface pointer to the caller's output slot.
+
+The embedded GUID data in the retail image identifies:
+
+- CLSID: d1eb6d20-8923-11d0-9d97-00a0c90a43cb (DirectPlay class).
+- IID: 0ab1c531-4745-11d1-a7a1-0000f803abfc (IDirectPlay4A).
+
+0x489e10 is the cleanup path; it clears the flag and releases the stored interface.
+
+The runtime now registers fail-closed OLE32 providers for CoInitialize, CoUninitialize, and CoCreateInstance, so these imports are no longer unbound. The captured two-million-instruction API trace predates this provider change and did not show the CoInitialize / CoCreateInstance call at 0x430d80 / 0x430da2. Therefore do not claim COM initialization is the current main-menu blocker until a fresh runtime trace demonstrates that path.
+
+## Screen/event initialization path
+
+0x442c10 is an initialization method for the app's screen/event manager. It calls a virtual method at vtable offset +0xac; on success it sets the active flag and queues an event through 0x443160.
+
+0x443160 appends an event record to the manager's internal queue. Its event type is 3 in the observed initialisation path, and the pending count is stored at app-object offset +0x144.
+
+0x42e4d0 configures the screen manager and calls 0x42e490, which creates/initialises the manager via 0x442c10. Static call sites include 0x43087c and 0x430ee3.
+
+The previous trace predates the latest expanded EIP instrumentation and does not establish whether 0x442c10, 0x443160, or either 0x42e4d0 caller executes in the failing run. The next trace is designed to answer that.
+
+## Next trace
+
+Run with both environment variables enabled:
+
+~~~fish
+set -lx RECOIL_API_TRACE 1
+set -lx RECOIL_EIP_TRACE 1
+cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe \
+  --max-steps 2000000 \
+  --module "MFC42.DLL=$HOME/.local/share/wineprefixes/recoil/drive_c/windows/syswow64/mfc42.dll" \
+  2>&1 | tee /tmp/recoil-startup-trace.log
+~~~
+
+Inspect these transitions in order:
+
+1. Does 0x42e4d0 execute?
+2. Does 0x442c10 execute, and what does its virtual +0xac call return?
+3. Does 0x443160 execute, and does +0x144 increment?
+4. Does the event handler select a screen, changing +0xc8 from -1?
+5. Is the DirectPlay initialisation path (0x430d80, 0x430da2, 0x430dde) ever reached?
+
+Do not force 0x56aa28, synthesize a screen, or fake a DirectPlay success result. We need the natural call path and the real return values first.
+
+
+## Additional static lead: screen activation callback
+
+Further disassembly of the retail image identifies a likely screen activation callback at 0x409180:
+
+- It calls 0x4434b0 with the app/screen manager at 0x004f3ca8 and activation value 1.
+- It stores 1 in global 0x004f3d7c.
+- It queues an event through 0x443160 using object pointer 0x004f3e78.
+- It then calls 0x4b5900 on its own object.
+
+The adjacent routine at 0x409160 appears to be the corresponding deactivation path: it calls 0x4434b0 with activation value 0 and then calls 0x4b5900.
+
+A screen object constructor is also visible at 0x430250. It allocates an object, calls 0x4437d0 with the string resource/pointer "recoil" (0x004dcd4c), and then initializes additional fields. This makes 0x409180 a strong candidate for the event source that should place the initial screen into the manager, but its execution in the failing retail probe has not yet been established.
+
+The EIP trace now includes 0x409160, 0x409180, 0x4091a5, 0x430250, 0x430277, 0x4302a0, the menu setup calls, 0x442a10/0x442a30, 0x442c4a/0x442ce8, and 0x4437d0/0x4437dc. It also logs globals 0x004f3d7c and 0x004f3e78.
+
+The next runtime trace should answer whether the screen activation callback runs and whether it is the event that increments the manager's +0x144 count. Do not call this callback artificially; it must be reached naturally through the retail program's own control flow.
+
+
+## Candidate producers of the initial screen/event queue
+
+Static cross-references show several retail routines enqueue events into the same manager at 0x004f3ca8 via 0x443160. Their event object pointers differ:
+
+| Retail call site | Event object | Additional observed work |
+|---|---|---|
+| 0x4091a5 (inside 0x409180) | 0x004f3e78 | Sets 0x004f3d7c = 1; activation callback candidate |
+| 0x419035 | 0x004f3e80 | Calls 0x42ee40 and clears 0x004f3ea8 |
+| 0x41980f | 0x004f3e48 | Calls 0x41ad80(1) |
+| 0x419841 | 0x004f3e78 | Requeues same event object |
+| 0x42ee8f | 0x004f3eb0 | Conditional event insertion |
+| 0x4332fa / 0x4334d5 | 0x004f3ec8 | Updates state around globals 0x4f3f38/0x4f3f3c |
+| 0x43451a | 0x004f3e48 | Clears 0x004f3e84 before insertion |
+| 0x435c59 | 0x004f3e80 | Sets 0x004f3ea8 and calls 0x4434b0(1) |
+
+These are candidate event producers, not proof that each path executes during initial boot. The CPU trace now watches the call sites and logs the first DWORD at event objects 0x4f3e48, 0x4f3e78, 0x4f3e80, 0x4f3eb0 and 0x4f3ec8.
+
+When the PC is available, the trace should establish which event object is actually queued before the idle loop, and whether the manager drains it without selecting a screen. This will distinguish a missing producer from an event-dispatch/validation problem.
+
+
+The routine at 0x409080 is a separate constructor found in the same code neighborhood. It installs vtable 0x004cd1a0 at the object passed in ECX and initializes several large embedded members. The 0x409180 callback is referenced from a separate function-pointer/vtable table at 0x004cd250; the current static evidence does not prove that 0x409080 constructs the object used by 0x409180. The trace watches 0x409080 and its return path at 0x40913b so we can record its ECX value and avoid assuming the objects are related.
+
+
+## Screen-manager vtable target resolved — static disassembly, 2026-12-21
+
+A follow-up inspection of the supplied retail PE32 resolves the manager's virtual call at offset +0xac:
+
+- The screen-manager constructor at `0x00442c70` installs vtable `0x004d2020`.
+- The DWORD at vtable address `0x004d20cc` (slot `+0xac`, index 43) is `0x00442a50`.
+- Therefore `0x00442c10`'s indirect call `call [manager_vtable + 0xac]` targets `0x00442a50` for the retail vtable shown in the uploaded executable.
+- The normal return path of `0x00442a50` sets EAX to 1 before returning. It performs a substantial subsystem-initialization sequence, including calls to `0x0048c7d0`, `0x0048cc70`, `0x00475c40`, and further initialization routines. The EAX result from `0x00475c40` selects a configuration string path; it is not the final return value of `0x00442a50`.
+- This narrows the expected `0x00442c10` path: if the manager has the expected vtable and reaches this method without an earlier failure, its normal return is nonzero, so the caller proceeds to queue the type-3 event using manager field `+0xc4`.
+
+The event insertion routine at `0x00443160` was rechecked:
+
+- It obtains the current screen through `0x00443140`.
+- It allocates a 16-byte event record, writes event type 3 at offset `+4`, and copies the two supplied payload values to offsets `+8` and `+0xc`.
+- It increments the manager's pending-event count at `+0x144`.
+- It invokes the supplied event object's vtable method at offset `+0x8`. Thus the event-object pointer and its first DWORD/vtable must be valid; a non-null queue record alone is not proof of successful dispatch.
+
+Additional static cross-references to event object `0x004f3ec8`:
+
+- `0x004330ee`-path call site `0x004332fa` queues `0x004f3ec8` when bit 1 of the relevant flags value is set.
+- `0x004334d5` is another conditional producer for the same event object; it checks global `0x004f3f38` and bit 1 of its flags before setting the global and queuing the event.
+- These are additional candidate producers, not evidence that either executes during the current startup probe. The object resides in the PE .data virtual zero-fill range, so its runtime initialization/valid vtable must be established by tracing actual constructors or writes.
+
+### Updated trace priorities
+
+1. Confirm whether the conditional branch at `0x00430e77` executes and whether it writes `0x004f3ec8` to manager `+0xc4` at `0x00430e83`.
+2. Confirm the manager vtable pointer at `0x00442c10` and the actual target read from slot `+0xac`; expected retail target is `0x00442a50`.
+3. Capture entry/exit of `0x00442a50`, including its final EAX, rather than assuming the method ran from static analysis.
+4. If `0x00443160` executes, inspect the event object's vtable and the target at `+0x8`, then verify the queue count increment and subsequent event consumption.
+5. Watch the two additional `0x004f3ec8` producer sites only if the trace reaches their callers naturally.
+
+This is static disassembly of the uploaded retail binary. It does not prove any of these paths execute in the current runtime, and it does not justify forcing the event or changing the screen-manager state.
+
+
+## Runtime trace instrumentation expanded — 2026-12-21
+
+Two trace-only instrumentation commits were added to `runtime/src/cpu.rs`:
+
+- `6d63bbb` adds EIP watches at `0x00430e77`, `0x00430e83`, and `0x00442a50`. At watched points it records the manager's actual global fields, the event object at `0x004f3ec8`, its vtable, and the callback pointer at vtable offset `+0x8`. It also samples candidate event pointers in EDX and the first two stack arguments.
+- `8ed4f20` adds dynamic `EVENT_CALLBACK_ENTER` logging when execution reaches the callback address currently read from one of the candidate event objects' vtable `+0x8` slot. It also emits `SCREEN_MANAGER_STATE` whenever the manager's `+0xc8` current-screen field, `+0x144` pending-event count, or `+0xc4` initial-event pointer changes.
+
+The global manager object is `0x004f3ca8`, so the absolute addresses logged are:
+- `+0xc4`: `0x004f3d6c`
+- `+0xc8`: `0x004f3d70`
+- `+0xd0`: `0x004f3d78`
+- `+0xd4`: `0x004f3d7c`
+- `+0x144`: `0x004f3dec`
+
+### Reading the new trace
+
+- A `TRACE 0x00430e77` line proves the branch instruction was reached. Compare its following EIP with the branch destination and check whether `0x00430e83` appears.
+- `SCREEN_MANAGER_STATE` changing `manager_event` to `0x004f3ec8` proves the actual guest write occurred. The trace at `0x00442c10` independently reports the manager state before the virtual call.
+- `TRACE 0x00442a50` proves entry to the vtable target. `TRACE 0x00442c4a` is the caller-side continuation watch; compare EAX there to establish the observed return value (static disassembly predicts 1 on the normal path).
+- At `0x00443160`, inspect `eventc8`, `c8_vtable`, `c8_callback`, and the EDX/stack candidate pointer fields. The exact event-object argument is the one matching the retail call-site disassembly; do not infer it solely from whichever register happens to look pointer-like.
+- `EVENT_CALLBACK_ENTER` proves control reached a callback currently stored at vtable `+0x8` of one of the candidate event objects.
+- `SCREEN_MANAGER_STATE` with pending count increasing and later decreasing proves queue activity. A transition of screen from `0xffffffff` to a valid index proves selection. If the queue drains but screen remains `0xffffffff`, the callback/dispatcher path did not select a screen; inspect callback return and the type-3 event handler.
+- If the manager event pointer never changes, the initial event producer/configuration path is still the blocker; do not jump to DirectPlay.
+
+Run only after syncing and preserving local changes, with the retail MFC module path that was previously used:
+
+```fish
+cd ~/Desktop/HW/reco-recomp
+git status -sb
+git branch --show-current
+git log -8 --oneline
+git stash list
+# Review/preserve local changes before fast-forwarding.
+git pull --ff-only origin runtime/v0-bootstrap
+cd runtime
+cargo fmt --check
+cargo test --all-targets
+cargo build --release
+set -lx RECOIL_API_TRACE 1
+set -lx RECOIL_EIP_TRACE 1
+cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe \
+  --max-steps 2000000 \
+  --module "MFC42.DLL=$HOME/.local/share/wineprefixes/recoil/drive_c/windows/syswow64/mfc42.dll" \
+  2>&1 | tee /tmp/recoil-screen-manager-trace.log
+```
+
+The new instrumentation has been committed remotely, but no local compile, test, or retail execution has yet been performed for these commits. CI status must be checked separately. Do not treat the presence of trace code as an answer to the five runtime questions.
+
+
+## Type-3 event dispatch and screen acceptance — static disassembly, 2026-12-21
+
+A second pass through the retail dispatcher at `0x00442d00` resolves what happens after the manager's pending-event count becomes nonzero:
+
+- The dispatcher reads the event record from the manager queue and switches on the record's type at `event_record + 4`.
+- Type 1 follows the screen-pop path at `0x00442e97).
+- Type 2 follows the screen-push path at `0x00442e3a).
+- Type 3 follows the screen-selection path beginning at `0x00442ddd`.
+- For type 3, the dispatcher reads the candidate screen object from `event_record + 8`. If the current screen exists, it first calls that screen's vtable slot `+0x18`.
+- It then calls the candidate screen object's vtable slot `+0x0c` at `0x00442e1f`.
+- If that callback returns nonzero, the dispatcher writes the candidate object into the screen stack at `manager + 0xd8 + current_index * 4`, at `0x00442e8e). The store has completed by `0x00442e95`.
+- If the candidate callback returns zero, the dispatcher does not install the candidate. If a current screen exists, its vtable slot `+0x0c` is called instead.
+- After processing, the dispatcher advances the queue head and decrements the pending count at `manager + 0x144`.
+
+This gives a concrete answer to what the next runtime trace must distinguish: an event can be queued and drained while the initial screen remains unselected because the candidate object's `+0x0c` acceptance callback returns zero. That is a static control-flow explanation, not proof that this exact failure occurs in the current runtime.
+
+### Callback instrumentation added
+
+Commits `3984b16`, `d300b86`, and `6420be8` on `runtime/v0-bootstrap` extend `runtime/src/cpu.rs`:
+
+- `SCREEN_VTABLE_CALL/RETURN` capture the current screen's vtable `+0x14` callback around the event insertion path.
+- `EVENT_CALLBACK_CALL/RETURN` capture the queued event object's vtable `+0x8` target and its return EAX.
+- `SCREEN_ACCEPT_CALLBACK_CALL/RETURN` capture the type-3 candidate object's vtable `+0x0c` target and return EAX.
+- `SCREEN_ACCEPT_CALLBACK_ENTER` detects actual guest control flow reaching a candidate object's current `+0x0c` callback address.
+- `SCREEN_SELECTION_COMMIT/STORED` mark the successful screen-stack write path.
+- The trace watch list now includes the relevant call/return instruction boundaries around `0x00442e1f`, `0x00442e22`, `0x00442e85`, `0x00442e95`, `0x004432f7`, `0x004432fa`, `0x00443300`, and `0x00443303`.
+
+The callback's return value is now directly observable rather than inferred from the later screen index. No guest state is changed by these diagnostics. CI/local compilation and retail execution still need validation; do not claim runtime findings until the probe is run.
+
+
+## Manager embedded event object vtable resolved — static disassembly, 2026-12-21
+
+The object assigned to manager `+0xc4` is not an uninitialized mystery object. The supplied retail PE's parent manager constructor at `0x0042dfa0` initializes its embedded subobject:
+
+- Manager global: `0x004f3ca8`.
+- Embedded object address: manager `+0x220` = `0x004f3ec8`.
+- Constructor instruction at `0x0042e039`: writes vtable `0x004d0aa0` to manager `+0x220`.
+- Vtable slot `+0x8` at `0x004d0aa8` points to `0x00419740`.
+- Vtable slot `+0x0c` at `0x004d0aac` points to `0x004198d0`.
+
+Static disassembly of those callbacks:
+
+- `0x00419740` is the callback invoked by `0x00443160` when the type-3 event is inserted. It initializes/obtains the global object at `0x004f329c`, constructing a large object if the global is null, and then continues through the surrounding initialization path.
+- `0x004198d0` is the type-3 screen-acceptance callback. Its normal path performs a sequence of subsystem setup calls and ends with `mov eax, 1; ret` at `0x0041992a`–`0x00419930`. The static body contains no conditional early return before that normal success return.
+
+This establishes the callback behavior for this particular embedded object only. A later static pass identifies `0x00430d80` as a handler registered for WM_COMMAND ID `0x9c53`; the producer branch at `0x00430e77` belongs to that command handler. It must not be treated as proof of the default startup-screen path or used as a proxy for main-menu initialization. Do not infer runtime success from this static return path.
+
+The trace now watches `0x0042dfa0`, `0x0042e039`, `0x00419740`, and `0x004198d0`. At `0x0042e039`, it emits `MANAGER_EMBEDDED_EVENT_OBJECT_VTABLE` with the manager, embedded object, previous vtable and constructor vtable values. The existing dynamic callback logs can independently prove entry to `0x00419740` and `0x004198d0`.
+
+This is a static constructor/vtable resolution from the uploaded retail binary. It does not prove the constructor or callbacks execute in the current runtime.
+
+
+The constructor trace also records the post-write boundary at `0x0042e043` as `MANAGER_EMBEDDED_EVENT_OBJECT_VTABLE_STORED`, reading the actual guest DWORD at manager `+0x220`. This distinguishes the intended immediate from a completed guest memory write.
+
+The type-3 success branch diagnostic is named `SCREEN_SELECTION_ACCEPTED` at `0x00442e85`: at this instruction boundary EAX is still the callback's nonzero return, while the candidate index is read separately from manager `+0xc8`. `SCREEN_SELECTION_STORED` at `0x00442e95` is the post-store observation. This avoids confusing the callback result with the screen index.
+
+
+## Important correction: 0x00430d80 is a WM_COMMAND handler, not proven startup code
+
+The retail data at `0x004d0d00` has repeated six-DWORD records matching the standard MFC `AFX_MSGMAP_ENTRY` shape: message, notification code, command ID, last command ID, signature, handler. The entry at `0x004d0d30` is:
+
+- message: `0x0111` (`WM_COMMAND`)
+- code: `0`
+- command ID / last ID: `0x9c53`
+- signature: `0x0c`
+- handler: `0x00430d80`
+
+Neighboring entries map command IDs `0x6a`, `0x6b`, `0x9c55`, `0x9c56`, and `0x9c57` to other handlers. Therefore `0x00430d80` is a menu/command handler reached through MFC command dispatch, not an unconditional startup routine. Its body performs COM/DirectPlay-related setup and, on one conditional path, assigns embedded object `0x004f3ec8` to manager `+0xc4` before asking the manager to process it.
+
+This is a critical correction to the earlier startup hypothesis: `0x00430e77` is inside the `WM_COMMAND 0x9c53` handler. It may be a multiplayer/network-related command path, but the exact user-visible command meaning is not yet established. Do not treat its execution as a prerequisite for the default main menu. The initial-screen investigation must identify the actual startup command/event producer separately.
+
+The trace labels for the object at manager `+0x220` were renamed to `MANAGER_EMBEDDED_EVENT_OBJECT_VTABLE` and `MANAGER_EMBEDDED_EVENT_OBJECT_VTABLE_STORED` to avoid prematurely calling it the initial screen.
+
+
+## Embedded manager child-object inventory — static disassembly
+
+The parent constructor `0x0042dfa0` initializes several embedded objects under manager `0x004f3ca8). Their vtables and relevant event callbacks are:
+
+| Object address | Manager offset | Vtable | vtable +0x8 | vtable +0x0c |
+|---|---:|---:|---:|---:|
+| `0x004f3e48` | `+0x1a0` | `0x004d0b18` | `0x00404e80` | `0x0042ea20` |
+| `0x004f3e70` | `+0x1c8` | `0x004d0af0` | `0x00404e80` | `0x0042eb20` |
+| `0x004f3e78` | `+0x1d0` | `0x004d0ac8` | `0x00404e80` | `0x0042f9d0` |
+| `0x004f3e80` | `+0x1d8` | `0x004d0b68` | `0x00404e80` | `0x0042edb0` |
+| `0x004f3eb0` | `+0x208` | `0x004d0b90` | `0x00404e80` | `0x0042eed0` |
+| `0x004f3ec8` | `+0x220` | `0x004d0aa0` | `0x00419740` | `0x004198d0` |
+
+The common `+0x8` target `0x00404e80` is a bare RET stub. The distinct `+0x0c` callbacks contain the candidate-specific acceptance/activation work. This table identifies object types and callback targets, not their user-visible roles. In particular, it does not yet identify which object is the default main menu.
+
+The CPU trace's dynamic callback matching now uses ECX (the thiscall object pointer) as well as the callback target. This avoids falsely attributing the shared `0x00404e80` stub to whichever candidate happens to be first in the scan list. Candidate `0x004f3e70` was added to both callback scans.
+
+
+## Retail menu command map: single-player Start and campaigns — static resource + MFC map analysis
+
+The uploaded retail executable's `.rsrc` contains the named `MYMENU` menu resource. Decoding its menu tree yields:
+
+- Game → Start: command ID `104` (`0x0068`).
+- Game → Multi Player Start: command ID `40019` (`0x9c53`).
+- Campaigns → C1: Island Storm through C6: Network Showdown: IDs `40021` through `40026` (`0x9c55` through `0x9c5a`).
+
+The corresponding MFC `AFX_MSGMAP_ENTRY` records are in the `.rdata` table beginning at `0x004d0c10`:
+
+| Menu item | Command ID | Handler |
+|---|---:|---:|
+| Game → Start | `0x0068` | `0x00430740` |
+| Game → Multi Player Start | `0x9c53` | `0x00430d80` |
+| Campaign C1 | `0x9c55` | `0x00431270` |
+| Campaign C2 | `0x9c56` | `0x00431290` |
+| Campaign C3 | `0x9c57` | `0x004312b0` |
+| Campaign C4 | `0x9c58` | `0x004312d0` |
+| Campaign C5 | `0x9c59` | `0x004312f0` |
+| Campaign C6 | `0x9c5a` | `0x00431310` |
+
+### Single-player Start handler
+
+Handler `0x00430740` is deliberately small:
+
+- Clears global DWORDs `0x004f3df4` and `0x004f3ea8`.
+- Loads manager `0x004f3ca8` into ECX.
+- Tail-jumps to `0x0042e490`.
+
+`0x0042e490` calls manager update `0x00442c10`, which invokes vtable slot `+0xac` (target `0x00442a50`). If that succeeds, the manager queues its current event object at `+0xc4` via `0x00443160`. Therefore, the single-player Start menu command is a concrete route into the manager's screen/event pipeline. It is distinct from the multiplayer command ID `0x9c53`.
+
+### Default screen candidate initialization
+
+The manager's vtable is `0x004d09e0`; its slot `+0x58` points to `0x0042e520`. That method:
+
+- Calls `0x0042e990` and returns early if the result is zero. This is a single-instance window guard: it calls `FindWindowA("RecoilClass", NULL)`; if a matching window exists, it restores/foregrounds that window and returns zero. If no matching window exists, it returns one and allows initialization to continue.
+- Performs resource and subsystem initialization.
+- Sets global `0x004f3ed0 = 1`.
+- Calls `0x004429d0` on the manager.
+- Writes the manager's `+0xc4` event pointer to its embedded child at `manager + 0x1a0` = `0x004f3e48` at `0x0042e5fc`.
+
+The child object at `0x004f3e48` has vtable `0x004d0b18`; its slot `+0x0c` callback is `0x0042ea20`. The static callback ends in EAX=1 on its normal path. This is now the strongest candidate for the screen requested by Game → Start, but the exact visible screen role and runtime execution are not yet established.
+
+### Campaign handlers
+
+The six campaign handlers at `0x00431270` through `0x00431310` each:
+
+- Read the frame object's `+0x1d8` option field (the **Use ZBD Files** boolean).
+- Call `0x0042e4d0` with a campaign selector value 1 through 6 and that mode flag.
+- The campaign screen object `0x004f3e80` is a separate embedded child of the screen manager.
+
+`0x0042e4d0` first runs the manager update path at `0x0042e490`, then stores argument 3 in manager `+0x14c` and calls the campaign-state setter at `0x00417770` on global object `0x004f0cc0`. That setter writes the campaign selector (argument 1) to global `+0xdc` (`0x004f0d9c`) and the ZBD-files mode flag (argument 2) to global `+0xe0` (`0x004f0da0`). The precise downstream mission-load sequence still needs analysis.
+
+### New trace instrumentation
+
+Commit `95410d3` adds:
+- `SINGLE_PLAYER_START_COMMAND_ENTER/DISPATCH` at `0x00430740` and `0x00430751`.
+- `DEFAULT_SCREEN_INIT_ENTER/INSTANCE_GUARD/READY/EVENT_SLOT_STORED` around `0x0042e520) and the embedded-child assignment.
+- `CAMPAIGN_MENU_COMMAND_ENTER/DISPATCH` for all six campaign commands.
+- `SCREEN_EVENT_REQUEST` and `SCREEN_EVENT_MANAGER_REFRESH_RETURN` around `0x0042e4d0) and its return from `0x0042e490`.
+
+This trace can now distinguish the normal Start command, multiplayer command, and direct campaign selection. It does not synthesize a WM_COMMAND or force a screen transition.
+
+
+The post-call state fields for the campaign singleton are:
+- `0x004f0d9c` (`0x004f0cc0 + 0xdc`): campaign selector 1–6, written by `0x00417770` from its first stack argument.
+- `0x004f0da0` (`0x004f0cc0 + 0xe0`): **Use ZBD Files** mode flag, written by `0x00417770` from its second stack argument. This is a boolean, not a pointer.
+
+Commit `4ffecd0` adds `CAMPAIGN_STATE_UPDATED` at `0x0042e512) to log both fields after the setter returns, along with the event object's vtable and manager screen/pending state. This is a post-call guest-memory observation; no state is synthesized.
+
+
+## Initial screen routing and campaign-to-game chain — static disassembly
+
+The manager's embedded child at `+0x1a0` (`0x004f3e48`, vtable `0x004d0b18`) has a vtable slot `+0x10` at `0x0042eac0`. This method reads global route flag `0x004f3df4` and chooses the next child screen:
+
+- If the flag is nonzero, it queues child `manager + 0x1d8 = 0x004f3e80`.
+- If the flag is zero, it calls `0x004630e0`; when that helper returns zero, it queues child `manager + 0x1c8 = 0x004f3e70`.
+- Both paths use manager event insertion at `0x00443160`.
+
+The normal Game → Start handler `0x00430740` explicitly clears `0x004f3df4` before calling `0x0042e490). Thus the normal Start route enters the zero-flag branch of `0x0042eac0`, subject to the helper result. The flag's broader semantic name is not yet established, so the trace calls it `screen_route_flag`, not a multiplayer flag.
+
+The two candidate screens have distinct acceptance callbacks:
+- `0x004f3e70` (manager `+0x1c8`, vtable `0x004d0af0`) accepts through `0x0042eb20`.
+- `0x004f3e80` (manager `+0x1d8`, vtable `0x004d0b68`) accepts through `0x0042edb0`.
+
+The `0x0042edb0` callback for `0x004f3e80` reads the campaign selector from global `0x004f0d9c). If its local selector field at object `+4` is unset, it copies the global selector there. It then calls `0x0042ecb0`, which checks the ZBD-files mode flag `0x004f0da0` and builds the corresponding campaign-specific resource/config state when enabled. Its normal path returns EAX=1.
+
+The campaign screen object's vtable slot `+0x10` is `0x0042ee70`. It checks object state at `+0x28), calls helper `0x004630e0` when appropriate, and on the eligible path queues manager child `+0x208 = 0x004f3eb0` through `0x00443160`.
+
+The game-screen candidate `0x004f3eb0` has vtable `0x004d0b90`; its acceptance callback at slot `+0x0c` is `0x0042eed0`. This callback performs substantial game setup and calls `0x00417810` at `0x0042f006), then calls `0x00417a00` on the successful path. `0x00417810` reads the selected campaign from global `+0xdc`, defaults it to 1 if zero, loads campaign-indexed resources/configuration, and returns EAX=1 on its normal completion path. This is the strongest static candidate for the campaign-to-game initialization stage.
+
+### Trace added for this chain
+
+Commits `6c02371`, `c6ca593`, `c523d37`, and `9729b7c` add:
+- `INITIAL_SCREEN_NEXT_STATE` at `0x0042eac0` and its return boundaries.
+- `SINGLE_PLAYER_SCREEN_ACCEPT_ENTER` at `0x0042eb20`.
+- `CAMPAIGN_SCREEN_ACCEPT_ENTER` at `0x0042edb0`.
+- `CAMPAIGN_SCREEN_TRANSITION_CHECK` at `0x0042ee70).
+- `GAME_SCREEN_EVENT_ENQUEUE` at `0x0042ee8f`.
+- `GAME_SCREEN_ACCEPT_CALLBACK_ENTER` at `0x0042eed0`.
+- `CAMPAIGN_RESOURCE_INIT_ENTER/RETURN` at `0x00417810` and `0x004179fc`.
+- `CAMPAIGN_STATE_UPDATED` after the setter at `0x0042e512).
+
+The diagnostics only observe guest registers/memory and actual callback boundaries. They do not queue events or force any state. Runtime execution is still required to establish which branch the real program takes and whether the resource loader completes.
+
+
+## Complete screen-manager event types and consumption
+
+A full disassembly of the manager's vtable dispatcher `0x00442d00` confirms all three event types and the ring-buffer consumption path:
+
+- **Type 1 — pop:** calls the current screen's vtable slot `+0x18`, clears the current stack entry, decrements the screen index (clamping at zero), then calls the newly exposed screen's vtable slot `+0x20` with the event argument.
+- **Type 2 — push:** reads the candidate screen object from event-record `+8`, calls the current screen's vtable slot `+0x1c` with the event argument, then calls the candidate's vtable slot `+0x0c`. If accepted (nonzero EAX), it increments the screen index and stores the candidate at `manager + 0xd8 + index*4`.
+- **Type 3 — select/replace:** calls the current screen's vtable slot `+0x18`, normalizes the current index into the valid stack range, then calls the candidate's vtable slot `+0x0c`. If accepted, it replaces the current stack slot with the candidate. If rejected, it calls the current screen's `+0x0c` callback instead.
+- After processing any event, the dispatcher advances queue head `manager + 0x124` by four bytes and decrements pending count `manager + 0x144`. The updated pending count is stored at `0x00442ef6) and is observable after that store at `0x00442efc).
+
+This is the manager's actual event protocol; an increment followed by decrement proves an event was consumed, but only the type-specific callback result and stack mutation prove a screen transition. The diagnostics now cover all three types rather than only type 3.
+
+### Full dispatcher trace points
+
+Commit `a8196ad` adds:
+- `SCREEN_DISPATCH_EVENT` at `0x00442dc9`: event type, record, candidate, argument, current index and pending count.
+- `SCREEN_PUSH_CALLBACK_CALL/RETURN` at `0x00442e60` / `0x00442e63`.
+- `SCREEN_POP_BEGIN`, `SCREEN_POP_INDEX_UPDATED`, and `SCREEN_POP_RESUME_CALLBACK` around the type-1 path.
+- `SCREEN_EVENT_CONSUMED` at `0x00442efc`, after the pending-count store.
+- `SCREEN_SELECTION_ACCEPTED` now includes event type as well as callback result and current index.
+
+Commit `0acd045` moves the event-consumed log to the post-store instruction boundary so its pending count is the actual decremented value. All are diagnostics only; no manager state is changed.
+
+
+## Boot-probe message-pump boundary and explicit WM_COMMAND harness
+
+The bootstrap probe already has a USER32 message queue and dispatches guest window procedures. Its synthetic startup seed posts only `WM_SHOWWINDOW`, `WM_ACTIVATE`, `WM_SETFOCUS`, `WM_SIZE`, and `WM_PAINT`. It does **not** post a menu command. Therefore, observing manager screen index `-1` and pending count zero after those startup messages does not by itself prove a broken screen manager: the normal Game → Start command (`WM_COMMAND`, ID `0x68`) has not necessarily been requested.
+
+Commits `0396cbf`, `a64b844`, `663bcb4`, and `9b96096` add an explicit, opt-in host test harness:
+
+- Set `RECOIL_INJECT_COMMAND=0x68` (or decimal `104`) to enqueue a guest `WM_COMMAND` for Game → Start.
+- Set `RECOIL_INJECT_COMMAND=0x9c55` through `0x9c5a` to test campaign menu handlers C1–C6.
+- Optionally set `RECOIL_INJECT_COMMAND_HWND=0x...` to target a specific registered guest window. Without it, the harness resolves the focused window to its top-level parent, then falls back to a registered top-level window.
+- The message is inserted into the existing guest message queue and reaches the real guest window procedure through `GetMessageA` / `DispatchMessageA`. It does not directly call the handler or alter manager state.
+- The harness is one-shot per probe run and emits `INJECT_WM_COMMAND` with the selected HWND and command ID.
+- Invalid command IDs, missing windows, and invalid explicit HWNDs fail closed with a clear error.
+
+The deterministic probe now treats an actually empty `GetMessageA` queue as a cooperative idle boundary (`StopReason::MessageQueueEmpty`) instead of an execution error. A non-empty queue with no message matching the requested filter remains an error. This lets the host regain control after processing an injected command without lying about Win32's blocking behavior.
+
+### Next local probe when a PC is available
+
+Fish shell:
+
+```fish
+set -lx RECOIL_EIP_TRACE 1
+set -lx RECOIL_INJECT_COMMAND 0x68
+cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe \
+  --max-steps 2000000 \
+  --module "MFC42.DLL=$HOME/.local/share/wineprefixes/recoil/drive_c/windows/syswow64/mfc42.dll" \
+  2>&1 | tee /tmp/recoil-singleplayer-start-trace.log
+```
+
+Expected evidence sequence (not yet runtime-verified):
+1. `INJECT_WM_COMMAND` for command `0x0068`.
+2. `SINGLE_PLAYER_START_COMMAND_ENTER` at `0x00430740`.
+3. Manager refresh and event queue diagnostics.
+4. Type-specific screen callback and stack mutation logs.
+5. Campaign/game-screen resource initialization only if the actual event path reaches those callbacks.
+
+If the first command doesn't route through the expected top-level window, inspect `CREATEWINDOW` logs and use the exact guest HWND with `RECOIL_INJECT_COMMAND_HWND`. Do not treat `MessageQueueEmpty` as a game failure; it means the guest returned to an idle message-pump boundary.
+
+

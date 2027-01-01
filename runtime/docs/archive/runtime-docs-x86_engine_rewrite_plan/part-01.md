@@ -1,0 +1,477 @@
+# Rust x86 Engine Rewrite — sp00nznet Reference
+
+**Status:** planning / source-audit phase. No implementation changes are authorised by this document alone.
+**Target branch:** `runtime/v0-bootstrap`
+**Date:** 2026-12-22
+
+## Objective
+
+Improve the completeness and correctness of Recoil's Rust x86 guest CPU by studying the instruction coverage, decoding/lifting techniques, and semantic implementation in `sp00nznet/recoil-recomp` / `pcrecomp`, while preserving this project's existing runtime architecture.
+
+This is a reference-driven Rust engine rewrite, **not** an adoption of the upstream native32/pcrecomp execution architecture.
+
+## Non-negotiable architecture boundary
+
+Keep:
+- Rust guest CPU and `CpuState` as the authoritative guest architectural state.
+- Existing guest-memory model and guest address space.
+- Existing instruction-by-instruction execution loop and dispatch contracts.
+- Existing Rust Win32, CRT, MFC, COM, DirectDraw/Direct3D, input, audio and other provider boundaries.
+- Existing guest callback, stack, exception and return semantics.
+- Existing PE loader and runtime ownership/lifecycle.
+
+Do not:
+- Replace the interpreter with generated native C or native32.
+- Introduce pcrecomp as a runtime dependency or switch to a lifted-function execution model.
+- Route guest calls through host function pointers.
+- change the provider architecture to match upstream.
+- Treat upstream's boot as proof that every upstream subsystem is correct. The upstream implementation has known limitations and is a reference, not a gold standard.
+- Copy source code until repository licence, file-level headers, provenance and compatibility have been reviewed. Prefer independently implementing documented semantics and tests. Preserve required notices if any permitted code reuse is later approved.
+
+## What to study and borrow
+
+1. **Instruction inventory and coverage methodology**
+   - Enumerate supported instruction mnemonics, operand forms, prefixes, modes and implementation gaps in the reference.
+   - Build a mapping to our decoder and Rust handlers.
+   - Distinguish architectural instruction coverage from Recoil-reachable coverage.
+2. **Decode and operand handling**
+   - Study prefix handling, operand sizing, ModRM/SIB addressing, displacement/immediate decoding, memory operand width and corner cases.
+   - Keep `iced-x86` unless evidence shows a specific limitation; do not replace the decoder merely for stylistic similarity.
+3. **Instruction semantics**
+   - Reproduce observable x86 behaviour in Rust: registers, EFLAGS, memory writes, EIP, faults/exceptions and architectural state.
+   - Pay particular attention to partial registers, undefined/preserved flags, signed/unsigned overflow, shift counts, divide faults, segment overrides, LOCK semantics and REP string operations.
+4. **FPU and SIMD**
+   - Audit x87 state and instruction coverage first.
+   - Inventory MMX/SSE/SSE2 and CPU feature detection only after determining what retail Recoil reaches.
+   - Add state representation deliberately; do not bolt on a large register model without tests and a demonstrated need.
+5. **Validation approach**
+   - Reuse test ideas, reference vectors and independent oracles where licensing and availability permit.
+   - Compare post-instruction architectural state and guest memory, not merely whether an instruction decoded.
+
+## Proposed Rust engine organisation
+
+The final module boundaries must be chosen after inspecting the current `runtime/src/cpu.rs` and call sites. A possible organisation is:
+
+- `decode`: iced-x86 integration, prefixes, operand metadata and instruction classification.
+- `state`: general registers, EFLAGS, segment state, x87/MMX/SIMD state.
+- `operand`: typed register and memory reads/writes.
+- `flags`: central, tested flag helpers.
+- `execute`: dispatch and common execution contract.
+- instruction-family modules for data movement, integer arithmetic/logical, control flow, stack, strings, bit operations, system instructions, x87 and SIMD.
+- `tests`: instruction semantic vectors, differential cases and regression fixtures.
+
+These are candidate boundaries, not a requirement to create many tiny modules. Preserve current public runtime contracts and avoid unnecessary churn.
+
+## Staged implementation plan
+
+### Stage 0 — Baseline and provenance
+- Fetch the exact upstream commit and identify the relevant files and their licences/notices.
+- Record the exact our-branch commit and current `cpu.rs` blob.
+- Inventory our existing instruction handlers, tests, unsupported-instruction path and runtime call sites.
+- Capture a reproducible baseline of the current bounded Recoil boot probe, including build identity, instruction budget, last EIPs, stop reason and trace settings.
+- No implementation changes in this stage.
+
+### Stage 1 — Coverage matrix
+For each instruction family, record:
+- mnemonic and operand forms;
+- prefixes/address-size/operand-size variants;
+- current implementation status (complete / partial / absent / intentionally unsupported);
+- upstream reference location and observed technique;
+- test coverage and known edge cases;
+- whether Recoil actually reaches it, with EIP evidence.
+
+Do not treat an upstream lifted-instruction count as a directly comparable interpreter coverage number.
+
+### Stage 2 — Semantic core
+- Audit register aliases, EFLAGS helpers, effective-address calculation, memory access widths and EIP progression.
+- Add focused tests before refactoring.
+- Correct semantics in small, reviewable batches.
+- Keep the existing implementation available for comparison until each replacement family passes tests.
+
+### Stage 3 — Baseline integer x86
+Implement and validate missing or incomplete legacy integer instructions and operand forms, including data movement, arithmetic/logical, shifts/rotates, branches, stack, string/REP, bit operations, sign/zero extension, condition-code operations and relevant system instructions.
+- Treat privileged instructions and unsupported execution modes explicitly; do not silently emulate them as ordinary instructions.
+- Validate faulting cases and exact EIP/stack behaviour.
+
+### Stage 4 — x87, MMX and SSE
+- First establish the actual retail executable's FPU/SIMD requirements and CPU feature probes.
+- Expand x87 state and semantics with tests.
+- Add MMX/SSE/SSE2 only as justified by executable reachability or required runtime libraries.
+- Explicitly model unsupported feature behaviour rather than pretending the host CPU's capabilities are the guest's.
+
+### Stage 5 — Differential and runtime validation
+- Use independent reference engines or test vectors where available and permitted.
+- Compare registers, flags, memory, EIP, exceptions and side effects.
+- Run the same bounded Recoil probe after each batch.
+- Record whether the manager-loop trace changes. Do not assume broader ISA coverage fixes the current loop.
+
+### Stage 6 — Retire old paths carefully
+Only after the replacement family is tested and runtime-regressed:
+- remove duplicate legacy handlers where safe;
+- keep clear diagnostics for unsupported instructions;
+- update docs and handoff with exact coverage and evidence;
+- avoid claiming full x86 compatibility unless the defined scope is actually validated.
+
+## Priority order
+
+1. Existing retail-reachable instructions and operand forms.
+2. Semantic correctness of existing handlers (especially flags, memory, stack and control flow).
+3. Missing baseline x86 integer instructions.
+4. x87 instructions and FPU environment behaviour.
+5. MMX/SSE/SSE2 if Recoil or its runtime dependencies require them.
+6. Rare, privileged, obsolete or non-Recoil-reachable instructions only when a clear compatibility requirement exists.
+
+## Test requirements
+
+Every instruction implementation should test as applicable:
+- register and partial-register results;
+- EFLAGS bits, including preserved/undefined handling policy;
+- memory reads/writes and width;
+- effective address and segment override;
+- EIP/branch target;
+- stack pointer and call/return effects;
+- exceptions/faults and faulting EIP;
+- prefix and operand-size/address-size variants.
+
+Use deterministic, table-driven tests where possible. Include boundary values: zero, all-ones, sign boundaries, carry/borrow, overflow, shift counts, unaligned addresses, page/guest-memory boundaries and divide-by-zero/overflow. Avoid relying only on a successful game boot as an instruction correctness test.
+
+## Immediate next actions
+
+1. Inspect current branch `runtime/v0-bootstrap` and exact current `runtime/src/cpu.rs`.
+2. Inspect upstream `sp00nznet/recoil-recomp` source and licence at a pinned commit; do not use moving `main` as the sole provenance record.
+3. Produce the first instruction-family coverage matrix with direct file/line references on both sides.
+4. Identify the smallest high-value semantic gap that is both testable and relevant to Recoil.
+5. Add baseline tests and implement only that family, preserving runtime interfaces.
+6. Append implementation results to this document and root `NEXT_CHAT_PROMPT.md`.
+
+## Evidence and safety rules
+
+- Source inspection is not runtime proof. Mark source-derived facts, tests actually run, and Recoil runtime observations separately.
+- Do not invent coverage percentages or imply “full x86” from a large mnemonic list.
+- Keep the manager-loop investigation separate; use trace evidence to determine whether CPU semantics are causal.
+- Work only on `runtime/v0-bootstrap`; never touch `main`.
+- Preserve local changes and commits. No reset, rebase, force-push or destructive cleanup.
+- No CI until 2027-01-01. Use `[skip ci]` on commits.
+- Use Fish shell syntax in user-facing commands.
+- Keep the existing root `NEXT_CHAT_PROMPT.md`; append to it, never replace it.
+
+
+## Implementation log — first semantic batch (2026-12-22)
+
+Started the rewrite in the existing CPU implementation while preserving the current interpreter and runtime boundaries.
+
+### Implemented in `runtime/src/cpu.rs`
+- Added 16-bit stack helpers that write/read exactly two guest bytes and adjust 32-bit ESP by two.
+- Added operand-size override handling (`0x66`) for register PUSH/POP (`50–5F`).
+- Added operand-size override handling for `PUSH imm16` (`66 68 iw`).
+- Added operand-size override handling for `PUSH imm8` (`66 6A ib`), including sign-extension from imm8 to 16 bits.
+- Added operand-size override handling for `MOV r16, imm16` (`66 B8+rw iw`) while preserving the upper 16 bits of the destination register.
+- Added two focused regression tests for these forms, including ESP deltas, exact stack bytes, upper-register preservation and EIP advancement.
+
+### Reference / provenance
+- Inspected the upstream `sp00nznet/recoil-recomp` `LICENSE` at the moving `main` ref. It declares MIT, copyright sp00nz 2026.
+- Inspected upstream `src/runtime/host.c`, `run_lift.py` and `README.md`; these confirm its native32/pcrecomp lifted execution architecture, which remains explicitly out of scope for our runtime.
+- This first batch is an independent Rust semantic implementation; no upstream source code was copied.
+- Upstream source was read from `main`, not yet pinned to a commit. Pin and record the exact reference commit before any future code reuse.
+
+### Validation status
+- The new regression tests are present in source.
+- Tests, formatting and build have **not** been run in this session; GitHub file editing/fetching was available, but no local Rust execution environment was used. Do not report this batch as passing.
+- The EIP expectation in the second regression test was corrected to account for the exact encoded instruction lengths.
+- Next: inspect all operand-size-sensitive opcode families and build the initial coverage matrix. Then run `cargo fmt --check`, focused tests and `cargo test` locally when the working checkout is available, with CI still disabled.
+
+
+## Pinned reference inventory — 2026-12-22
+
+The reference has now been pinned to `sp00nznet/pcrecomp` commit `5c61db4c98cded9c79acb5ff98dea9b907527f4b`. Its `tools/lift/lift32.py` blob is `3ace1080ea9fb9a77ea353264b6f0e3b786dde8b`; its MIT licence was inspected.
+
+A separate inventory was added at `runtime/docs/X86_REFERENCE_INSTRUCTION_INVENTORY.md`. It contains 145 distinct mnemonic names detected in explicit mnemonic-equality dispatch conditions, grouped by family and sorted. This is not yet a verified 1:1 semantic coverage result: mention in a dispatch condition does not prove all operand forms are implemented, and generic/helper paths may cover more.
+
+Next work is to inspect each reference handler and compare operand forms and observable effects against Rust. Keep status unverified until the corresponding Rust tests pass. The reference lifter's generated-C/global-register model remains out of scope; only instruction behaviour and validation ideas are being ported.
+
+### Additional implementation batch — 16-bit flags stack operations
+
+- Added operand-size override handling for `PUSHF` / `POPF` (`66 9C` / `66 9D`).
+- The 16-bit path pushes/pops two bytes, updates ESP by two, forces EFLAGS bit 1, and preserves the upper 16 bits of EFLAGS on 16-bit POPF.
+- Added a targeted regression test for stack width, bytes, upper EFLAGS preservation and ESP restoration.
+- Still unvalidated locally; no cargo tests, formatting or build have been run in this session.
+
+
+## Implementation log — additional operand-size corrections
+
+### Shift group
+- Corrected `C1`, `D1` and `D3` shift width selection to use 16-bit operands when the operand-size override is present. Byte forms remain 8-bit and unprefixed forms remain 32-bit.
+- Added a regression test for `66 C1 E0 04` and `66 D1 E8`, checking result, upper EAX preservation and EIP.
+
+### Immediate IMUL group
+- Added 16-bit operand-size handling for `66 69` and `66 6B`.
+- The source operand is read as signed r/m16; imm16 is sign-extended from signed 16-bit, imm8 from signed 8-bit; the low 16 product bits are written to the destination while preserving its upper half.
+- CF/OF are set when the signed product does not fit in 16 bits; AF is cleared consistently with the existing 32-bit path.
+- Added a regression test covering a non-overflowing imm8 form and an overflowing imm16 form.
+
+### Validation
+These new tests and the earlier semantic batch have not been run locally in this session. No cargo fmt, test, build or CI result is claimed.
+
+### Two-operand IMUL (0F AF)
+- Added `66 0F AF /r` signed 16-bit source and destination semantics.
+- Writes low 16 product bits while preserving destination upper 16; CF/OF report whether the signed product fits in 16 bits.
+- Added a regression test for both fitting and overflowing products.
+- The test's expected low-word result was corrected after checking the signed product arithmetic.
+- Not run locally; validation remains pending.
+
+
+## Implementation log — F6/F7 16-bit arithmetic family
+
+Compared the existing F6/F7 group against the pinned x86 reference inventory and extended the Rust interpreter's operand-size handling.
+
+### Implemented for 16-bit operand-size override (`66 F7`)
+- `TEST r/m16, imm16`: reads a 16-bit operand and immediate, updates logic flags, and consumes the correct two-byte immediate.
+- `NOT r/m16`: inverts only the low word and preserves flags.
+- `NEG r/m16`: performs 16-bit subtraction semantics and updates flags.
+- `MUL r/m16`: unsigned AX × r/m16 -> DX:AX, preserving upper halves of EAX/EDX.
+- `IMUL r/m16`: signed AX × r/m16 -> DX:AX, with CF/OF set when the product does not fit signed 16 bits.
+- `DIV r/m16`: unsigned DX:AX / r/m16 -> AX quotient, DX remainder; detects zero and quotient overflow.
+- `IDIV r/m16`: signed DX:AX / r/m16 -> AX quotient, DX remainder; detects zero, signed quotient overflow, and the host i32 MIN / -1 overflow edge.
+
+The existing byte and dword F6/F7 paths remain, with width selected as 8/16/32 bits.
+
+### Regression test
+Added `operand_override_selects_16_bit_f7_test_not_neg_mul_and_div`, covering TEST, NOT, NEG, unsigned MUL and unsigned DIV. Corrected its multiplier input after manually checking the product. The signed multiply/divide and explicit divide-fault paths still need dedicated tests.
+
+### Validation status
+No local Rust toolchain was available through the GitHub editing session. No cargo fmt, tests or build have been run. This is source-level implementation only and remains unvalidated.
+
+### Follow-up tests for signed word arithmetic and divide faults
+
+- Added `operand_override_selects_signed_word_imul_and_idiv`: checks signed AX×CX -> DX:AX, CF/OF clear for an in-range product, signed DX:AX / CX quotient and remainder, and EIP progression.
+- Added `operand_override_word_divide_by_zero_is_reported_without_host_panic`: checks a zero divisor returns a guest divide error and leaves EIP at the faulting instruction.
+- These tests are source additions only; they have not been executed.
+
+- Added `operand_override_word_divide_reports_unsigned_and_signed_quotient_overflow` for unsigned quotient > 65535 and signed quotient > 32767. Both cases assert the faulting EIP is unchanged.
+- The F7 word-division tests now include normal signed division, divide-by-zero, and unsigned/signed quotient overflow cases. Still not executed locally.
+
+
+## Implementation log — additional 16-bit integer forms
+
+### INC/DEC register opcodes
+- Added `inc_dec16` and routed `66 40–47` / `66 48–4F` through it.
+- Computes arithmetic at 16-bit width, preserves upper register bits, and preserves CF as required by INC/DEC.
+- Added `operand_override_selects_16_bit_inc_dec_and_preserves_carry`.
+
+### LEA
+- Corrected `66 8D /r` to write a 16-bit effective offset to the destination while preserving the upper 16 register bits.
+- Unprefixed LEA remains 32-bit.
+- Added `operand_override_selects_16_bit_lea_destination`.
+
+### Register/memory ALU forms
+- Corrected the word/dword opcode family `01/03, 09/0B, 11/13, 19/1B, 21/23, 29/2B, 31/33, 39/3B` to dispatch 16-bit operands when `66` is present.
+- Includes ADD, OR, ADC, SBB, AND, SUB, XOR and CMP in both r/m-to-register and register-to-r/m directions.
+- Added `operand_override_selects_16_bit_register_memory_alu_forms` to cover ADD, SUB, CMP and reverse-direction ADD.
+
+Validation remains pending: no local cargo fmt/test/build was run.
+
+### Accumulator moffs MOV forms
+- Implemented operand-size-aware `66 A1` / `66 A3`: load/store a 16-bit AX value through a 32-bit absolute offset, preserving upper EAX on load.
+- Address-size remains 32-bit; only data width changes.
+- Added `operand_override_selects_16_bit_moffs_load_and_store`, using the guest heap region at `0x60000000`.
+- Corrected the test address to the actual configured guest heap base after checking GuestMemory construction.
+- Not locally executed.
+
+
+## Implementation log — segment prefixes, x87 integer semantics, and regression tests
+
+### Segment prefix decoding
+- Prefix scan now accepts ES/CS/SS/DS/FS/GS override bytes.
+- The current flat bootstrap memory model assigns zero base to CS/DS/ES/SS/GS; FS retains the TEB base.
+- This is prefix acceptance under the existing flat model, not a descriptor/privilege implementation. Segment selector loads, descriptor tables, limit checks and protected-mode faults remain unimplemented.
+
+### String instructions and FS source semantics
+- MOVS, LODS and CMPS now apply FS base to their source operand when an FS override is present.
+- Destination operands remain ES-based (flat/zero-base in this model).
+- Added `fs_override_applies_to_movs_source_but_not_es_destination`.
+
+### x87 integer arithmetic and stores
+- Fixed DA/DE integer-memory arithmetic so the memory operand is only read for memory forms. Register forms no longer perform an unrelated memory read before dispatch.
+- DA memory operands are signed 32-bit integers; DE memory operands are signed 16-bit integers.
+- FIST/FISTP integer stores now use x87 control-word rounding mode via `round_for_store`; qword FISTP uses the same rounding helper.
+- Added `x87_fimul_dword_integer_uses_signed_memory_operand` and `x87_fistp_obeys_control_word_rounding_mode`.
+
+Validation: source updates and tests are committed but not executed locally. The x87 implementation remains partial; this batch is not a complete x87 audit.
+
+
+## Implementation log — CS-relative 16-bit near control flow
+
+### Segment-aware instruction pointer
+- Added explicit `cs_base` state to the CPU execution object (initially zero for the flat PE32 bootstrap model).
+- Added `near_target`: with operand-size override, computes a 16-bit IP relative to CS base, wraps the 16-bit offset, then re-linearizes through CS base. Without override, retains 32-bit relative EIP semantics.
+- This avoids treating 16-bit near branches as a blind truncation of linear EIP.
+
+### Implemented 16-bit near forms
+- `66 E8`: near CALL rel16; pushes a 16-bit return IP.
+- `66 E9`: near JMP rel16.
+- `66 0F 80–8F`: near conditional branches with rel16 displacement.
+- `66 C3` / `66 C2 iw`: near RET and RET imm16; pop 16-bit IP through CS base.
+- `66 C9`: LEAVE uses BP and a 16-bit pop.
+- `66 FF /0,/1`: 16-bit indirect INC/DEC.
+- `66 FF /2,/4`: 16-bit indirect near CALL/JMP through CS-relative offsets.
+- `66 FF /6`: 16-bit indirect PUSH.
+
+### Tests
+- `operand_override_near_call_and_ret_use_cs_relative_ip_words`
+- `operand_override_near_jcc_uses_16_bit_ip_wrap_with_cs_base`
+
+These are source-level tests and are not executed in this environment. Far CALL/JMP/RET, privilege transitions, descriptor validation and actual non-flat CS descriptor loading remain unimplemented.
+
+
+## Implementation log — descriptor primitives, x87 tags/faults, and vector runner
+
+### Protected-mode descriptor groundwork
+- Added an 8-byte code/data `SegmentDescriptor` decoder for base, effective limit, access byte and flags.
+- Added accessors for present, DPL, code/data, executable, readable, writable and default-32-bit attributes.
+- Added six-byte `DescriptorTableRegister` decode/encode helpers for GDTR/IDTR pseudo-descriptors.
+- Added unit tests for descriptor base/limit/granularity/access decoding and descriptor-table round-trip.
+- **Not yet wired into CPU segment caches or instruction execution.** MOV Sreg, LGDT/LIDT, SGDT/SIDT, selector validation, privilege transitions, limit checks, #GP/#SS/#NP/#TS and far transfers remain unimplemented. These primitives must not be treated as protected-mode support.
+
+### x87 register tags and stack faults
+- Added a physical 2-bit tag for each x87 register: valid, zero, special and empty.
+- Push/set classify values; pop marks the physical register empty; tag-word serialization follows physical R0..R7 order.
+- Added stack-fault status handling for overflow/underflow (IE, SF and C1; ES/B when invalid operation is unmasked).
+- Added tests for tag-word layout and stack-fault status.
+- **Still not full x87 fidelity:** storage remains f64, not 80-bit extended precision; arithmetic rounding/precision control, full exception masks/traps, denormal/NaN payloads, FCOMI/FUCOMI, environment save/restore, FXSAVE/FXRSTOR and complete opcode forms remain open.
+
+### Data-driven semantic vector runner
+- Added `runtime/tests/x86_reference_vectors.tsv` with small 16-bit arithmetic vectors.
+- Added `x86_reference_vectors_match_guest_state` to run each byte sequence and compare EAX, EIP and selected EFLAGS.
+- These are checked-in expected semantic vectors, not yet captured by executing sp00nznet's generated native32 binary. They establish a harness format and deterministic regression runner, but do not yet constitute an executable 1:1 cross-engine differential test. Next step is to add a reference-side exporter/runner and include memory/stack/segment/FPU state snapshots.
+
+### Validation
+- No local cargo fmt, cargo test or build was executed during this session. All tests remain unverified.
+
+
+## Progress update — remaining x86 work (2026-12-22)
+
+This is an evidence-based implementation tracker, not a claim of full 80386 compliance. Percentages represent completion of the listed sub-work items in this plan, not a percentage of all possible x86 encodings.
+
+| Workstream | Completed items | Planned items | Progress |
+|---|---:|---:|---:|
+| Protected-mode segmentation | 2 | 8 | 25% |
+| x87 fidelity | 4 | 10 | 40% |
+| Integer/system coverage audit | 0 | 6 | 0% |
+| Differential testing | 1 | 5 | 20% |
+| **Total** | **7** | **29** | **24%** |
+
+### Newly implemented x87 forms
+- D9 E5 FXAM: basic classification into C3/C2/C0 and sign C1.
+- DB E2 FNCLEX: clears x87 exception/status summary bits.
+- DB E3 FNINIT: resets control/status/TOP and marks all physical registers empty.
+- DF E0 FNSTSW AX: copies x87 status word into AX, preserving upper EAX.
+- FXCH now swaps physical register tags along with register values.
+- Tests: `x87_fninit_resets_control_status_top_and_tags`, `x87_fnstsw_ax_and_fnclex_update_expected_state`.
+
+### Explicit remaining gaps
+- Segmentation: selectors and hidden caches, segment load validation, descriptor table instructions connected to CPU state, effective-address segmentation, access/privilege checks, #GP/#SS/#NP/#TS/#PF distinctions, far control transfers.
+- x87: true 80-bit storage/arithmetic, complete D8–DF form matrix, exact exception masks/traps and deferred exceptions, BCD/integer conversion edge cases, environment/state save/restore, FCOMI/FUCOMI and conditional moves.
+- Integer/system: full inventory-to-handler audit, system/descriptor instruction semantics and privilege faults, undocumented/undefined behaviour policy, prefix/address-size completeness.
+- Differential testing: reference-side executable adapter, stable state serialization, compare all GPRs/EIP/EFLAGS/segments/FPU/memory/stack, reproducible mismatch minimization.
+
+
+## Implementation update — descriptor-table instructions and segment checks (2026-12-22)
+
+### CPU descriptor-table state
+- Added GDTR and IDTR state to the CPU, initialized to zeroed pseudo-descriptors.
+- Added CR0 model initialized to PE|ET|PG (`0x80000011`) for the current flat protected-mode guest environment.
+- Implemented `0F 01 /0` SGDT and `0F 01 /1` SIDT memory forms.
+- Implemented `0F 01 /4` SMSW register/memory form using the low CR0 word.
+- LGDT, LIDT, LMSW and INVLPG are rejected with explicit privileged-operation/#GP diagnostics in this user-mode guest runtime. They are not silently emulated.
+- Tests: SGDT/SIDT six-byte layout, LGDT fail-closed behaviour, SMSW CR0 value.
+
+### Segment selector validation
+- Added reusable validation for null selectors, present bit, system-vs-code/data descriptors, stack writable-data requirements, RPL/DPL/CPL checks, readable code data loads, and conforming/non-conforming code rules.
+- Added tests covering null selectors, SS privilege equality, ring-3 data and code loads, and invalid code loads.
+- **Still not connected to architectural segment-register state or memory access.** No selector/cache load instructions, hidden descriptor caches, segment-limit checks, default segment selection, far transfers or precise exception delivery.
+
+### Progress tracker revision
+Task-based progress only; not total opcode coverage.
+
+| Workstream | Completed | Planned | Progress |
+|---|---:|---:|---:|
+| Protected-mode segmentation | 4 | 10 | 40% |
+| x87 fidelity | 4 | 10 | 40% |
+| Integer/system coverage audit | 1 | 6 | 17% |
+| Differential testing | 1 | 5 | 20% |
+| **Overall** | **10** | **31** | **32%** |
+
+The integer/system count reflects one small system-instruction slice (SMSW); SGDT/SIDT are counted under descriptor/segmentation. This is not a claim of broad system-opcode coverage.
+
+
+## Implementation update — segment-cache model groundwork (2026-12-22)
+
+- Added explicit cached segment state for CS, DS, ES, SS, FS and GS, including visible selector, decoded descriptor and validity.
+- Added flat bootstrap code/data cache constructors matching the current ring-0 PE32 environment and Windows-style FS/GS selectors.
+- Added a cache access checker for present/valid state, execute/write permissions, limit overflow and base+offset linearization.
+- Added `segment_cache_checks_limit_permissions_and_linear_base`.
+- **Not yet integrated into all memory and instruction-fetch paths.** Existing ModRM/stack/string paths still use legacy flat/FS addressing. MOV Sreg, selector-to-GDT lookup, cache population, descriptor-table privilege validation, far transfers and precise guest exception delivery remain incomplete. Do not describe segmentation as implemented end-to-end.
+
+### Revised task progress (workstream checklist, not ISA coverage)
+
+| Workstream | Complete | Planned | Progress |
+|---|---:|---:|---:|
+| Protected-mode segmentation | 5 | 12 | 42% |
+| x87 fidelity | 4 | 10 | 40% |
+| Integer/system coverage audit | 1 | 6 | 17% |
+| Differential testing | 1 | 5 | 20% |
+| **Overall** | **11** | **33** | **33%** |
+
+The additional segmentation item is only the cache/access-check primitive; it is not counted as memory-path integration.
+
+
+## Implementation update — segment cache integration and MOV Sreg (2026-12-22)
+
+### Implemented
+- ModRM-based 8/16/32-bit data reads/writes now route through DS or FS segment cache checks for the currently supported override path.
+- Segment checks include descriptor validity/presence, write permission and full operand-width limit checks for the common read/write helpers.
+- FS cache is initialized with the TEB base, replacing the previous separate base addition for ModRM accesses.
+- Added MOV Sreg forms:
+  - `8C /r`: store ES/CS/SS/DS/FS/GS selector to r/m16.
+  - `8E /r`: load ES/SS/DS/FS/GS from r/m16; MOV CS is rejected.
+- Added GDT descriptor lookup using GDTR base/limit; LDT selectors fail closed because LDTR/LDT is not modelled.
+- Selector loads validate present/type and CPL/RPL/DPL rules before replacing the cache.
+- Added tests for DS descriptor-cache load and selector outside GDTR limit.
+
+### Known limitations
+- The current prefix scanner still only distinguishes FS from the default path. ES/CS/SS/GS override selection is not yet represented.
+- Default SS selection for EBP/ESP-based memory operands is not implemented; the checked path currently uses DS unless FS override is present.
+- Stack, PUSHA/POPA, direct moffs, string destinations and instruction fetch are not all routed through segment caches.
+- Segment exception handling still returns host-side diagnostic errors rather than architecturally delivered guest #GP/#SS/#NP.
+- Loading SS interrupt-shadow semantics and MOV segment fault priority are not modelled.
+- Far transfers, call gates, TSS/privilege transitions and LDT are not implemented.
+
+### Revised progress tracker
+Checklist items, not ISA opcode/encoding coverage:
+
+| Workstream | Complete | Planned | Progress |
+|---|---:|---:|---:|
+| Protected-mode segmentation | 7 | 14 | 50% |
+| x87 fidelity | 4 | 10 | 40% |
+| Integer/system coverage audit | 1 | 6 | 17% |
+| Differential testing | 1 | 5 | 20% |
+| **Overall** | **13** | **35** | **37%** |
+
+The two added segmentation items are (1) DS/FS checked ModRM path integration and (2) GDT-backed MOV Sreg selector loading. Remaining segment-path coverage is still significant.
+
+
+## Implementation update — moffs, string and stack segment paths (2026-12-22)
+
+### Changes in this pass
+- Direct-offset `MOV moffs` forms A0–A3 now validate DS/FS segment cache permissions and full access width before reading/writing.
+- String operations now use DS (or FS override) for source operands and ES for destination operands:
+  - MOVS: source DS/FS, destination ES.
+  - LODS: source DS/FS.
+  - STOS: destination ES.
+  - CMPS: source DS/FS and destination ES.
+  - SCAS: destination ES.
+- String index registers advance as segment-relative offsets, not already-linearized addresses.
+- Stack `PUSH r/m` helpers for 16/32-bit writes and 16-bit POP now validate through SS cache.
+- Unsupported ES/CS/SS/GS override prefixes are now rejected explicitly instead of silently being treated as DS. FS remains supported in current checked paths.
+- Added tests for SS limit enforcement and fail-closed unsupported override handling.
+

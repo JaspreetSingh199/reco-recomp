@@ -41,3 +41,5 @@ Keep source organized by cohesive responsibility. Prefer files around 200–500 
 ## Repository-wide size budget
 
 Approved mechanical modularization is performed before resuming P2. Active handoffs must remain under 200 lines: replace stale summaries rather than append journals, and link indexed archives. Research docs and tests target 500 lines; source targets 200–500 lines, with review above 800. Audit tracked text before each batch, split by cohesive responsibility, and document exceptions for indivisible functions/assembly/generated data. Preserve original history, avoid loading entire oversized files, update module map, and use separate reversible commits for mechanical refactors. No new giant files or undocumented size increases. Archive logs separately; never bundle retail binaries/assets.
+
+Run `python3 runtime/tools/audit_source_sizes.py` before each batch. `--check` reports hard-limit violations (active docs 200, other docs 500, source 800); do not introduce new violations. Existing outstanding exceptions must be tracked in the refactor backlog. Do not enable CI merely for this audit.

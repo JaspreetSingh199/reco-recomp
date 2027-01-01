@@ -7,8 +7,8 @@
 - [x] M5: native image, PE, live, frontend and main split into <=500-line fragments; local compilation pending.
 - [ ] M6: remaining oversized native_memory modules.
 - [ ] M7: oversized regression modules.
-- [ ] M8: remaining research docs.
-- [ ] M9: historical diagnostic logs (retain evidence).
-- [ ] M10: tracked text size audit and enforcement.
+- [x] M8: research docs over 500 lines split into indexed parts; shorter documents retained.
+- [x] M9: larger diagnostic artifacts indexed in place to preserve paths.
+- [x] M10: manual audit_source_sizes.py with --check and permanent policy; no CI.
 
 Source changes must preserve public interfaces, cfg gates, dispatch order, ABI, scheduling, behavior and tests. Compile locally before treating a source refactor as validated. P2 stays at 83.3%; resume 195E after modularization.
