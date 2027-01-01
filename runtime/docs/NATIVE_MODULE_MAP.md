@@ -60,3 +60,7 @@ Split bridge SEH code/tests, native provider tests, menu/HUD regressions, menu g
 ## Shared dispatch final split
 
 The registry_01 file now holds registration/lookup and include wiring (244 lines), registry_invoke.rs contains input checks and exhaustive match (369 lines), and registry_handlers/ contains provider family fragments (32 files <=500 lines). Extracted 329 original arms and 28 DirectDrawSurface sub-arms into 357 inline helpers. Static verification compared unchanged expression bodies (356), nested surface routing and prelude, and all 362 enum variants exactly once with original D3D2 cfg. Original return/error type retained. Compilation, regression and performance validation pending.
+
+## Image mapper regression split
+
+`runtime/src/image.rs` retains the mapper and includes `image/guest_memory_tests.rs`; exact original source reconstruction verified. The manual audit caps the two indivisible native-memory exceptions at 875 and 565 lines respectively, rather than allowing further growth.

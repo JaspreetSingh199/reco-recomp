@@ -8,11 +8,11 @@ M2 complete source extraction: 329 arms, 357 inline helpers, 32 handler fragment
 
 M5: loader, PE, live, frontend and main source fragments extracted; exact round-trip passed, compilation pending.
 
-M8–10: research documents indexed, diagnostic archive index added, manual size audit added; existing oversized registry and native_memory fragments remain.
+M8–10: research documents indexed, diagnostic archive index added, manual size audit added; the registry is now split, and two native-memory exceptions have exact audit caps.
 
 M6/M7: native-memory and regression fragments extracted; only indivisible menu-button assembly and captured boundary method remain as explicit exceptions. Mechanical round-trip passed, local compilation pending.
 
-M2 final: registry helpers now modularized; perform local build/regressions and size audit, verify performance before resuming P2.
+Image mapper regression module extracted; all ten planned modularization batches implemented. Run the full local size audit, build/regressions and performance check before resuming P2.
 
 ## Resume order
 - User requested repository-wide mechanical modularization before resuming P2; no local AI until P2 completion.
@@ -24,6 +24,7 @@ M2 final: registry helpers now modularized; perform local build/regressions and 
 ## Local validation
 ```fish
 git pull --ff-only origin work/native-x86
+python3 runtime/tools/audit_source_sizes.py --check
 cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu --features interactive,d3d2-prototype --no-run
 env RECOIL_WARNING_AUDIO_TRACE=1 fish runtime/tools/play_recoil.fish --frontend --hardware
 ```

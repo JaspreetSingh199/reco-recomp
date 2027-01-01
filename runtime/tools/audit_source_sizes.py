@@ -8,6 +8,11 @@ ROOT = Path(__file__).resolve().parents[2]
 HANDOFFS = {"NEXT_CHAT_PROMPT.md", "runtime/discovery/SHADOW_HANDOFF.md"}
 SOURCE = {".rs", ".c", ".h", ".inc", ".S", ".py", ".fish", ".sh"}
 DOCS = {".md", ".txt"}
+# Reviewed indivisible blocks: a growth above the recorded cap requires review.
+EXCEPTIONS = {
+    "runtime/src/native_memory/live/asm_hud_menu_buttons/menu_button_start.rs": 875,
+    "runtime/src/native_memory/dispatch/boundary/invoke_captured.rs": 565,
+}
 
 
 def tracked():
@@ -33,12 +38,14 @@ def main():
             continue
         count = len(data.splitlines())
         target = 200 if name in HANDOFFS else 500
-        hard = target if suffix in DOCS else 800
+        hard = EXCEPTIONS.get(name, target if suffix in DOCS else 800)
         if args.all or count > target:
             rows.append((count, len(data), name, target, hard))
     failed = False
     for count, size, name, target, hard in sorted(rows, reverse=True):
-        status = "REVIEW" if count > hard else "TARGET" if count > target else "OK"
+        status = ("REVIEW" if count > hard else
+                  "EXCEPT" if count > target and name in EXCEPTIONS else
+                  "TARGET" if count > target else "OK")
         failed |= count > hard
         print(f"{status:6} {count:6} lines {size:9} bytes  {name}")
     return int(args.check and failed)
