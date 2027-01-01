@@ -10,13 +10,20 @@
                     if !d.crt.window_proc.contains_key(&hwnd){return Ok(u32::MAX);}
                     // Explicitly posted messages to the modal root remain
                     // ordered; unrelated window messages stay queued.
-                    if let Some(i)=d.crt.message_queue.iter().position(|m|m.hwnd==hwnd||
-                        (m.message==0xf&&d.crt.window_parent.get(&m.hwnd)==Some(&hwnd))){
-                        let m=d.crt.message_queue.remove(i).unwrap();
+                    if let Some(m)=crate::dispatch::take_modal_message(&mut d.crt,hwnd){
                         Some((m.hwnd,m.message,m.wparam,m.lparam))
                     }else{
                         d.window.as_mut().ok_or("modal window unavailable")?.modal_step(&mut d.crt)?
-                            .map(|(msg,w,l)|(hwnd,msg,w,l))
+                            .map(|(msg,w,l)|{
+                                // Host-generated control notifications belong to
+                                // the immediate dialog/page parent, not its root.
+                                let recipient=if msg==0x111&&l!=0{
+                                    d.crt.window_parent.get(&l).copied()
+                                        .filter(|&parent|crate::dispatch::modal_window_belongs_to(&d.crt,hwnd,parent))
+                                        .unwrap_or(hwnd)
+                                }else{hwnd};
+                                (recipient,msg,w,l)
+                            })
                     }
                 };
                 if let Some((recipient,msg,wparam,lparam))=event{
