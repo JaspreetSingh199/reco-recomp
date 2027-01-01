@@ -7,7 +7,7 @@ These are reported Pauline results from the user-provided terminal transcript; n
 | Source-size audit | Pass | Capped exceptions: 875-line assembly, 565-line captured boundary |
 | i686 interactive test compile | Success after SDL2 prefix and modal syntax repair | Warnings remain; helper build only |
 | i686 full suite | SIGSEGV during briefing progress pair test | Incomplete; no total pass count |
-| i686 isolated briefing | SIGSEGV; EIP=0 in earlier GDB | Root cause unknown |
+| i686 isolated briefing | SIGSEGV; EIP=0 in earlier GDB | Stack imbalance identified by static review; repair pending native run |
 | Default host cargo test | 245 passed, 20 failed | Not the i686 interactive suite |
 | i686 AVI malformed header isolated | Reported pass after correcting LIST fixture | User supplied local agent report: 1 passed, 471 filtered; fix exists at 97b2a49b |
 | i686 AVI related suite | Reported 17 passed, 1 failed | `avi_parser_rejects_truncated_and_invalid_sizes`: expected TruncatedChunk, got SizeOverflow |
@@ -15,6 +15,8 @@ These are reported Pauline results from the user-provided terminal transcript; n
 Remote checkpoint 97b2a49b contains the modal syntax and malformed AVI header fixture fixes. Earlier local transcript also shows a39e1d1b; never reset user work. Muse stopped by owner.
 
 Remote AVI bounds repair: external RIFF/chunk lengths now reject payloads beyond their enclosing slice before usize addition; internal checked offset overflow contract is retained. Regression covers max root length, nonzero chunk position/retry and nested LIST. Source-size audit passed for the seven-file targeted checkout (not a full repository audit). Source review only: rustc and i686 build environment unavailable in remote workspace. Run the AVI suite via `fish runtime/tools/native_deps.fish --test avi:: -- --test-threads=1` and record actual results.
+
+Remote V-01 repair: unanchored UI group allocated 720 stack bytes but restored 272 before restoring registers/returning, displacing the return address by 448 bytes. Both return paths now restore 720. Direct invalid-count regression exercises the previously unsafe path without guest allocations. Existing briefing and leaf button tests remain intact. GNU `as --32` assembled both versions; `objdump` confirmed prologue `sub esp,0x2d0`, old tails `0x110/0x2d0`, repaired tails `0x2d0/0x2d0`. Static stack delta 448 → 0. Native execution not available here; run focused tests followed by full suite.
 
 Binary analysis index V2: generator 5/5 synthetic tests, SQLite integrity and foreign-key checks passed; all prior call-site/API references retained. These are index tests, NOT runtime tests. See [binary index](../knowledge/BINARY_INDEX.md).
 

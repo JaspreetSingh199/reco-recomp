@@ -4,7 +4,7 @@ Use IDs in task briefs and validation records. Open does not mean confirmed root
 
 | ID | Scope | Evidence / next gate |
 |---|---|---|
-| V-01 | i686 briefing regression | SIGSEGV reported; prior EIP=0, cause unknown. Isolate on current local HEAD; GDB evidence before repair. |
+| V-01 | i686 briefing regression | SIGSEGV reported; prior EIP=0. Static review found unanchored UI-group epilogue restores 272 of 720 stack bytes. Source repair and direct early-rejection regression prepared; native rerun required. |
 | V-02 | Other regression failures | Host-default failures and isolated i686 AVI failure reported; AVI bounds repair source pending i686 run. No proven shared cause. |
 | P2-195 | Warning audio | 195E trace exists, warning silence cause unconfirmed; compare observed provider calls/status. 195F queued-tail source alone does not close 195B–D. |
 | P2-185/186 | SEH transfer/unwind | Need safe supported host-frame architecture and verified nested/collided cases. Never abandon live Rust host frames. |

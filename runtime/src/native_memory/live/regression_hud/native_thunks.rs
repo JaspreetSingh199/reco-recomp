@@ -176,3 +176,15 @@
         m.free(a).unwrap();
         assert!(m.read_u32(a).is_err());
     }
+    #[test]
+    fn unanchored_ui_group_rejection_returns_through_original_stack(){
+        let mut memory=LiveMemory::default();
+        let code=LiveMemory::ui_group_code(200,4,0,[0,0],None).unwrap();
+        let entry=memory.map_thunks(&code).unwrap();
+        let run:extern "fastcall" fn(u32)->u32=unsafe{std::mem::transmute(entry)};
+        // Zero and over-capacity counts exit before touching any header
+        // or allocator. Repeated calls must preserve the caller's stack.
+        for count in [0u32,5,0,5]{
+            assert_eq!(run(&count as *const u32 as u32),0);
+        }
+    }

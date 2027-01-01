@@ -291,7 +291,7 @@ recoil_ui_group_free:
     xor eax,eax
     cmp edi,4
     sete al
-    add esp,272
+    add esp,720
     pop edi
     pop esi
     pop ebx
