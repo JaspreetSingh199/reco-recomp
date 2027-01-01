@@ -6,6 +6,8 @@ Branch `work/native-x86` only. P0 recorded implementation 100%; P1 0%; P2 10/12 
 ## Modularization checkpoint
 M2 first slice: dispatch wiring only, 46 same-scope fragments; registry invoke match still oversized. Source round-trip passed; native build/test pending. M3: D3D2 split into 15 fragments (32-line root, max 499 lines); exact source reassembly passed, local validation pending. M4: AVI/audio/VFW/GPU C split; exact reconstruction passed, C build dependency tracking updated, compilation pending.
 
+M5: loader, PE, live, frontend and main source fragments extracted; exact round-trip passed, compilation pending.
+
 ## Resume order
 - User requested repository-wide mechanical modularization before resuming P2; no local AI until P2 completion.
 - See AGENTS.md, runtime/docs/NATIVE_MODULE_MAP.md and runtime/docs/REFACTOR_BACKLOG.md. No gameplay/ABI/provider behavior changes during refactors.

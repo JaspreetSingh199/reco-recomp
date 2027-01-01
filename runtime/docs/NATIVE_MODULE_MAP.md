@@ -48,3 +48,7 @@ Preservation compatibility runtime only; user supplies legitimate installation. 
 ## Media and GPU (M4)
 
 Audio (2 fragments, 11-line root), AVI (6 fragments, 19-line root), VFW (3 fragments, 17-line root) are same-scope includes with intact test modules; existing cd_audio module path retained. GPU C source includes target.inc (398 lines), depth_replay.inc (171), draw.inc (353) in the same translation unit, and build.rs watches all three. Exact reconstruction passed for all four source files; compile and runtime validation pending.
+
+## Loader and frontend (M5)
+
+PE, native_image, live, frontend and main split into same-scope fragments. Original module declarations and cfg gates retained; Pe and Window inherent impls split between complete methods. Round-trip reconstruction passed (remove additional impl wrappers). All new fragments <=500 lines. Local compilation pending.
