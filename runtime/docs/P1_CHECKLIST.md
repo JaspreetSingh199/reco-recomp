@@ -29,15 +29,17 @@ Evidence: [197 secondary camera research](P1_SECONDARY_CAMERAS.md). No runtime c
 
 ### 198 — Timing foundation (P1)
 
-- [ ] 198A Map update entry
-- [ ] 198B Elapsed sources
-- [ ] 198C Fixed-step consumers
-- [ ] 198D Variable-step consumers
+- [x] 198A Map update entry (frame dispatcher and eligible callback traversal)
+- [x] 198B Elapsed sources (raw/scaled clocks, scale and clamp, independent clocks)
+- [ ] 198C Fixed-step consumers (per-call telemetry mapped; gameplay identification pending)
+- [x] 198D Variable-step consumers (representative static samples; subsystem identity pending)
 - [ ] 198E Separate presentation cadence
 - [ ] 198F Preserve cap
 - [ ] 198G 25 Hz equivalence
 - [ ] 198H Deterministic fixtures
 - [ ] 198I Compare 25/60/120/200 FPS
+
+Evidence: [198 timing foundation](P1_TIMING_FOUNDATION.md). No runtime changes; live cadence and baseline validation open.
 
 ### 199 — Handling (P1)
 
