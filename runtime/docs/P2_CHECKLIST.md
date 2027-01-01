@@ -1,6 +1,6 @@
-# Current Instant execution backlog — supersedes earlier next-task pointers
+# P2 backlog — task checklist
 
-P0 recorded implementation 100%; P1 0%; P2 10/12 (83.3%). Implementation is not validation. Source checkpoint 2db7d9abac2d3e8caed9ded891b0bc16782d8200. Proposed tasks are not confirmed defects; merge overlaps, require evidence before retail patches, and never inflate percentages.
+Current phase status: [STATUS](../../docs/state/STATUS.md). Implementation is not validation. Source checkpoint 2db7d9abac2d3e8caed9ded891b0bc16782d8200. Proposed tasks are not confirmed defects; merge overlaps, require evidence before retail patches, and never inflate percentages.
 
 - [x] 181–182 unwind diagnostics (c3314c7, ea99347)
 - [x] 183 empty/malformed unwind regression source (7f9dc00)
@@ -107,7 +107,7 @@ P0 recorded implementation 100%; P1 0%; P2 10/12 (83.3%). Implementation is not 
 - [ ] 195D Test
 
 
-Status unchanged; follow current handoff for later evidence and validation.
+Follow [BLOCKERS](../../docs/state/BLOCKERS.md) and [RESULTS](../../docs/validation/RESULTS.md) for later evidence and validation.
 
 - [x] 195F Fix premature DirectSound one-shot idle status while PCM remains queued (synthetic regression source; local execution pending). Does not establish warning silence root cause or close 195B–D.
 

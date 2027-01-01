@@ -1,4 +1,6 @@
-# P1 backlog — independent research started; P2 evidence blockers remain
+# P1 backlog — task checklist
+
+Current phase status and next assignment: [STATUS](../../docs/state/STATUS.md) and [ACTIVE](../../docs/tasks/ACTIVE.md).
 
 ### 196 — Projection (P1)
 

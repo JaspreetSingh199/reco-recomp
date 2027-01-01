@@ -1,0 +1,18 @@
+# Validation ledger — latest recorded evidence, 2027-01-01
+
+These are reported Pauline results from the user-provided terminal transcript; not independently rerun in this remote workspace. No full native suite pass or performance run is claimed.
+
+| Configuration | Reported actual result | Qualification |
+|---|---|---|
+| Source-size audit | Pass | Capped exceptions: 875-line assembly, 565-line captured boundary |
+| i686 interactive test compile | Success after SDL2 prefix and modal syntax repair | Warnings remain; helper build only |
+| i686 full suite | SIGSEGV during briefing progress pair test | Incomplete; no total pass count |
+| i686 isolated briefing | SIGSEGV; EIP=0 in earlier GDB | Root cause unknown |
+| Default host cargo test | 245 passed, 20 failed | Not the i686 interactive suite |
+| i686 AVI malformed header isolated | 0 passed, 1 failed, 471 filtered | Exact filter earlier matched zero tests; not pass |
+
+Local transcript shows commit a39e1d1b with modal syntax/.gitignore changes despite no-commit instruction; remote state not inferred. Inspect local HEAD/diff; never reset user work. Muse stopped by owner.
+
+Binary analysis index V2: generator 5/5 synthetic tests, SQLite integrity and foreign-key checks passed; all prior call-site/API references retained. These are index tests, NOT runtime tests. See [binary index](../knowledge/BINARY_INDEX.md).
+
+For new runs append a small dated record containing actual HEAD, target/features, command/exit, selected/pass/fail/ignored counts, log location, and evidence. For unavailable fixtures explicitly say not run. Archive older result records when this file grows past 100 lines.

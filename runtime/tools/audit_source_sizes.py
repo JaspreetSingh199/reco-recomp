@@ -5,7 +5,14 @@ from pathlib import Path
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[2]
-HANDOFFS = {"NEXT_CHAT_PROMPT.md", "runtime/discovery/SHADOW_HANDOFF.md"}
+HANDOFFS = {
+    "AGENTS.md",
+    "docs/INDEX.md", "docs/state/STATUS.md", "docs/state/BLOCKERS.md",
+    "docs/tasks/ACTIVE.md", "docs/tasks/LOCAL_TASK_TEMPLATE.md",
+    "docs/workflows/LOCAL.md", "docs/workflows/REMOTE.md",
+    "docs/workflows/DOCUMENTATION.md", "docs/validation/COMMANDS.md",
+    "docs/validation/RESULTS.md",
+}
 SOURCE = {".rs", ".c", ".h", ".inc", ".S", ".py", ".fish", ".sh"}
 DOCS = {".md", ".txt"}
 # Reviewed indivisible blocks: a growth above the recorded cap requires review.

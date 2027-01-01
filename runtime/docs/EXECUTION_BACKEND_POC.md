@@ -113,5 +113,5 @@ table above remains the original synthetic test-harness measurement.
 The follow-up measured 3.127 Mission 1 updates/s with page-cached
 fetch and 2.912 updates/s over 24 updates with the final native tier.
 The final tier covered 21.3% of retired instructions. See the
-[shadow handoff](../discovery/SHADOW_HANDOFF.md) for the A/B results,
+[historical discovery handoff](../../docs/archive/2027-01-01-pre-v3/runtime--discovery--SHADOW_HANDOFF.md) for the A/B results,
 correctness guards and launch commands.

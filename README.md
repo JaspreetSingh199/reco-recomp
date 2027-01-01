@@ -8,7 +8,7 @@ fish runtime/tools/play_recoil.fish --settings
 fish runtime/tools/play_recoil.fish --configure --fullscreen --fps 60 --audio --volume 80 --resolution 1280x960
 ```
 
-Use `--no-audio`, `--fps 0`, `--windowed`, `--software` or `--hardware` for one-shot overrides. `--native-probe` is headless. The window resolution only changes host presentation dimensions. The interpreter and its execution tools are retired here; historical instructions below refer to the preserved research branch `work/discovery-shadow`. See NEXT_CHAT_PROMPT.md and runtime/discovery/SHADOW_HANDOFF.md for current validation status.
+Use `--no-audio`, `--fps 0`, `--windowed`, `--software` or `--hardware` for one-shot overrides. `--native-probe` is headless. The window resolution only changes host presentation dimensions. The interpreter and its execution tools are retired here; historical instructions below refer to the preserved research branch `work/discovery-shadow`. See [documentation index](docs/INDEX.md) and [current status](docs/state/STATUS.md) for the active branch.
 
 # Recoil Recomp
 
@@ -28,7 +28,7 @@ This repository is based on the public upstream project [`sp00nznet/recoil-recom
 
 ## Status
 
-Repository bootstrap only. No backend replacement is considered integrated at this stage.
+See the [current project status](docs/state/STATUS.md). The legacy instructions below are historical; prefer the active native launcher above.
 
 ## Playing Recoil with the Rust runtime
 
