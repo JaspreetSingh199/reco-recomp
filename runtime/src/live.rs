@@ -437,7 +437,7 @@ impl Window {
             // Unknown styles remain noninteractive rather than masquerade
             // as push buttons. A modeless page still composites its canvas.
             let kind=match class{
-                "button"=>match style&0xf{0|1=>1,3=>2,7=>3,4=>6,_=>0},
+                "button"=>match style&0xf{0|1=>1,3=>2,7=>3,4=>6,9=>7,_=>0},
                 "combobox" if style&3==2&&style&0x100==0=>4,
                 "edit" if style&0x2000!=0&&style&4==0=>5,
                 _=>0,
@@ -510,15 +510,15 @@ impl Window {
                     fill(&mut pixels,&arrow,180);label(&mut pixels,&arrow,"V",1,0,scale);
                     text_rect.w-=14*scale;
                 }
-            }else if matches!(kind,2|6){
+            }else if matches!(kind,2|6|7){
                 let size=10*scale;
                 let check=Rect{x:rect.x,y:rect.y+(rect.h-size)/2,w:size,h:size};
                 fill(&mut pixels,&check,80);
                 fill(&mut pixels,&Rect{x:check.x+1,y:check.y+1,w:size-2,h:size-2},245);
-                if crt.window_button_checks.get(&child).copied().unwrap_or(0)!=0{label(&mut pixels,&check,if kind==6{"O"}else{"X"},1,0,scale);}
+                if crt.window_button_checks.get(&child).copied().unwrap_or(0)!=0{label(&mut pixels,&check,if matches!(kind,6|7){"O"}else{"X"},1,0,scale);}
                 text_rect.x+=size+3;text_rect.w-=size+3;
             }
-            if let Some(text)=crt.window_text.get(&child){
+            if let Some(text)=crt.window_text.get(&child).filter(|_|!(crt.window_class.get(&child).is_some_and(|s|s=="static")&&style&0x1f==0xe)){
                 label(&mut pixels,&text_rect,text,if kind==1{1}else if kind==0{style&0x1f}else{0},if enabled{0}else{120},scale);
             }
             dispatch::composite_modal_canvas(crt,child,&mut pixels,(W,H),(rect.x,rect.y),scale,
@@ -558,7 +558,7 @@ impl Window {
                 2=>{self.focused=false;self.modal_pressed=None;self.modal_combo=None;},
                 3=>self.focused=true,
                 4 if self.focused&&event[1]!=0&&event[2]==0=>{
-                    let focusable:Vec<_>=controls.iter().filter(|c|matches!(c.3,1|2|4|5|6)&&c.4).collect();
+                    let focusable:Vec<_>=controls.iter().filter(|c|matches!(c.3,1|2|4|5|6|7)&&c.4).collect();
                     let current=focusable.iter().find(|c|c.0==crt.focused_window).copied();
                     if event[0]==43&&!focusable.is_empty(){
                         let next=focusable.iter().position(|c|c.0==crt.focused_window).map_or(0,|i|(i+1)%focusable.len());
@@ -584,7 +584,8 @@ impl Window {
                         }else if c.3==2&&event[0]==44{
                             let checked=crt.window_button_checks.entry(c.0).or_default();*checked=u32::from(*checked==0);
                             return Ok(command(c.0,c.1,0));
-                        }else if matches!(c.3,1|6)&&matches!(event[0],40|44){
+                        }else if matches!(c.3,1|6|7)&&matches!(event[0],40|44){
+                            if c.3==7{dispatch::modal_auto_radio_select(crt,c.0);}
                             return Ok(command(c.0,c.1,0));
                         }else if c.3==5&&event[0]!=40{
                             if dispatch::modal_numeric_key(crt,c.0,event[0]){return Ok(command(c.0,c.1,0x300));}
@@ -606,7 +607,7 @@ impl Window {
                             return Ok(None);
                         }
                     }
-                    let hit=controls.iter().rev().find(|c|valid&&matches!(c.3,1|2|4|5|6)&&c.4&&c.2.contains(x,y)&&c.5.contains(x,y));
+                    let hit=controls.iter().rev().find(|c|valid&&matches!(c.3,1|2|4|5|6|7)&&c.4&&c.2.contains(x,y)&&c.5.contains(x,y));
                     if event[3]!=0{
                         self.modal_pressed=hit.map(|c|c.0);
                         if let Some(c)=hit{crt.focused_window=c.0;}
@@ -614,7 +615,7 @@ impl Window {
                         let pressed=self.modal_pressed.take();
                         if let Some(c)=hit.filter(|c|Some(c.0)==pressed){
                             match c.3{
-                                1|6=>return Ok(command(c.0,c.1,0)),
+                                1|6|7=>{if c.3==7{dispatch::modal_auto_radio_select(crt,c.0);}return Ok(command(c.0,c.1,0));}
                                 2=>{let checked=crt.window_button_checks.entry(c.0).or_default();*checked=u32::from(*checked==0);return Ok(command(c.0,c.1,0));}
                                 4=>{self.modal_combo=Some(c.0);return Ok(None);}
                                 5=>{let len=crt.window_text.get(&c.0).map_or(0,|s|s.len());crt.window_edit_selection.insert(c.0,(0,len));return Ok(None);}
