@@ -16,6 +16,9 @@ Image mapper regression module extracted; all ten planned modularization batches
 
 Final remote audit: all 327 tracked source/documentation files at 6a44c1a were read with matching blob IDs; two registration tables exceeded the 500-line target and an extra trailing blank line exceeded the captured-boundary cap. Both registration tables now use ordered, expression-only include arrays (Rust 2021 array iteration; exact tuple text/order preserved), and the blank line was removed. The two approved exceptions remain 875 and 565 lines. Static include-path checks passed; local compile, tests and FPS validation remain pending.
 
+## 195E provider trace
+Opt-in RECOIL_WARNING_AUDIO_TRACE correlates duplicate storage, accepted volume and Play state (PCM length, cursor, focus and flags). Diagnostics only; no root cause confirmed. Local compilation and playback pending.
+
 ## Resume order
 - User requested repository-wide mechanical modularization before resuming P2; no local AI until P2 completion.
 - See ../../AGENTS.md, ../docs/NATIVE_MODULE_MAP.md and ../docs/REFACTOR_BACKLOG.md. No gameplay/ABI/provider behavior changes during refactors.
