@@ -1,0 +1,89 @@
+# Recoil native i686 development requirements
+# This is a system/toolchain manifest, NOT a pip requirements file.
+# Cargo.lock pins Rust dependencies; Python audit tools use the standard library.
+# Target: x86_64 Linux host -> i686-unknown-linux-gnu (CachyOS/Arch).
+# See runtime/build.rs and runtime/tools/play_recoil.fish for feature wiring.
+#
+# 1. HOST TOOLS (user installs; local agents must not use sudo)
+#    Rust/Cargo via the existing Rust toolchain; rustfmt; i686 Rust stdlib.
+#    GCC (C and C++), binutils/ar, GCC/libc 32-bit development support,
+#    pkg-config, Fish, Python 3, Git, file, make, curl, tar, gzip, coreutils.
+#    On CachyOS/Arch with multilib enabled, check package availability:
+#      pacman -Si gcc binutils lib32-glibc lib32-gcc-libs pkgconf fish python git file make curl tar gzip coreutils
+#    On an up-to-date system:
+#      sudo pacman -S --needed gcc binutils lib32-glibc lib32-gcc-libs pkgconf fish python git file make curl tar gzip coreutils
+#    If system packages require an upgrade, use a normal full pacman -Syu
+#    (review the transaction; never mix old/new package databases).
+#    For a rustup-managed toolchain:
+#      rustup target add i686-unknown-linux-gnu
+#      rustup component add rustfmt
+#    Otherwise supply equivalent target stdlib with your Rust distribution.
+#
+# 2. BASELINE INTERACTIVE (required)
+#    SDL2: i686 library + matching headers + sdl2.pc.
+#    Required by feature interactive -> runtime/src/window.c. Direct C FFI;
+#    there is no Rust sdl2 crate. Host x86_64 libSDL2.so cannot satisfy this.
+#    SDL2 also provides the existing audio queue, input and window front end.
+#    Prefer an already installed, verified i686 SDL2. If unavailable
+#    (as on Pauline's observed repositories), build official SDL2 source
+#    into the existing user-local prefix:
+#      $HOME/.local/recoil-deps32/lib
+#      $HOME/.local/recoil-deps32/lib/pkgconfig
+#    Install desktop/audio development libraries first (check availability):
+#      sudo pacman -S --needed lib32-libx11 lib32-libxext lib32-libxrandr lib32-libxcursor lib32-libxi lib32-libxfixes lib32-alsa-lib lib32-libpulse
+#    Optional other SDL backends may require additional matching i686 deps.
+#    SDL2 on KDE can use X11/XWayland; test actual window/audio operation.
+#    Verified upstream source version selected for repeatable local builds:
+#      https://www.libsdl.org/release/SDL2-2.32.10.tar.gz
+#      SHA256 5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165
+#    Digest corroborated by Buildroot's SDL2 2.32.10 hash update:
+#      https://lists.buildroot.org/pipermail/buildroot/2025-September/787331.html
+#    From repo root:
+#      fish runtime/tools/native_deps.fish --setup
+#    The helper uses a checksum-verified source archive, gcc -m32, a private
+#    prefix and a real 32-bit link/load check. It never installs system packages.
+#
+# 3. HARDWARE AND FONT FEATURES
+#    d3d2-gpu-test: i686 EGL + GLESv2 libraries, headers and .pc files.
+#    system-fonts (optional): i686 fontconfig + freetype2 and local fonts.
+#    On CachyOS/Arch:
+#      sudo pacman -S --needed lib32-libglvnd lib32-fontconfig lib32-freetype2
+#    Hardware rendering also needs a matching installed 32-bit GL driver.
+#    On Pauline (NVIDIA), check:
+#      pacman -Q nvidia-utils lib32-nvidia-utils
+#    If missing, install lib32-nvidia-utils only when its required NVIDIA
+#    userspace version matches the installed driver; review pacman's proposal.
+#    For other GPUs, choose the matching distro driver (e.g. lib32-mesa).
+#    Do not replace host drivers, change graphics architecture, or ship fonts.
+#
+# 4. BUILD AND VALIDATION
+#    From repo root:
+#      python3 runtime/tools/audit_source_sizes.py --check
+#      fish runtime/tools/native_deps.fish --check
+#      fish runtime/tools/native_deps.fish --test --no-run
+#      fish runtime/tools/native_deps.fish --test -- --test-threads=1
+#      fish runtime/tools/native_deps.fish --test-hardware --no-run
+#    --test uses interactive,d3d2-prototype; --test-hardware uses
+#    interactive,d3d2-gpu-test and adds system-fonts if both font .pc files exist.
+#    These commands use an isolated target directory to avoid stale host-link
+#    metadata from previous Cargo builds. Do not mix 64-bit pkg-config paths.
+#    Headless only (NOT a substitute for baseline interactive validation):
+#      cargo test --locked --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu --features d3d2-prototype
+#    For gameplay, the existing play_recoil.fish launcher discovers the
+#    private prefix. Use --setup with the local original game and PE32 DLLs.
+#
+# 5. OPTIONAL RESEARCH/DIAGNOSTICS
+#    GDB, objdump/readelf (binutils), ripgrep, Ghidra, Wine with PE32 support,
+#    i686-w64-mingw32-gcc only for runtime/tools/native_recoil.fish --probe.
+#    No AI model/backend, Node.js, proprietary SDK, pip package or retail
+#    binary is required to compile the native runtime.
+#
+# 6. USER-SUPPLIED GAME FILES (gameplay only)
+#    Legally acquired installed game (Recoil.exe and associated assets),
+#    compatible local PE32 MFC42.DLL and MSVCRT.DLL; any additional codec
+#    files only from authorized installation. See launcher --help and
+#    runtime/docs/RETAIL_RUNTIME_BUNDLE.md. Do not bundle or download retail
+#    binaries/assets, bypass ownership checks or alter the installed game.
+#
+# Scope: derived from current repo feature/build wiring; package availability
+# and the SDL source build must still be validated on Pauline.

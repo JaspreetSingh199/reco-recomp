@@ -35,17 +35,22 @@ User authorized independent P1 reverse engineering while remaining P2 evidence b
 198A/B/D static mapping: frame dispatcher, callback traversal, raw/scaled clocks and representative delta consumers. The 125 ms clamp limits delta, not FPS. Fixed-per-call HUD telemetry is not proof of fixed-step gameplay. See [198 evidence](runtime/docs/P1_TIMING_FOUNDATION.md); no runtime changes or implementation percentage movement. Next: 199 handling identity mapping. Keep new research in focused files under the 500-line modularization target.
 
 ## Resume order
-- User requested repository-wide mechanical modularization before resuming P2; no local AI until P2 completion.
+- P2 first; local Pi/Qwen may perform baseline validation and actionable P2 work. Keep P1 paused until user resumes it.
 - See AGENTS.md, runtime/docs/NATIVE_MODULE_MAP.md and runtime/docs/REFACTOR_BACKLOG.md. No gameplay/ABI/provider behavior changes during refactors.
 - Then resume warning audio provider comparison (195E research label; checklist 195B–D remain open). Existing 195B snapshot diagnostic commit 446f2d8. Compare DuplicateSoundBuffer, GetStatus, SetCurrentPosition, SetVolume, Play and Stop against the observed retail call sites. Static research in chat mapped backend dispatch 49fa10, DirectSound instance selection 49f830, DuplicateSoundBuffer call 49f8f9, status 49fc0a, volume 49fc69, cursor 49fc77, Play 49fcc7. A non-null instance return is not proof of playback; no root cause or fix confirmed.
 - Remaining SEH nonlocal/nested/collided transfer requires safe host-frame architecture and evidence. Owner drawing requires actual callbacks (not present in seven inspected codec standard dialog templates); configuration/About and dynamic codec dependencies need local trace. 190–195 require verified retail behavior fixtures. No speculative simulation patches.
 - Detailed checklist: [P2](runtime/docs/P2_CHECKLIST.md), [P1](runtime/docs/P1_CHECKLIST.md). Historical references remain in archives, not active instructions.
 
+## Local build prerequisites (Pauline)
+See [requirements.txt](requirements.txt) for the i686 toolchain, SDL2, EGL/GLES and optional font dependencies. Pi reported the local audit passed; its one-line modal.rs syntax repair is local (not included in this dependency commit). Interactive linking was blocked by missing i686 SDL2; multilib is enabled but no lib32-sdl2 package was listed. The private-prefix setup helper builds checksum-verified upstream SDL2 from source when needed. Run setup/check before the first interactive test; no unverified build success claimed. Keep agent sudo prohibited, and ask the owner to install system packages.
+
 ## Local validation
 ```fish
 git pull --ff-only origin work/native-x86
 python3 runtime/tools/audit_source_sizes.py --check
-cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu --features interactive,d3d2-prototype --no-run
+fish runtime/tools/native_deps.fish --check
+fish runtime/tools/native_deps.fish --test --no-run
+fish runtime/tools/native_deps.fish --test -- --test-threads=1
 env RECOIL_WARNING_AUDIO_TRACE=1 fish runtime/tools/play_recoil.fish --frontend --hardware
 ```
 Use existing i686 dependencies. Collect WARNING_AUDIO_SNAPSHOT, RETAIL_WARNING, NATIVE_SEH_UNWIND_REQUEST and actual codec playback evidence as relevant. No fresh build or gameplay validation claimed.

@@ -10,6 +10,10 @@ fish runtime/tools/play_recoil.fish --configure --fullscreen --fps 60 --audio --
 
 Use `--no-audio`, `--fps 0`, `--windowed`, `--software` or `--hardware` for one-shot overrides. `--native-probe` is headless. The window resolution only changes host presentation dimensions. The interpreter and its execution tools are retired here; historical instructions below refer to the preserved research branch `work/discovery-shadow`. See NEXT_CHAT_PROMPT.md and runtime/discovery/SHADOW_HANDOFF.md for current validation status.
 
+## Native build prerequisites
+
+See [requirements.txt](../requirements.txt). On Arch/CachyOS, `fish runtime/tools/native_deps.fish --setup` checks or provisions the private i686 SDL2 prefix; `--check`, `--test --no-run` and `--test` use the same 32-bit library selection. System packages must be provisioned separately by the owner. Hardware builds also need EGL/GLESv2; fonts are optional.
+
 ## Historical archive (read targeted parts only)
 
 Original content is preserved in order, with original line ranges. Historical relative links refer to their original document location.

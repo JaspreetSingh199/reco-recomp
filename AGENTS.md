@@ -16,7 +16,7 @@ Feature freeze: finish and validate existing P2, then P1. Preserve P0. No new fe
 
 ## Validation and evidence
 
-- Use existing Cargo manifest, target, feature flags and commands from handoffs; inspect actual configuration before running. Run cargo fmt checks, applicable cargo tests and native i686 build. Use runtime/tools/play_recoil.fish for native gameplay and --native-probe for headless diagnostics as documented.
+- Check root requirements.txt and use runtime/tools/native_deps.fish --check before interactive i686 builds; use its --test/--test-hardware actions for architecture-correct dependency selection. Missing system packages must be installed by the owner, never with agent sudo. Use existing Cargo manifest, target, feature flags and commands from handoffs; inspect actual configuration before running. Run cargo fmt checks, applicable cargo tests and native i686 build. Use runtime/tools/play_recoil.fish for native gameplay and --native-probe for headless diagnostics as documented.
 - Never fabricate successful execution, addresses, guest return values, test results or progress. Never suppress failures or change guest state to make tests pass.
 - Do not abandon live Rust host frames for nonlocal SEH transfer. Require verified codec callbacks and retail routine mappings/behavioral fixtures before implementing corresponding fixes. Do not invent physics changes or balance adjustments.
 - Keep existing native gameplay, shared Windows/graphics/input/audio providers, cooperative scheduler, original resolutions, software rendering and performance intact. Interpreter research branch is read-only.
