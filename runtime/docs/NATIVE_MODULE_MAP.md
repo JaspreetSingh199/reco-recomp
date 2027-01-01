@@ -1,0 +1,38 @@
+# Native memory source layout
+
+This is a source-only mechanical decomposition of `runtime/src/native_memory.rs` at 6a31808344809f305fdb3b439ab267453c080346. No P2/P1 implementation milestone is advanced by this refactor.
+
+## Navigation
+
+| Concern | Source under runtime/src/native_memory/ |
+|---|---|
+| Checked guest memory, module wiring | ../native_memory.rs |
+| Existing Linux i686 live module | live.rs |
+| Mapping and guest I/O | live/live_impl/{mapping,image_mapping}.rs, live/guest_io.rs |
+| Retail patch providers | live/live_impl/ (movie guards, timing/audio, HUD/menu geometry) |
+| Native assembly template blocks | live/asm_*.rs |
+| Live memory regressions | live/regression_*.rs |
+| Provider registration and thunk metadata | provider_thunks.rs |
+| Pending native SEH request and same-stack validation | pending_unwind.rs |
+| Thread and fiber state, movie clock state | thread_state.rs |
+| Dispatcher state | dispatch_impl.rs |
+| Native dispatcher methods | dispatch/{startup,admission,com_seh,codec_registry_mapping,audio_movie,sync,boundary}.rs |
+| Existing bridge module wiring | bridge.rs |
+| Callbacks, modal/VfW, frontend, window, SEH, fibers and entry | bridge/*.rs |
+| TEB and PEB allocation | teb.rs |
+| RN32 image mapping | rn32.rs |
+| Synthetic provider and execution regressions | *tests.rs |
+| HUD image helper and tests | hud_image.rs |
+
+The four original inline modules are now normal external modules with the original visibility and cfg attributes. Further files are included at the original lexical module scope deliberately: private types, methods, imports, test paths, assembly order and parent/sibling access are preserved without broadening visibility. Inherent impls are split only between complete associated items; cfg attributes are duplicated where necessary. Do not create nested module wrappers around these include fragments without reviewing Rust visibility and test paths.
+
+## Validation
+
+- Programmatic source round-trip: reinsert extracted modules and included fragments, join the split inherent impls, and recover the exact original 726,004-character source. Passed prior to commit. This verifies mechanical movement, not Rust compilation or runtime behavior.
+- Local native build and regression validation still required. Use the existing target/features:
+  `cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu --features interactive,d3d2-prototype --no-run`
+  then `cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu --features interactive,d3d2-prototype native_memory -- --test-threads=1`.
+- Also validate the documented headless/default configuration and gameplay before declaring the refactor behaviorally verified. Local agent reported baseline LiveMemory scope errors and a window_screen_origin feature-gating issue; not independently compiled here, and not modified by this mechanical batch.
+- Resume 185F in pending_unwind.rs and bridge/entry.rs. Do not abandon live Rust host frames or alter the nonlocal-transfer evidence gate.
+
+Preservation compatibility runtime only; user supplies legitimate installation. No retail binary/asset distribution, ownership bypass or licensing change.

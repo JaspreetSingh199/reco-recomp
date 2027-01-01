@@ -4810,3 +4810,8 @@ Batches 183 (7f9dc00) and 184 (2db7d9a) add empty/malformed unwind regression so
 
 
 185E source complete for existing same-stack pending unwind: 14c21731e48b7f78aa599291bb7d7753b04c0644 validates capture and resume bounds against active TEB, checked arithmetic, alignment and context ESP. Regression pending_native_unwind_checks_stack_bounds. Future nonlocal destination stacks need additional validation when implemented. No compilation/tests. P2 83.3%, P1 0%. Next 185F.
+
+
+## 2027-01-01 — Native source modularization (source-only)
+
+User requested mechanical modularization before continuing functional P2/P1 work. On work/native-x86 from 6a31808344809f305fdb3b439ab267453c080346, native_memory.rs is reduced from 15,680 to 248 lines. Existing tests/live/bridge/teb modules retain their paths, visibility and cfg gates; same-scope include fragments separate assembly, mapping/patches, dispatch, SEH, fibers, callbacks and regression groups. Split inherent impls duplicate only the original wrapper/cfg. Programmatic recursive source reconstruction exactly matches the original; no local Rust compiler available, no compilation/tests/gameplay or CI run. See runtime/docs/NATIVE_MODULE_MAP.md for the source map and local validation commands. No changes to P0/P1/P2 status (P0 recorded 100%, P1 0%, P2 10/12 = 83.3%); 185F remains next, now in native_memory/pending_unwind.rs and native_memory/bridge/entry.rs. Resolve reported baseline compiler errors in a separate batch. Preserve the existing providers, software rendering, native performance and evidence gates. Local pi worktree changes were not part of the remote baseline; do not assume they have been integrated. No retail assets or binaries bundled.

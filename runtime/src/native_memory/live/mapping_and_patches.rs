@@ -1,0 +1,9 @@
+include!("live_impl/mapping.rs");
+include!("live_impl/movie_init_output.rs");
+include!("live_impl/timing_palette_audio.rs");
+include!("live_impl/retail_guard_patches.rs");
+include!("live_impl/font_ui_groups.rs");
+include!("live_impl/menu_geometry.rs");
+include!("live_impl/sensor_shield_timer.rs");
+include!("live_impl/hud_resolution.rs");
+include!("live_impl/image_mapping.rs");
