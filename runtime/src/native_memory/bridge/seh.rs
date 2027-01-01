@@ -145,11 +145,12 @@
     unsafe fn unwind_exception(p:*mut NativeDispatch,teb:u32,target:u32,record_ptr:u32,context:Vec<u8>,chain:Vec<(u32,u32)>,value:u32)->Result<u32,String>{
         if context.len()!=716{return Err("invalid native unwind context".into());}
         eprintln!("NATIVE_SEH_UNWIND target={target:08x} teb={teb:08x} eip={:08x} esp={:08x} frames={}", u32::from_le_bytes(context[184..188].try_into().unwrap()), u32::from_le_bytes(context[196..200].try_into().unwrap()), chain.len());
-        let scratch={
+        let (scratch,target_registration)={
             let d=unsafe{&mut *p};
             if d.seh_search_active||d.active_teb!=Some(teb){return Err("native unwind no longer active".into());}
             if d.seh_unwind_prefix(teb,target)?!=chain{return Err("native unwind registration snapshot changed".into());}
-            d.memory.allocate(80+716+4)?
+            let target_registration=d.memory.read_bytes(target,8)?;
+            (d.memory.allocate(80+716+4)?,target_registration)
         };
         let result=(||{
             let r=if record_ptr==0{scratch}else{record_ptr};
@@ -188,6 +189,9 @@
                 if disposition!=1||d.active_teb!=Some(teb)||d.memory.read_u32(teb)?!=frame||
                     d.memory.read_u32(frame)?!=next||d.memory.read_u32(frame+4)?!=handler||d.memory.read_bytes(c,context.len())?!=context{
                     return Err("native collided/nested or modified-context unwind unsupported".into());
+                }
+                if d.memory.read_bytes(target,8)?!=target_registration{
+                    return Err("native unwind target registration changed".into());
                 }
                 d.memory.write_u32(teb,next)?;
             }
@@ -497,4 +501,32 @@
         assert_eq!(result.unwrap_err(),"noncontinuable exception cannot resume");
         assert!(!d.seh_search_active);
         assert_eq!(d.memory.read_u32(teb).unwrap(),stack);
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn native_unwind_rejects_modified_target_registration(){
+        let mut d=NativeDispatch::new(crate::dispatch::GuestCallRegistry::new());
+        let teb=d.memory.allocate(4096).unwrap();
+        let stack=d.memory.allocate(4096).unwrap();
+        let target=stack+8;
+        let normal=d.memory.map_thunks(&[0xb8,1,0,0,0,0xc3]).unwrap();
+        let mut code=vec![0xc7,0x05];
+        code.extend((target+4).to_le_bytes());
+        code.extend(0u32.to_le_bytes());
+        code.extend([0xb8,1,0,0,0,0xc3]);
+        let handler=d.memory.map_thunks(&code).unwrap();
+        d.active_teb=Some(teb);
+        d.memory.write_u32(teb,stack).unwrap();
+        d.memory.write_u32(teb+4,stack+4096).unwrap();
+        d.memory.write_u32(teb+8,stack).unwrap();
+        d.memory.write_u32(stack,target).unwrap();
+        d.memory.write_u32(stack+4,handler).unwrap();
+        d.memory.write_u32(target,u32::MAX).unwrap();
+        d.memory.write_u32(target+4,normal).unwrap();
+        let chain=d.seh_unwind_prefix(teb,target).unwrap();
+        let error=unsafe{unwind_exception(&mut d,teb,target,0,vec![0;716],chain,0)}.unwrap_err();
+        assert_eq!(error,"native unwind target registration changed");
+        assert_eq!(d.memory.read_u32(teb).unwrap(),stack);
+        assert!(!d.seh_search_active);
     }
