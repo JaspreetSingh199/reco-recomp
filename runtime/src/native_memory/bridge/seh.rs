@@ -99,8 +99,13 @@
         })();
         let d=unsafe{&mut *p};
         d.seh_search_active=false;
-        d.memory.free(scratch)?;
-        result
+        let cleanup=d.memory.free(scratch);
+        match (result,cleanup){
+            (Ok(value),Ok(_))=>Ok(value),
+            (Err(error),Ok(_))=>Err(error),
+            (Ok(_),Err(error))=>Err(error),
+            (Err(error),Err(cleanup))=>Err(format!("{error}; SEH scratch cleanup failed: {cleanup}")),
+        }
     }
     // Targeted x86 unwind with the caller's original stack/context preserved.
     // The registration at target remains installed; only completed frames are
@@ -176,8 +181,13 @@
         })();
         let d=unsafe{&mut *p};
         d.seh_search_active=false;
-        d.memory.free(scratch)?;
-        result
+        let cleanup=d.memory.free(scratch);
+        match (result,cleanup){
+            (Ok(value),Ok(_))=>Ok(value),
+            (Err(error),Ok(_))=>Err(error),
+            (Ok(_),Err(error))=>Err(error),
+            (Err(error),Err(cleanup))=>Err(format!("{error}; SEH scratch cleanup failed: {cleanup}")),
+        }
     }
     #[cfg(test)]
     #[test]
