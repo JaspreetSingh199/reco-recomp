@@ -68,6 +68,9 @@
         let (scratch,teb)={
             let d=unsafe{&mut *p};
             if d.seh_search_active{return Err("nested native SEH search unsupported".into());}
+            if d.active_teb.map(|t|d.seh_chain(t)).transpose()?.unwrap_or_default()!=chain{
+                return Err("native SEH search registration snapshot changed".into());
+            }
             // Use one owned allocation; failure cannot strand partial
             // scratch mappings or leave the search flag permanently set.
             let scratch=d.memory.allocate(80+716+4)?;
@@ -417,4 +420,30 @@
             assert_ne!(scratch,0);
             assert!(d.memory.allocation_size(scratch).is_err());
         }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn native_seh_search_rejects_stale_snapshot_before_callback(){
+        let mut d=NativeDispatch::new(crate::dispatch::GuestCallRegistry::new());
+        let teb=d.memory.allocate(4096).unwrap();
+        let stack=d.memory.allocate(4096).unwrap();
+        let marker=stack+16;
+        let mut code=vec![0xc7,0x05];
+        code.extend(marker.to_le_bytes());
+        code.extend([1,0,0,0,0x31,0xc0,0xc3]);
+        let stale=d.memory.map_thunks(&code).unwrap();
+        let current=d.memory.map_thunks(&[0xb8,1,0,0,0,0xc3]).unwrap();
+        d.active_teb=Some(teb);
+        d.memory.write_u32(teb,stack).unwrap();
+        d.memory.write_u32(teb+4,stack+4096).unwrap();
+        d.memory.write_u32(teb+8,stack).unwrap();
+        d.memory.write_u32(stack,u32::MAX).unwrap();
+        d.memory.write_u32(stack+4,current).unwrap();
+        d.memory.write_u32(marker,0).unwrap();
+        let error=unsafe{search_exception(&mut d,[0;20],vec![0;716],vec![(stack,stale)])}.unwrap_err();
+        assert!(error.contains("snapshot changed"));
+        assert_eq!(d.memory.read_u32(marker).unwrap(),0);
+        assert_eq!(d.memory.read_u32(teb).unwrap(),stack);
+        assert!(!d.seh_search_active);
     }
