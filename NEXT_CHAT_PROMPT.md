@@ -5891,3 +5891,7 @@ Actual objdump and PE data mapping of supplied executable SHA256 22423e0bb090b6b
 
 ### P2 195B warning playback gates
 Direct objdump of supplied Recoil.exe: 49f960 returns zero if 56b2a4,56b2a0 or ECX is zero. Resource type [ecx]==1 dispatches 4a5230 -> 4a5250; otherwise 49fcf0 repeats gates, requires [ecx+0c]&8 at 49fd1d, resets +30 and multiplies resource gain +10 by *[56b3c4] and requested gain before 49fa10. Global writers: 4a12d5 sets 56b2a0=1; 4a12e1,4a148b,4a1fbc,4a1ff3 write 56b2a4. Type1 path checks global 56b420 and calls 4a5350 if zero; checks resource+0c and lookup 48cbd0 before proceeding. Next trace warning handles, resource type/flags, both globals and effective gain at actual playback; no verified silence cause yet. No runtime changes/tests, P2 unchanged.
+
+
+### 195B warning playback gates
+Direct objdump of supplied Recoil.exe: 49f960 returns zero if 56b2a4,56b2a0 or ECX is zero. Type [ECX]==1 dispatches 4a5230 then 4a5250; other types dispatch 49fcf0, which repeats gates and requires bit8 in byte [ECX+c] at 49fd1d. Gain at 49fd29–49fd40 is [ECX+10] * *[56b3c4] * requested gain, then calls 49fa10. Type1 path can reject at 4a5285 following 48cbd0 lookup. Global writers 4a12d5 (56b2a0=1), 4a12e1/4a148b/4a1fbc/4a1ff3 (56b2a4). Trace warning handle type, flags, globals, gain and downstream return before fixing; actual silence cause not established. No runtime changes/tests; P2 unchanged.
