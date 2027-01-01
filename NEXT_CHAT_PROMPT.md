@@ -5895,3 +5895,7 @@ Direct objdump of supplied Recoil.exe: 49f960 returns zero if 56b2a4,56b2a0 or E
 
 ### 195B warning playback gates
 Direct objdump of supplied Recoil.exe: 49f960 returns zero if 56b2a4,56b2a0 or ECX is zero. Type [ECX]==1 dispatches 4a5230 then 4a5250; other types dispatch 49fcf0, which repeats gates and requires bit8 in byte [ECX+c] at 49fd1d. Gain at 49fd29–49fd40 is [ECX+10] * *[56b3c4] * requested gain, then calls 49fa10. Type1 path can reject at 4a5285 following 48cbd0 lookup. Global writers 4a12d5 (56b2a0=1), 4a12e1/4a148b/4a1fbc/4a1ff3 (56b2a4). Trace warning handle type, flags, globals, gain and downstream return before fixing; actual silence cause not established. No runtime changes/tests; P2 unchanged.
+
+
+### 195B diagnostic checkpoint
+446f2d8 extends existing RECOIL_WARNING_AUDIO_TRACE snapshots with low-byte flags and estimated source*master gain for non-type-1 objects (requested gain 1 at mapped warning sites). This is a snapshot, not actual playback return or buffer telemetry. Run existing hardware frontend with RECOIL_WARNING_AUDIO_TRACE=1 and reproduce warnings; collect WARNING_AUDIO_SNAPSHOT and RETAIL_WARNING. No compile/tests executed; no root cause established. P2 unchanged.
