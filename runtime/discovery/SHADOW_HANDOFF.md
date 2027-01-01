@@ -4848,3 +4848,7 @@ Local validation (from repository root, using installed i686 dependencies): carg
 
 
 186E cleanup source and focused regression completed in a77cdd93a87702364825e8418be29925acca2c21. Shared finish_seh_cleanup covers both search and unwind; native_seh_cleanup_preserves_both_failures exercises all four result combinations. Local compilation and execution pending; no claim of general nonlocal unwind support. P2 package completion unchanged at 83.3%.
+
+
+### P2 SEH checkpoint — 2027-01-01
+264f4b7 checks active TEB at unwind completion; 005a60a rejects stale search snapshots before callbacks. Added native_seh_search_rejects_stale_snapshot_before_callback and native_unwind_rejects_invalid_caller_records_before_unlink. Source and regression fixtures only; local i686 execution pending. Run focused native_seh_search and native_unwind tests with existing native features. General nonlocal/nested/collided unwind remains unsupported; P2 package count unchanged. Modularization policy in AGENTS.md (4c1d800). Continue independent actionable P2 work, not speculative retail fixes.
