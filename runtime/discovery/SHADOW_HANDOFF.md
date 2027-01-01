@@ -4,7 +4,7 @@ Baseline before documentation modularization: `1cf52bed0c3fd8af4bcbbf29458b6cb45
 Branch `work/native-x86` only. P0 recorded implementation 100%; P1 0%; P2 10/12 (83.3%). Implementation is not validation.
 
 ## Modularization checkpoint
-M2 first slice: dispatch wiring only, 46 same-scope fragments; registry invoke match still oversized. Source round-trip passed; native build/test pending.
+M2 first slice: dispatch wiring only, 46 same-scope fragments; registry invoke match still oversized. Source round-trip passed; native build/test pending. M3: D3D2 split into 15 fragments (32-line root, max 499 lines); exact source reassembly passed, local validation pending.
 
 ## Resume order
 - User requested repository-wide mechanical modularization before resuming P2; no local AI until P2 completion.

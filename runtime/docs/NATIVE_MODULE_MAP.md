@@ -40,3 +40,7 @@ Preservation compatibility runtime only; user supplies legitimate installation. 
 ## Shared dispatch layout (M2 first slice)
 
 `runtime/src/dispatch_discovery.rs` now contains original imports, the audio child module and include wiring only. Fragments under `runtime/src/dispatch_discovery/` are included at their original lexical scope. Provider definitions and helpers: providers_01–17; call registry: registry_01; bootstrap registration: registration_01–05; original tests: tests_01–16 and injected_tests_01–07. Test module paths, visibility and item order retained. The 7,709-line registry implementation includes the indivisible invoke_with_io match and still needs a follow-up refactor. No behavior changes in this slice; exact source reconstruction passed, compilation pending.
+
+## D3D2 (M3)
+
+`runtime/src/d3d2.rs` is 32 lines of original header and include wiring. 15 same-scope fragments under `runtime/src/d3d2/` preserve renderer, registry, adapter, texture, readback, CPU regressions and cfg-gated GPU tests. Largest fragment 499 lines. Exact source reassembly passed; compile and gameplay validation pending.
