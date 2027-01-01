@@ -243,6 +243,7 @@ impl AudioState{
         b.refs=1;b.playing=false;b.looping=false;b.cursor=0.0;b.lock=None;
         self.data.get_mut(&b.storage).unwrap().refs+=1;
         self.devices.get_mut(&owner).unwrap().children+=1;
+        if std::env::var_os("RECOIL_WARNING_AUDIO_TRACE").is_some(){eprintln!("DSOUND_DUPLICATE source={source:#x} id={p:#x} storage={:#x} volume={}",b.storage,b.volume);}
         self.buffers.insert(p,b);Ok(OK)
     }
     pub(super) fn buffer(&mut self,io:&mut dyn GuestIo,index:u8,a:&[u32])->Result<u32,String>{
@@ -284,6 +285,7 @@ impl AudioState{
                 if b.cursor>=f64::from(len)/b.format.align() as f64{b.cursor=0.0;}
                 if !b.playing {self.playback_starts.insert(p,self.mixed_host_frames);}
                 b.playing=true;
+                if std::env::var_os("RECOIL_WARNING_AUDIO_TRACE").is_some(){eprintln!("DSOUND_WARNING_PLAY id={p:#x} storage={:#x} bytes={len} volume={} pan={} cursor={} unfocused={} flags={:#x}",b.storage,b.volume,b.pan,b.cursor,self.window_unfocused,b.flags);}
                 if std::env::var_os("RECOIL_AUDIO_TRACE").is_some(){eprintln!("DSOUND_PLAY id={p:#x} loop={} rate={}",b.looping,b.frequency);}
                 Ok(OK)}
             13=>{if len==0||a[1]>=len||a[1] as usize%b.format.align()!=0{return Ok(INVALID);}
@@ -292,7 +294,7 @@ impl AudioState{
                 let Some(f)=Format::read(io,a[1])? else{return Ok(BAD_FORMAT);};
                 b.format=f;b.frequency=f.rate;Ok(OK)}
             15=>{if b.flags&CTRL_VOLUME==0{return Ok(CONTROL_UNAVAILABLE);}
-                let value=a[1] as i32;if !(-10000..=0).contains(&value){return Ok(INVALID);}b.volume=value;Ok(OK)}
+                let value=a[1] as i32;if !(-10000..=0).contains(&value){return Ok(INVALID);}b.volume=value;if std::env::var_os("RECOIL_WARNING_AUDIO_TRACE").is_some(){eprintln!("DSOUND_VOLUME id={p:#x} db={value}");}Ok(OK)}
             16=>{if b.flags&CTRL_PAN==0{return Ok(CONTROL_UNAVAILABLE);}
                 let value=a[1] as i32;if !(-10000..=10000).contains(&value){return Ok(INVALID);}b.pan=value;Ok(OK)}
             17=>{if b.flags&CTRL_FREQ==0{return Ok(CONTROL_UNAVAILABLE);}
