@@ -5851,3 +5851,7 @@ P2 small batch 786d33e086d9ed9354504f562a25f05044f3cde8: queued WM_COMMAND for n
 
 ### P2 target registration checkpoint
 20431ba snapshots target registration bytes and rejects handler modifications before unlinking the current frame. Added native_unwind_rejects_modified_target_registration. This detects mutation, not rollback of guest writes. Local regression execution pending; same-stack restriction and 10/12 package count unchanged.
+
+
+### P2 190/191 timing consumer research
+Verified supplied retail SHA256 22423e0bb090b6be6e10bca10a7c2d851da7e3708c30d27687369d40f93987d0. At 0x4a56d0 raw delta stored 0x56b42c, scaled/capped delta 0x56b424, accumulated raw/scaled 0x56b430/0x56b428. Candidate object-state consumer: 0x4050b5, 0x405119, 0x405142 multiply scaled delta and converge at 0x40514d–0x405153 accumulating [ebx+0x4fc]. Alternate path 0x4050ef–0x4050f8 multiplies integer local by constant without explicit delta. At 0x4053ff–0x40543e scaled delta feeds a coefficient and blend into [ebx+0x4f8]. Object identity and field semantics unverified. Next trace these sites with player movement, EBX identity, delta and before/after fields; compare zero/short intervals. Do not clamp global delta or patch alternate path without evidence. 190A/B partial research, no runtime changes, no tests, P2 unchanged.
