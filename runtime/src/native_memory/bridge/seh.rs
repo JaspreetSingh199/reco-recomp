@@ -105,6 +105,23 @@
     // Targeted x86 unwind with the caller's original stack/context preserved.
     // The registration at target remains installed; only completed frames are
     // unlinked, and nested/collided unwind or unexpected context is fail-closed.
+    // Keep all checked preconditions and the actual consumption in one path,
+    // so regression fixtures exercise the same boundary used by the thunk.
+    unsafe fn complete_pending_unwind(p:*mut NativeDispatch,pending:PendingNativeUnwind)->Result<u32,String>{
+        let teb={
+            let d=unsafe{&*p};
+            let teb=pending.validate_owner(d.active_teb)?;
+            let top=d.memory.read_u32(teb.checked_add(4).ok_or("TEB overflow")?)?;
+            let low=d.memory.read_u32(teb.checked_add(8).ok_or("TEB overflow")?)?;
+            pending.validate_stack(low,top)?;
+            pending.validate_target_ip(&d.memory)?;
+            let current=d.seh_unwind_prefix(teb,pending.request.target)?;
+            pending.validate_registrations(low,top,&current)?;
+            teb
+        };
+        let PendingNativeUnwind{request,context,chain}=pending;
+        unsafe{unwind_exception(p,teb,request.target,request.record_ptr,context,chain,request.value)}
+    }
     unsafe fn unwind_exception(p:*mut NativeDispatch,teb:u32,target:u32,record_ptr:u32,context:Vec<u8>,chain:Vec<(u32,u32)>,value:u32)->Result<u32,String>{
         if context.len()!=716{return Err("invalid native unwind context".into());}
         eprintln!("NATIVE_SEH_UNWIND target={target:08x} teb={teb:08x} eip={:08x} esp={:08x} frames={}", u32::from_le_bytes(context[184..188].try_into().unwrap()), u32::from_le_bytes(context[196..200].try_into().unwrap()), chain.len());
@@ -283,5 +300,57 @@
         // Invalid context must fail without changing the registration chain.
         assert!(unsafe{unwind_exception(p,teb,stack+16,0,vec![0;715],Vec::new(),0)}.is_err());
         assert_eq!(d.memory.read_u32(teb).unwrap(),stack+16);
+        assert!(!d.seh_search_active);
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn pending_native_unwind_boundary_rejects_before_mutation_and_returns_normally(){
+        let mut d=NativeDispatch::new(crate::dispatch::GuestCallRegistry::new());
+        let handler=d.memory.map_thunks(&[0xb8,1,0,0,0,0xc3]).unwrap();
+        let ip=d.memory.map_thunks(&[0xc3]).unwrap();
+        let teb=d.memory.allocate(4096).unwrap();
+        let stack=d.memory.allocate(4096).unwrap();
+        let record=d.memory.allocate(80).unwrap();
+        d.memory.write_bytes(record,&[0;80]).unwrap();
+        let frame=stack+0x100;
+        let first=stack+0x200;
+        let target=stack+0x220;
+        d.active_teb=Some(teb);
+        d.memory.write_u32(teb,first).unwrap();
+        d.memory.write_u32(teb+4,stack+4096).unwrap();
+        d.memory.write_u32(teb+8,stack).unwrap();
+        d.memory.write_u32(first,target).unwrap();
+        d.memory.write_u32(first+4,handler).unwrap();
+        d.memory.write_u32(target,u32::MAX).unwrap();
+        d.memory.write_u32(target+4,handler).unwrap();
+        let make=||{
+            let mut context=vec![0;716];
+            context[184..188].copy_from_slice(&ip.to_le_bytes());
+            context[196..200].copy_from_slice(&(frame+20).to_le_bytes());
+            PendingNativeUnwind{
+                request:NativeUnwindRequest{target,target_ip:ip,record_ptr:record,value:77,caller:ip,stack:frame,teb:Some(teb),search_active:false},
+                context,chain:vec![(first,handler)],
+            }
+        };
+        let p=&mut d as *mut NativeDispatch;
+        for case in 0..5{
+            let mut pending=make();
+            match case{
+                0=>pending.request.teb=Some(teb+4),
+                1=>{pending.request.target_ip=record;pending.request.caller=record;
+                    pending.context[184..188].copy_from_slice(&record.to_le_bytes());},
+                2=>pending.context.truncate(184),
+                3=>pending.chain[0].1=ip,
+                _=>pending.request.search_active=true,
+            }
+            assert!(unsafe{complete_pending_unwind(p,pending)}.is_err());
+            assert_eq!(d.memory.read_u32(teb).unwrap(),first);
+            assert_eq!(d.memory.read_u32(record+4).unwrap(),0);
+            assert!(!d.seh_search_active);
+        }
+        assert_eq!(unsafe{complete_pending_unwind(p,make())}.unwrap(),77);
+        assert_eq!(d.memory.read_u32(teb).unwrap(),target);
+        assert_eq!(d.memory.read_u32(record+4).unwrap(),2);
         assert!(!d.seh_search_active);
     }

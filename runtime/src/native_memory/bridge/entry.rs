@@ -59,20 +59,7 @@
                     publish_seh_resume(unsafe{&mut (*p).memory},capture,frame,&context,&next)?;
                     Ok(0)
                 },
-                NativeBoundaryResult::Unwind(pending)=>{
-                    let teb=pending.validate_owner(unsafe{(&*p).active_teb})?;
-                    {
-                        let d=unsafe{&*p};
-                        let top=d.memory.read_u32(teb.checked_add(4).ok_or("TEB overflow")?)?;
-                        let low=d.memory.read_u32(teb.checked_add(8).ok_or("TEB overflow")?)?;
-                        pending.validate_stack(low,top)?;
-                        pending.validate_target_ip(&d.memory)?;
-                        let current=d.seh_unwind_prefix(teb,pending.request.target)?;
-                        pending.validate_registrations(low,top,&current)?;
-                    }
-                    let PendingNativeUnwind{request,context,chain}=pending;
-                    unsafe{unwind_exception(p,teb,request.target,request.record_ptr,context,chain,request.value)}
-                },
+                NativeBoundaryResult::Unwind(pending)=>unsafe{complete_pending_unwind(p,pending)},
                 NativeBoundaryResult::Sleep(ms)=>{
                     unsafe{wait(p,NativeWait::Sleep(std::time::Instant::now()+std::time::Duration::from_millis(ms.into())),true)}?;
                     Ok(0)
