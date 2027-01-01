@@ -113,7 +113,7 @@
             }
             if !(101..=300).contains(&scale) ||
                 !(matches!((count,anchor),(3,0xd8)|(7,0x388)) && !layouts.contains(&0) ||
-                  matches!((count,anchor),(4,0)|(21,0)) && layouts==[0,0]) {
+                  matches!((count,anchor),(3,0)|(4,0)|(21,0)) && layouts==[0,0]) {
                 return Err("unsupported UI group configuration".into());
             }
             let start=core::ptr::addr_of!(recoil_ui_group_start) as usize;

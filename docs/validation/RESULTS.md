@@ -18,6 +18,8 @@ Remote AVI bounds repair: external RIFF/chunk lengths now reject payloads beyond
 
 Remote V-01 repair: unanchored UI group allocated 720 stack bytes but restored 272 before restoring registers/returning, displacing the return address by 448 bytes. Both return paths now restore 720. Direct invalid-count regression exercises the previously unsafe path without guest allocations. Existing briefing and leaf button tests remain intact. GNU `as --32` assembled both versions; `objdump` confirmed prologue `sub esp,0x2d0`, old tails `0x110/0x2d0`, repaired tails `0x2d0/0x2d0`. Static stack delta 448 → 0. Native execution not available here; run focused tests followed by full suite.
 
+Remote menu-list admission repair: existing production installer and regression request unanchored capacity 3, but the helper accepted only 4 or 21. Admit exactly 3 alongside the existing capacities, with the same zero-layout guard. New parameter regression checks accepted/rejected capacities; existing transactional command-list test remains unchanged. Native run pending.
+
 Binary analysis index V2: generator 5/5 synthetic tests, SQLite integrity and foreign-key checks passed; all prior call-site/API references retained. These are index tests, NOT runtime tests. See [binary index](../knowledge/BINARY_INDEX.md).
 
 For new runs append a small dated record containing actual HEAD, target/features, command/exit, selected/pass/fail/ignored counts, log location, and evidence. For unavailable fixtures explicitly say not run. Archive older result records when this file grows past 100 lines.

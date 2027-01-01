@@ -188,3 +188,13 @@
             assert_eq!(run(&count as *const u32 as u32),0);
         }
     }
+    #[test]
+    fn unanchored_ui_group_accepts_only_supported_capacities(){
+        for count in [3u32,4,21]{
+            assert!(LiveMemory::ui_group_code(200,count,0,[0,0],None).is_ok());
+        }
+        for count in [0u32,1,2,5,20,22]{
+            assert!(LiveMemory::ui_group_code(200,count,0,[0,0],None).is_err());
+        }
+        assert!(LiveMemory::ui_group_code(200,3,0,[1,2],None).is_err());
+    }
