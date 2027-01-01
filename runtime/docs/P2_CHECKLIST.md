@@ -58,7 +58,7 @@ Current phase status: [STATUS](../../docs/state/STATUS.md). Implementation is no
 ### 189 — Codec audit (P2)
 
 - [x] 189A Static imports (recorded batch 180 inventory; local codec validation pending)
-- [ ] 189B Dynamic dependencies
+- [ ] 189B Dynamic dependencies (static candidate inventory linked in [P2 codec evidence](../../docs/knowledge/P2_CODEC_DYNAMIC.md); actual calls pending)
 - [ ] 189C Configuration dialog (standard nested pages, bitmaps and radio input integrated; actual codec validation pending)
 - [ ] 189D About dialog (standard modal source supported; actual codec validation pending)
 - [x] 189E Open/close lifecycle (existing reserve/quarantine source reviewed)

@@ -8,7 +8,7 @@ These are entry points to existing evidence, not new runtime behavior. For a loc
 | Graphics, rendering, HUD, menus | [module map](../../runtime/docs/NATIVE_MODULE_MAP.md), [retail menu resource](../../runtime/docs/RETAIL_MENU_RESOURCE.md), [P0 archive](../archive/INDEX.md) | d3d, hud, menu, surface |
 | Input and controllers | [P1 checklist](../../runtime/docs/P1_CHECKLIST.md) | dinput, input, joystick |
 | Audio and warnings | [P2 195](../../runtime/docs/P2_CHECKLIST.md), [blockers](../state/BLOCKERS.md) | audio, sound, warning |
-| Video and codecs | [P2 189](../../runtime/docs/P2_CHECKLIST.md), [blockers](../state/BLOCKERS.md) | avi, codec, indeo, vfw |
+| Video and codecs | [P2 189](../../runtime/docs/P2_CHECKLIST.md), [dynamic dependency candidates](P2_CODEC_DYNAMIC.md), [blockers](../state/BLOCKERS.md) | avi, codec, indeo, vfw |
 | Vehicles, physics, collision | [P1 199 onward](../../runtime/docs/P1_CHECKLIST.md), [P2 190–194](../../runtime/docs/P2_CHECKLIST.md) | vehicle, physics, collision |
 | Weapons, AI, scripting | [P1 checklist](../../runtime/docs/P1_CHECKLIST.md) | weapon, ai, script |
 | Camera / projection | [196 projection](../../runtime/docs/P1_CAMERA_PROJECTION.md), [197 secondary camera](../../runtime/docs/P1_SECONDARY_CAMERAS.md) | camera, projection, sensor |
