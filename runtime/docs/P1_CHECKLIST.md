@@ -15,15 +15,17 @@ Evidence: [196 camera projection](P1_CAMERA_PROJECTION.md). 196E–H remain open
 
 ### 197 — Secondary cameras (P1)
 
-- [ ] 197A Map rear view
-- [ ] 197B Correct rear aspect
-- [ ] 197C Map targeting camera
+- [x] 197A Rear-view scope audit (documented inset is Target Window, not separate rear view)
+- [ ] 197B Correct rear aspect (not applicable absent contrary evidence; no implementation)
+- [ ] 197C Map targeting camera (rectangle/overlay path mapped; node identity outstanding)
 - [ ] 197D Correct targeting aspect
 - [ ] 197E Crosshair alignment
-- [ ] 197F Scripted cameras
+- [x] 197F Scripted cameras (static command dispatch, argument units and window binding)
 - [ ] 197G Map minimap XY
 - [ ] 197H Correct map scaling
 - [ ] 197I Regression
+
+Evidence: [197 secondary camera research](P1_SECONDARY_CAMERAS.md). No runtime changes; map XY and targeting-camera identity remain open.
 
 ### 198 — Timing foundation (P1)
 

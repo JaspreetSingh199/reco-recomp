@@ -28,6 +28,9 @@ Exact in-flight frame request is retained until completion; a mismatched/duplica
 ## P1 196A–D static projection mapping
 User authorized independent P1 reverse engineering while remaining P2 evidence blockers await Pauline. Verified constructor, angle and zoom fields, aspect callers and frustum path in the supplied PE. See [camera projection evidence](../docs/P1_CAMERA_PROJECTION.md). No runtime patch or implementation percentage change; 196E–H and live camera identification remain open. Pauline has the original ISO, installed game and Wine files; local diagnostics may use these without distributing them. Local compilation and runtime comparison pending.
 
+## P1 197 secondary camera research
+197A scope audit: prior manual/config evidence identifies Target Window, not independent rear view; no separate camera feature added. 197F script command dispatch mapped; CameraSetFOV inputs are degrees and converted to radians, activation/window/world and clip setters identified. 197C/E partial: SENSOR active/full rectangles, margin clamp, two virtual render wrappers and primary camera1 binding mapped; secondary camera node and minimap world transform remain unverified. See [197 evidence](../docs/P1_SECONDARY_CAMERAS.md). No implementation percentage change. Next independent static research: 198 timing entry/elapsed sources.
+
 ## Resume order
 - User requested repository-wide mechanical modularization before resuming P2; no local AI until P2 completion.
 - See ../../AGENTS.md, ../docs/NATIVE_MODULE_MAP.md and ../docs/REFACTOR_BACKLOG.md. No gameplay/ABI/provider behavior changes during refactors.
