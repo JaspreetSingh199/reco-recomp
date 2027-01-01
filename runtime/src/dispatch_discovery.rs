@@ -1334,10 +1334,49 @@ pub(crate) fn modal_paint_callback(crt:&mut CrtState,hwnd:u32)->Option<u32>{
         None
     } else {Some(target)}
 }
+// Follow real child links only: an owned popup is not a child client.
+pub(crate) fn modal_window_belongs_to(crt:&CrtState,root:u32,mut hwnd:u32)->bool{
+    for _ in 0..=crt.window_proc.len(){
+        if !crt.window_proc.contains_key(&hwnd){return false;}
+        if hwnd==root{return true;}
+        if crt.window_style.get(&hwnd).copied().unwrap_or(0)&0x4000_0000==0{return false;}
+        let Some(&parent)=crt.window_parent.get(&hwnd) else{return false;};
+        hwnd=parent;
+    }
+    false
+}
 fn modal_owns_window(crt: &CrtState, hwnd: u32) -> bool {
-    crt.window_proc.contains_key(&hwnd) &&
-        crt.modal_dialog.iter().chain(crt.modal_owners.iter()).any(|m|
-            m.hwnd == hwnd || crt.window_parent.get(&hwnd) == Some(&m.hwnd))
+    crt.modal_dialog.iter().chain(crt.modal_owners.iter()).any(|m|
+        modal_window_belongs_to(crt,m.hwnd,hwnd))
+}
+// Visible descendant bounds in root-client coordinates, clipped against
+// every intervening client. Keep the unclipped origin for text/layout.
+pub(crate) fn modal_descendant_geometry(crt:&CrtState,root:u32,hwnd:u32)
+    ->Option<((i32,i32,i32,i32),(i32,i32,i32,i32),bool)>{
+    if hwnd==root||!modal_window_belongs_to(crt,root,hwnd){return None;}
+    let root_origin=window_screen_origin(crt,root)?;
+    let mut current=hwnd;
+    let mut clip=modal_client_rect(crt,root)?;
+    let mut bounds=None;
+    let mut enabled=true;
+    while current!=root{
+        if !crt.window_visible.get(&current).copied().unwrap_or(false){return None;}
+        enabled &= crt.window_enabled.get(&current).copied().unwrap_or(true);
+        let (sx,sy)=window_screen_origin(crt,current)?;
+        let (x,y)=(sx.checked_sub(root_origin.0)?,sy.checked_sub(root_origin.1)?);
+        let (_,_,w,h)=modal_client_rect(crt,current)?;
+        let rect=(x,y,x.checked_add(w)?,y.checked_add(h)?);
+        if bounds.is_none(){bounds=Some(rect);}
+        clip=modal_intersect(clip,rect);
+        if clip.0>=clip.2||clip.1>=clip.3{return None;}
+        current=*crt.window_parent.get(&current)?;
+    }
+    Some((bounds?,clip,enabled))
+}
+pub(crate) fn take_modal_message(crt:&mut CrtState,root:u32)->Option<GuestMessage>{
+    let i=crt.message_queue.iter().position(|m|m.hwnd==root||
+        (m.message==0xf&&modal_window_belongs_to(crt,root,m.hwnd)))?;
+    crt.message_queue.remove(i)
 }
 // Geometry changes must update retained drawing and invalid regions
 // together. Preserve overlapping client pixels on no-redraw resize, and
@@ -20377,6 +20416,47 @@ mod tests {
         crt.ddraw.display_width=u32::MAX;
         assert_eq!(call(&mut crt,&mut io,"GetWindowRect",vec![DESKTOP_WINDOW_HANDLE,0x100]),ProviderReturn::U32(0));
         assert_eq!(io.read_u32(0x100).unwrap(),20);
+    }
+
+    #[test]
+    fn codec_modal_nested_page_owns_drawing_and_paint_messages(){
+        let mut crt=CrtState::default();
+        for (h,p,r,style) in [
+            (10,0,(100,200,120,220),0),
+            (20,10,(4,5,14,15),0x4000_0000),
+            (24,20,(-2,7,8,17),0x4000_0000),
+            (30,10,(0,0,5,5),0x8000_0000),
+            (40,0,(0,0,5,5),0x4000_0000),
+        ]{
+            crt.window_proc.insert(h,0x401000);
+            crt.window_parent.insert(h,p);
+            crt.window_rect.insert(h,r);
+            crt.window_style.insert(h,style);
+            crt.window_visible.insert(h,true);
+        }
+        crt.modal_dialog=Some(ModalDialog{hwnd:10,result:None,parent:0,parent_enabled:true,focus:0,foreground:0});
+        assert!(modal_owns_window(&crt,24));
+        assert!(!modal_owns_window(&crt,30));
+        assert_eq!(modal_descendant_geometry(&crt,10,24),Some(((2,12,12,22),(4,12,12,15),true)));
+        crt.window_enabled.insert(20,false);
+        assert_eq!(modal_descendant_geometry(&crt,10,24).unwrap().2,false);
+        crt.window_visible.insert(20,false);
+        assert!(modal_descendant_geometry(&crt,10,24).is_none());
+        crt.window_visible.insert(20,true);
+        crt.window_parent.insert(40,40);
+        assert!(!modal_owns_window(&crt,40));
+        push_guest_message(&mut crt,30,0xf,0,0);
+        modal_invalidate(&mut crt,24,None,false);
+        push_guest_message(&mut crt,10,0x111,1,0);
+        assert_eq!(take_modal_message(&mut crt,10).unwrap().hwnd,24);
+        assert_eq!(take_modal_message(&mut crt,10).unwrap().hwnd,10);
+        assert!(take_modal_message(&mut crt,10).is_none());
+        assert_eq!(crt.message_queue.front().unwrap().hwnd,30);
+        let mut io=DdrawTestIo::new(0x4000);
+        crt.gdi_objects.insert(100,GdiObject::Dc(GdiDc{bitmap:0,hwnd:24,is_window_dc:true,font:0,text_color:0xff,bk_color:0,bk_mode:1}));
+        assert_eq!(gdi_draw_text(&mut io,&mut crt,100,b"A",(0,0,10,10),0,0).unwrap(),16);
+        assert!(crt.modal_canvases.contains_key(&24));
+        assert!(!crt.modal_canvases.contains_key(&10));
     }
 
     #[test]
