@@ -5817,3 +5817,6 @@ Local validation (from repository root, using installed i686 dependencies): carg
 
 
 186E incremental source fix 347ffca5436cb48d1fe9f18a47010e109a884997: preserve primary SEH search/unwind errors when scratch free also fails. Existing cleanup regressions remain applicable; dual failure not independently tested. Local compilation pending; 186E not fully validated. P2 remains 83.3%.
+
+
+186E cleanup source and focused regression completed in a77cdd93a87702364825e8418be29925acca2c21. Shared finish_seh_cleanup covers both search and unwind; native_seh_cleanup_preserves_both_failures exercises all four result combinations. Local compilation and execution pending; no claim of general nonlocal unwind support. P2 package completion unchanged at 83.3%.
