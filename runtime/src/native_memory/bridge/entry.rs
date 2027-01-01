@@ -40,7 +40,10 @@
                     Ok(final_eax.unwrap_or(value))
                 }
                 NativeBoundaryResult::DialogInit(call,hwnd)=>{
-                    unsafe{call_guest(p,&call)}?;
+                    if let Err(error)=unsafe{call_guest(p,&call)}{
+                        crate::dispatch::destroy_dialog_subtree(unsafe{&mut (*p).crt},hwnd);
+                        return Err(error);
+                    }
                     Ok(if unsafe{(&*p).crt.window_proc.contains_key(&hwnd)}{hwnd}else{0})
                 }
                 #[cfg(feature="interactive")]

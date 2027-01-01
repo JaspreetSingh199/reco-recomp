@@ -37,17 +37,15 @@
         // Destruction notifications must run before the recorded owner is
         // re-enabled; never call an already destroyed root.
         let result=if result.is_ok(){
-            let target=unsafe{(&*p).crt.window_proc.get(&hwnd).copied()};
-            if let Some(target)=target{
-                let mut cleanup=Ok(0);
-                for msg in [2,0x82]{
-                    if unsafe{(&*p).crt.window_proc.contains_key(&hwnd)}{
-                        cleanup=unsafe{call_guest(p,&crate::dispatch::GuestCall{target,arguments:vec![hwnd,msg,0,0]})};
-                        if cleanup.is_err(){break;}
-                    }
-                }
-                cleanup.and(result)
-            }else{result}
+            let mut cleanup=Ok(0);
+            for msg in [2,0x82]{
+                // WM_DESTROY can subclass or destroy its own window. Do not
+                // invoke a stale procedure for the next notification.
+                let Some(target)=unsafe{(&*p).crt.window_proc.get(&hwnd).copied()}else{break;};
+                cleanup=unsafe{call_guest(p,&crate::dispatch::GuestCall{target,arguments:vec![hwnd,msg,0,0]})};
+                if cleanup.is_err(){break;}
+            }
+            cleanup.and(result)
         }else{result};
         let d=unsafe{&mut *p};
         crate::dispatch::finish_modal_dialog(&mut d.crt);

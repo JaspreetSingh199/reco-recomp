@@ -1450,9 +1450,7 @@ pub(crate) fn begin_modal_dialog(crt:&mut CrtState,io:&dyn GuestIo,args:&[u32])-
 }
 pub(crate) fn finish_modal_dialog(crt:&mut CrtState){
     let Some(modal)=crt.modal_dialog.take() else{return;};
-    let children:Vec<u32>=crt.window_parent.iter().filter_map(|(&child,&parent)|(parent==modal.hwnd).then_some(child)).collect();
-    for child in children{destroy_window_state(crt,child);}
-    destroy_window_state(crt,modal.hwnd);
+    destroy_dialog_subtree(crt,modal.hwnd);
     if modal.parent!=0&&crt.window_proc.contains_key(&modal.parent){crt.window_enabled.insert(modal.parent,modal.parent_enabled);}
     crt.focused_window=if crt.window_proc.contains_key(&modal.focus){modal.focus}else{0};
     crt.foreground_window=if crt.window_proc.contains_key(&modal.foreground){modal.foreground}else{0};
@@ -1489,6 +1487,22 @@ pub(crate) fn modal_numeric_key(crt:&mut CrtState,hwnd:u32,key:i32)->bool{
         crt.window_edit_selection.insert(hwnd,(caret,caret));return false;
     }
     crt.window_edit_selection.insert(hwnd,(a,a));true
+}
+// Collect before mutating parent links. Nested modeless dialogs can own
+// controls of their own; visit each descendant once even for a damaged cycle.
+pub(crate) fn destroy_dialog_subtree(crt:&mut CrtState,hwnd:u32){
+    let mut seen=BTreeSet::new();
+    let mut windows=vec![hwnd];
+    seen.insert(hwnd);
+    let mut index=0;
+    while index<windows.len(){
+        let parent=windows[index];
+        for (&child,&owner) in &crt.window_parent{
+            if owner==parent&&seen.insert(child){windows.push(child);}
+        }
+        index+=1;
+    }
+    for window in windows.into_iter().rev(){destroy_window_state(crt,window);}
 }
 fn destroy_window_state(crt:&mut CrtState,hwnd:u32){
     // Window-owned DCs cannot survive their HWND. Memory DCs and selected
@@ -12631,12 +12645,8 @@ impl GuestCallRegistry {
                 let mut dialogs:Vec<u32>=crt.window_parent.iter().filter_map(|(&child,&parent)|
                     (parent==hwnd&&crt.hidden_dialogs.contains(&child)).then_some(child)).collect();
                 if crt.hidden_dialogs.contains(&hwnd){dialogs.push(hwnd);}
-                for dialog in dialogs{
-                    let children:Vec<u32>=crt.window_parent.iter().filter_map(|(&child,&parent)|(parent==dialog).then_some(child)).collect();
-                    for child in children{destroy_window_state(crt,child);}
-                    if dialog!=hwnd{destroy_window_state(crt,dialog);}
-                }
-                destroy_window_state(crt,hwnd);
+                for dialog in dialogs{destroy_dialog_subtree(crt,dialog);}
+                if crt.window_proc.contains_key(&hwnd){destroy_window_state(crt,hwnd);}
                 Ok(ProviderReturn::U32(1))
             }
             InternalProvider::UserGetDC => {
@@ -20522,6 +20532,37 @@ mod tests {
         assert!(crt.modal_canvases.is_empty());
     }
 
+    #[test]
+    fn dialog_subtree_cleanup_retires_nested_controls_and_preserves_owner(){
+        let mut crt=CrtState::default();
+        for (hwnd,parent) in [(10,0),(20,10),(24,20),(28,24),(40,10)]{
+            crt.window_proc.insert(hwnd,0x401000);
+            crt.window_parent.insert(hwnd,parent);
+            crt.window_text.insert(hwnd,"test".into());
+            crt.gdi_objects.insert(hwnd+100,GdiObject::Dc(GdiDc{
+                bitmap:0,hwnd,is_window_dc:true,font:0,text_color:0,bk_color:0,bk_mode:2,
+            }));
+            crt.paint_contexts.insert(hwnd+100,hwnd);
+        }
+        crt.hidden_dialogs.insert(20);
+        crt.hidden_dialogs.insert(24);
+        crt.focused_window=28;
+        destroy_dialog_subtree(&mut crt,20);
+        for hwnd in [20,24,28]{
+            assert!(!crt.window_proc.contains_key(&hwnd));
+            assert!(!crt.window_parent.contains_key(&hwnd));
+            assert!(!crt.hidden_dialogs.contains(&hwnd));
+            assert!(!crt.gdi_objects.contains_key(&(hwnd+100)));
+            assert!(!crt.paint_contexts.contains_key(&(hwnd+100)));
+        }
+        assert_eq!(crt.focused_window,0);
+        for hwnd in [10,40]{
+            assert!(crt.window_proc.contains_key(&hwnd));
+            assert!(crt.gdi_objects.contains_key(&(hwnd+100)));
+        }
+        destroy_dialog_subtree(&mut crt,20);
+        assert_eq!(crt.window_proc.len(),2);
+    }
     #[test]
     fn dialog_destroy_retires_owned_window_dcs_only(){
         let mut crt=CrtState::default();

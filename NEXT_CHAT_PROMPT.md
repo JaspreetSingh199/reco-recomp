@@ -5515,7 +5515,7 @@ P0 recorded implementation 100%; P1 0%; P2 10/12 (83.3%). Implementation is not 
 
 ### 187 — Owner drawing (P2)
 
-- [ ] 187A Audit styles
+- [x] 187A Audit styles (source admission reviewed; owner draw remains blocked)
 - [ ] 187B Define MEASUREITEMSTRUCT
 - [ ] 187C Route WM_MEASUREITEM
 - [ ] 187D Define DRAWITEMSTRUCT
@@ -5529,20 +5529,20 @@ P0 recorded implementation 100%; P1 0%; P2 10/12 (83.3%). Implementation is not 
 
 ### 188 — Dialog lifecycle (P2)
 
-- [ ] 188A Initialization ordering
-- [ ] 188B Command ordering
-- [ ] 188C Modal termination
-- [ ] 188D Nested lifetime
-- [ ] 188E GDI cleanup
-- [ ] 188F Failure cleanup
+- [x] 188A Initialization ordering (source reviewed)
+- [x] 188B Command ordering (supported root queue / host command source reviewed)
+- [x] 188C Modal termination (source reviewed)
+- [x] 188D Nested lifetime (subtree cleanup)
+- [x] 188E GDI cleanup (subtree retirement)
+- [x] 188F Failure cleanup (init error and stale teardown callback)
 
 ### 189 — Codec audit (P2)
 
-- [ ] 189A Static imports
+- [x] 189A Static imports (recorded batch 180 inventory; local codec validation pending)
 - [ ] 189B Dynamic dependencies
 - [ ] 189C Configuration dialog
 - [ ] 189D About dialog
-- [ ] 189E Open/close lifecycle
+- [x] 189E Open/close lifecycle (existing reserve/quarantine source reviewed)
 - [ ] 189F Regression review
 
 ### 190 — Vehicle delta (P2)
@@ -5792,3 +5792,8 @@ User requested mechanical modularization before continuing functional P2/P1 work
 ## 2027-01-01 — 185F/G same-stack unwind preflight
 
 Source adds nonzero caller-matching target EIP, exact captured context EIP and executable guest mapping checks, plus registration interval/order/non-overlap and current-chain ownership checks before invoking any unwind handler or mutating the chain. Existing same-stack and active TEB guards retained. Regression filters pending_native_unwind_validates_target_ip and pending_native_unwind_validates_registration_ownership; also run native_targeted_unwind and pending_native_unwind. Remote baseline still had the reported missing bridge LiveMemory import and interactive-only window_screen_origin used by headless providers; corrected both in source. No arbitrary nonlocal transfer, exit unwind, collided unwind or host-frame abandonment implemented. No compilation or tests executed here; local validation required. P2 package count remains 10/12 (83.3%). P1 unchanged. Continue 185H–N only for supportable checked same-stack behavior; general nonlocal transfer remains evidence/design gated. Preserve original providers, licensing and the user-supplied installation requirement.
+
+
+## 2027-01-01 — 188 dialog lifecycle and 187/189 audit
+
+Reviewed existing narrow standard modal/hidden resource admission, prepublished control state and WM_INITDIALOG, root-queue/host WM_COMMAND order, EndDialog first-result semantics, owner disable/restore and nested modal limit. Fixed nested hidden/owned dialog subtree retirement (cycle-safe child-first cleanup), modeless initialization error cleanup, and stale procedure reuse between WM_DESTROY and WM_NCDESTROY. Existing DC/paint/canvas/queue retirement reused for every removed HWND; unrelated owner/sibling state preserved. Added dialog_subtree_cleanup_retires_nested_controls_and_preserves_owner; rerun hidden_dialog_template_creates_controls_and_cleans_up, dialog_destroy_retires_owned_window_dcs_only, dialog_end_paint_requires_matching_window_and_context. Actual native callbacks/gameplay not exercised here. Existing supported standard lifecycle source is reviewed, not general owner-drawn behavior. 187A: parser admits push/default/check/group, limited static styles, simple dropdown and numeric edit, deliberately rejects owner-draw styles; no measured owner-draw callback proof. 189A: prior batch 180 recorded all static import names admitted; no actual codec DLL/call trace here to independently validate the dynamic dependency closure, About/config callbacks or exact codec-specific behavior. 189E open/close existing reserve/query/close/quarantine flow and synthetic tests reviewed; real codec validation pending. P2 remains 83.3% (10/12); no compilation/tests/gameplay/CI. 185H–N/186 general nonlocal/handler transfer still requires evidence and a host-frame-safe architecture; 190–195 require mapped retail behavior fixtures. Do not fabricate unsupported return values or change game simulation speculatively.
