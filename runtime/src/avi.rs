@@ -15,4 +15,5 @@ mod tests {
     include!("avi/tests_01_push_chunk.rs");
     include!("avi/tests_02_avi_streams_reject_malformed_headers_and_formats.rs");
     include!("avi/tests_03_avi_idx1_rejects_malformed_offsets_duplicates_and_ambiguity.rs");
+    include!("avi/tests_04_chunk_bounds.rs");
 }

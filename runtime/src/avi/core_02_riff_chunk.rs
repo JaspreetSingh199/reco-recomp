@@ -87,6 +87,11 @@ impl<'a> ChunkIter<'a> {
         let header = &self.bytes[self.position..header_end];
         let id = [header[0], header[1], header[2], header[3]];
         let size = u32::from_le_bytes([header[4], header[5], header[6], header[7]]);
+        // Reject an external length before adding it to a usize offset.
+        // On i686, a malformed u32 length can otherwise overflow first.
+        if u64::from(size) > (self.bytes.len() - header_end) as u64 {
+            return Err(AviError::TruncatedChunk);
+        }
         let (payload_end, padded_end) =
             chunk_bounds(header_end, self.bytes.len(), size)?;
         let data = &self.bytes[header_end..payload_end];
@@ -114,6 +119,9 @@ pub fn parse_avi(data: &[u8]) -> Result<RiffFile<'_>, AviError> {
     let riff_size = u32::from_le_bytes([data[4], data[5], data[6], data[7]]);
     if riff_size < 4 {
         return Err(AviError::InvalidRiffSize);
+    }
+    if u64::from(riff_size) > (data.len() - 8) as u64 {
+        return Err(AviError::TruncatedChunk);
     }
     let end = checked_end(8, riff_size as usize, data.len())?;
     if &data[8..12] != b"AVI " {

@@ -9,9 +9,12 @@ These are reported Pauline results from the user-provided terminal transcript; n
 | i686 full suite | SIGSEGV during briefing progress pair test | Incomplete; no total pass count |
 | i686 isolated briefing | SIGSEGV; EIP=0 in earlier GDB | Root cause unknown |
 | Default host cargo test | 245 passed, 20 failed | Not the i686 interactive suite |
-| i686 AVI malformed header isolated | 0 passed, 1 failed, 471 filtered | Exact filter earlier matched zero tests; not pass |
+| i686 AVI malformed header isolated | Reported pass after correcting LIST fixture | User supplied local agent report: 1 passed, 471 filtered; fix exists at 97b2a49b |
+| i686 AVI related suite | Reported 17 passed, 1 failed | `avi_parser_rejects_truncated_and_invalid_sizes`: expected TruncatedChunk, got SizeOverflow |
 
-Local transcript shows commit a39e1d1b with modal syntax/.gitignore changes despite no-commit instruction; remote state not inferred. Inspect local HEAD/diff; never reset user work. Muse stopped by owner.
+Remote checkpoint 97b2a49b contains the modal syntax and malformed AVI header fixture fixes. Earlier local transcript also shows a39e1d1b; never reset user work. Muse stopped by owner.
+
+Remote AVI bounds repair: external RIFF/chunk lengths now reject payloads beyond their enclosing slice before usize addition; internal checked offset overflow contract is retained. Regression covers max root length, nonzero chunk position/retry and nested LIST. Source-size audit passed for the seven-file targeted checkout (not a full repository audit). Source review only: rustc and i686 build environment unavailable in remote workspace. Run the AVI suite via `fish runtime/tools/native_deps.fish --test avi:: -- --test-threads=1` and record actual results.
 
 Binary analysis index V2: generator 5/5 synthetic tests, SQLite integrity and foreign-key checks passed; all prior call-site/API references retained. These are index tests, NOT runtime tests. See [binary index](../knowledge/BINARY_INDEX.md).
 
