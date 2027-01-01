@@ -79,6 +79,7 @@ pub struct VfwHandle {
     pub output_format: u32,
     pub state: VfwHandleState,
     in_flight: Option<VfwDriverCall>,
+    frame_in_flight: Option<VfwFrameCall>,
     lifecycle_busy: bool,
     last_decoded_output:Option<(u32,u32)>,
     last_movie_position:Option<VideoReadOrigin>,

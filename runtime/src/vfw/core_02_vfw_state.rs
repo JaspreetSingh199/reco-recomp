@@ -80,6 +80,7 @@ impl VfwState {
                 output_format,
                 state: VfwHandleState::Located,
                 in_flight: None,
+                frame_in_flight: None,
                 lifecycle_busy: false,
                 last_decoded_output:None,
                 last_movie_position:None,
@@ -98,7 +99,7 @@ impl VfwState {
     }
 
     pub fn release_hic(&mut self, handle: u32) -> bool {
-        if self.handles.get(&handle).is_some_and(|e|e.in_flight.is_some()||e.lifecycle_busy||e.driver_id!=0) { return false; }
+        if self.handles.get(&handle).is_some_and(|e|e.in_flight.is_some()||e.frame_in_flight.is_some()||e.lifecycle_busy||e.driver_id!=0||e.state==VfwHandleState::Decompressing) { return false; }
         self.handles.remove(&handle).is_some()
     }
 
@@ -352,6 +353,7 @@ impl VfwState {
         let e=e.clone();
         self.begin_frame(request.handle)?;
         let live=self.handles.get_mut(&request.handle).unwrap();
+        live.frame_in_flight=Some(*request);
         live.last_decoded_output=None;live.last_movie_position=None;live.decoder_dirty=true;
         Ok(e)
     }
@@ -395,8 +397,12 @@ impl VfwState {
         Ok(())
     }
     pub fn complete_frame(&mut self,request:&VfwFrameCall,success:bool)->Result<(),VfwError>{
+        let entry=self.hic(request.handle).ok_or(VfwError::InvalidHandle)?;
+        if entry.state!=VfwHandleState::Decompressing||entry.frame_in_flight!=Some(*request){return Err(VfwError::InvalidState);}
+        let quarantined=self.quarantined_modules.contains(&entry.codec.module_base);
         self.end_frame(request.handle)?;
         let entry=self.handles.get_mut(&request.handle).unwrap();
+        if quarantined{return Err(VfwError::InvalidState);}
         entry.last_decoded_output=success.then_some((request.output_data,request.output_size));
         entry.last_movie_position=if success{request.movie_origin}else{None};
         Ok(())
@@ -410,6 +416,7 @@ impl VfwState {
         if entry.state != VfwHandleState::Decompressing {
             return Err(VfwError::InvalidState);
         }
+        entry.frame_in_flight=None;
         entry.state = VfwHandleState::DecompressInitialized;
         Ok(())
     }

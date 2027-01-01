@@ -22,6 +22,9 @@ Opt-in RECOIL_WARNING_AUDIO_TRACE correlates duplicate storage, accepted volume 
 ## 195F queued one-shot completion
 Retail voice dispatch checks DirectSound GetStatus PLAYING before reusing a buffer. The shared mixer previously retired one-shots at PCM submission, ahead of host consumption. Track the precise last submitted host frame and retain PLAYING/clock ownership through the queued tail; retire on consumption, Stop, Release or output failure, and resume mixing on an explicit seek. Added synthetic queue/status/replay/seek/cleanup regression. Existing SDL shared-queue limitation remains: already submitted samples cannot be selectively recalled. This is a confirmed provider timing gap, not a confirmed cause of the retail warning silence. Local compile and gameplay/audio playback pending.
 
+## 189G codec frame reservation integrity
+Exact in-flight frame request is retained until completion; a mismatched/duplicate completion cannot publish output or consume another reservation. Quarantine discovered during a callback prevents publication, and failed size-header staging uses the same completion cleanup. Regression source covers mismatched output, duplicate completion and quarantine. Local execution and actual codec dependency/dialog validation pending.
+
 ## Resume order
 - User requested repository-wide mechanical modularization before resuming P2; no local AI until P2 completion.
 - See ../../AGENTS.md, ../docs/NATIVE_MODULE_MAP.md and ../docs/REFACTOR_BACKLOG.md. No gameplay/ABI/provider behavior changes during refactors.

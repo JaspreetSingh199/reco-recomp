@@ -110,3 +110,5 @@ P0 recorded implementation 100%; P1 0%; P2 10/12 (83.3%). Implementation is not 
 Status unchanged; follow current handoff for later evidence and validation.
 
 - [x] 195F Fix premature DirectSound one-shot idle status while PCM remains queued (synthetic regression source; local execution pending). Does not establish warning silence root cause or close 195B–D.
+
+- [x] 189G Codec frame reservation integrity / quarantine publication regression source (execution pending; does not close 189B–D/F).

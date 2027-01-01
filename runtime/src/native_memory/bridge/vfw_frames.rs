@@ -173,7 +173,7 @@
             let field=frame.input_format.checked_add(20);
             match field.and_then(|a|d.memory.read_u32(a).ok().map(|old|(a,old))){
                 Some((a,old)) if d.memory.write_u32(a,frame.input_size).is_ok()=>Some((a,old)),
-                _=>{d.crt.msvfw.end_frame(frame.handle).map_err(|e|format!("{e:?}"))?;return Ok(ICERR_BADPARAM);}
+                _=>{d.crt.msvfw.complete_frame(&frame,false).map_err(|e|format!("{e:?}"))?;return Ok(ICERR_BADPARAM);}
             }
         }else{None};
         let scratch=unsafe{(&mut *p).memory.allocate(ICDECOMPRESS_SIZE)};

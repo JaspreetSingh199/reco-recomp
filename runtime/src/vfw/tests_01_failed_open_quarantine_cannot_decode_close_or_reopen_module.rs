@@ -274,3 +274,28 @@
             Err(VfwError::InvalidState)
         );
     }
+
+    #[test]
+    fn frame_completion_requires_exact_reserved_request_and_live_module(){
+        let mut state=VfwState::default();
+        state.register_codec(FOURCC_VIDC,FOURCC_IV50,0x10002000,0x10000000,|_|true).unwrap();
+        state.mark_module_attached(0x10000000);
+        let h=state.locate(FOURCC_VIDC,FOURCC_IV50,ICMODE_DECOMPRESS,0x100,0x200).unwrap();
+        state.reserve_open(h).unwrap();state.finish_open(h,1).unwrap();
+        state.begin_decompress(h,0x100,0x200).unwrap();
+        let frame=VfwFrameCall{handle:h,flags:0,input_format:0x100,input_data:0x300,input_size:16,input_size_override:false,
+            movie_origin:Some(VideoReadOrigin{stream:1,index:0}),output_format:0x200,output_data:0x400,output_size:16};
+        state.reserve_frame(&frame).unwrap();
+        let wrong=VfwFrameCall{output_data:0x500,..frame};
+        assert_eq!(state.complete_frame(&wrong,true),Err(VfwError::InvalidState));
+        assert_eq!(state.hic(h).unwrap().state,VfwHandleState::Decompressing);
+        state.complete_frame(&frame,true).unwrap();
+        assert_eq!(state.movie_cursor(&frame).0,frame.movie_origin);
+        assert_eq!(state.complete_frame(&frame,true),Err(VfwError::InvalidState));
+        state.reserve_frame(&frame).unwrap();
+        state.quarantine_module(0x10000000);
+        assert_eq!(state.complete_frame(&frame,true),Err(VfwError::InvalidState));
+        assert_eq!(state.movie_cursor(&frame).0,None);
+        assert_eq!(state.hic(h).unwrap().state,VfwHandleState::DecompressInitialized);
+        assert!(!state.release_hic(h));
+    }
