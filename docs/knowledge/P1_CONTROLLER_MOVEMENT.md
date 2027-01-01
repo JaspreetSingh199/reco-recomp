@@ -15,3 +15,10 @@ Static evidence from owner-supplied Recoil.exe; no retail bytes bundled. Researc
 
 ## Reproduction / next
 Use objdump -d -Mintel with address ranges 0x425a20–0x425b50, 0x426400–0x4265c0, 0x4266b0–0x426770 on supplied executable. Next trace assignment 0x4209cb and identify five descriptor modes from constructors and consumers. Vehicle identities, physical controller behavior and runtime integration remain unverified. No source changes or runtime tests in this batch.
+
+## 211I — index-first call graph checkpoint
+Private recoil_call_index_v2.sqlite3, read-only; select module by SHA256 22423e0bb090b6be6e10bca10a7c2d851da7e3708c30d27687369d40f93987d0 (module 1). A second Recoil.exe has a different fingerprint; do not merge addresses. Query `SELECT site,target,kind,evidence FROM calls WHERE module_id=1 AND target IN (0x425a20,0x4266b0,0x428120,0x428520,0x426770,0x427140,0x4279f0)`.
+- Analog consumer: 0x426455, 0x426545 -> 0x425a20.
+- Dispatcher: 0x41fab3 (additional caller), 0x42647f -> 0x4266b0.
+- Dispatch calls: 0x4266f4 -> 0x428120; 0x4266fd -> 0x426770; 0x426706 -> 0x427140; 0x42670f -> 0x4279f0; 0x426718 -> 0x428520.
+All nine records are direct, linear-sweep evidence; not dynamic execution proof. Next inspect the additional caller and constructor assignments to descriptor+0xa4. Mode identities remain open. No fresh disassembly or runtime tests in this checkpoint.
