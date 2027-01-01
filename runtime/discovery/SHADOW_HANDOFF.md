@@ -4875,3 +4875,7 @@ P2 small batch 786d33e086d9ed9354504f562a25f05044f3cde8: queued WM_COMMAND for n
 
 ### P2 bounded SEH continuation checkpoint
 6c50b3c checks original and live noncontinuable flags before resuming. Regression native_seh_rejects_handler_marked_noncontinuable_record added; local execution pending. Restricted same-stack architecture unchanged; P2 remains 10/12 packages. Continue independent actionable P2 tasks.
+
+
+### P2 target registration checkpoint
+20431ba snapshots target registration bytes and rejects handler modifications before unlinking the current frame. Added native_unwind_rejects_modified_target_registration. This detects mutation, not rollback of guest writes. Local regression execution pending; same-stack restriction and 10/12 package count unchanged.
