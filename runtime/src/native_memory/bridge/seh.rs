@@ -188,7 +188,10 @@
                 }
                 d.memory.write_u32(teb,next)?;
             }
-            if unsafe{(&*p).memory.read_u32(teb)?}!=target{return Err("native unwind target not reached".into());}
+            let d=unsafe{&*p};
+            if d.active_teb!=Some(teb)||d.memory.read_u32(teb)?!=target{
+                return Err("native unwind target not reached".into());
+            }
             Ok(value)
         })();
         let d=unsafe{&mut *p};
