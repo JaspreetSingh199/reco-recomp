@@ -1,7 +1,7 @@
 # Mechanical modularization backlog
 
 - [x] M1: compact active handoffs, preserve historical documents in indexed parts; extract P1/P2 checklists.
-- [ ] M2: dispatch_discovery.rs (~1.19 MB), provider families and tests.
+- [ ] M2: first slice extracted 46 fragments, root 70 lines; remaining 7,709-line registry match needs independently validated decomposition.
 - [ ] M3: d3d2.rs (~273 KB), rendering and tests.
 - [ ] M4: AVI, audio, VFW, GPU C.
 - [ ] M5: native image, PE, live, frontend, main.
