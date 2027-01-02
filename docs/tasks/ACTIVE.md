@@ -11,3 +11,7 @@ Scope: validate modularized P2; no P1 implementation or new features.
 - No commit/push without owner approval. Report actual test counts, head, target, command and failures in RESULTS; never suppress tests.
 
 Remote P2 tasks may proceed independently where supported by source evidence. Do not mark V-01/V-02 resolved before the local run.
+
+## Owner-authorized P1 diagnostics (separate from P2)
+
+After the P2 build/test gate, run the quick diagnostic collector or all nine scenarios. See [P1 diagnostics](../validation/P1_DIAGNOSTICS.md). The collector tests passed in a targeted source fixture; Rust/i686 and live traces require Pauline. Do not mark P1 gameplay work complete from these provider logs.

@@ -21,3 +21,13 @@ Owner-run gameplay/audio trace (when requested):
 env RECOIL_WARNING_AUDIO_TRACE=1 fish runtime/tools/play_recoil.fish --frontend --hardware
 ```
 Record exact commands, HEAD, feature flags, test counts and actual observed gameplay/FPS. Collect WARNING_AUDIO_SNAPSHOT, RETAIL_WARNING and NATIVE_SEH_UNWIND_REQUEST only as relevant; avoid unbounded log reads.
+
+P1 provider diagnostic collection (after P2 baseline validation):
+
+```fish
+python3 -m unittest discover -s runtime/tools -p test_p1_analyse.py
+fish runtime/tools/p1_collect.fish --mode all --dry-run
+fish runtime/tools/p1_collect.fish --mode all
+```
+
+Review the emitted ZIP before sharing. See [P1 diagnostics](P1_DIAGNOSTICS.md).

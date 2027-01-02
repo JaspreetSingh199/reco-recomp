@@ -16,7 +16,9 @@
                 let _provider=crate::hw_profile::NativeTimer::new(crate::hw_profile::Phase::NativeProvider);
                 #[cfg(feature="d3d2-gpu-test")]
                 let started=crate::hw_profile::start();
+                let p1=p1_timing::P1Timing::begin(d,id);
                 let result=d.invoke_boundary_captured(id,frame,ecx,saved);
+                if let Some(sample)=p1{sample.finish(d,&result);}
                 #[cfg(feature="d3d2-gpu-test")]
                 crate::hw_profile::provider_done(id,started,||d.bindings.get(&id).map(|i|format!("{}!{:?}",i.module,i.symbol)).unwrap_or_else(||"unknown".into()));
                 result
@@ -31,7 +33,9 @@
                 NativeBoundaryResult::Value(value)=>Ok(value),
                 #[cfg(feature="interactive")]
                 NativeBoundaryResult::FramePace(value,deadline)=>{
+                    let sample=p1_timing::p1_pace_start(deadline);
                     unsafe{wait(p,NativeWait::Sleep(deadline),false)}?;
+                    p1_timing::p1_pace_finish(sample);
                     Ok(value)
                 }
                 NativeBoundaryResult::Calls(calls,final_eax)=>{

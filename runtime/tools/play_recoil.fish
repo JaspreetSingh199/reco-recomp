@@ -378,6 +378,9 @@ if test -z "$native_probe"
         set -a native_env RECOIL_FULLSCREEN=1
     end
 end
+if set -q RECOIL_P1_TIMING
+    set -a native_env RECOIL_P1_TIMING=1
+end
 if set -q RECOIL_NATIVE_TRACE
     set -a native_env RECOIL_NATIVE_TRACE=1
 end

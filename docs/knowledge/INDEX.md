@@ -15,6 +15,8 @@ These are entry points to existing evidence, not new runtime behavior. For a loc
 | Timing and scheduling | [P1 presentation and timing](P1_PRESENTATION_TIMING.md), [198 timing](../../runtime/docs/P1_TIMING_FOUNDATION.md) | frame, timing, scheduler |
 | Import/exports, assets and installed file inventory | [binary index](BINARY_INDEX.md), [CD media lookup](../../runtime/docs/RETAIL_CD_MEDIA_LOOKUP.md), [runtime bundle](../../runtime/docs/RETAIL_RUNTIME_BUNDLE.md) | pe, import, asset, cabinet |
 
+P1 collection: [diagnostics](../validation/P1_DIAGNOSTICS.md).
+
 P1 research coverage and remaining evidence gates: [research ledger](P1_RESEARCH_LEDGER.md).
 
 Additional startup evidence: [menu boot path](../../runtime/docs/RETAIL_MENU_BOOT_PATH.md), [startup loop](../../runtime/docs/RETAIL_STARTUP_LOOP_ANALYSIS.md), [WOLAPI dialogs](../../runtime/docs/WOLAPI_DIALOG_REACHABILITY.md). Logs: [diagnostic archive index](../../runtime/docs/DIAGNOSTIC_ARCHIVE_INDEX.md).

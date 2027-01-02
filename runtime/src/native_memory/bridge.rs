@@ -9,4 +9,6 @@ include!("bridge/frontend.rs");
 include!("bridge/window.rs");
 include!("bridge/seh.rs");
 include!("bridge/fibers.rs");
+#[path="bridge/p1_timing.rs"]
+mod p1_timing;
 include!("bridge/entry.rs");
