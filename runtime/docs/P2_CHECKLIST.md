@@ -16,7 +16,7 @@ Current phase status: [STATUS](../../docs/state/STATUS.md). Implementation is no
 - [x] 185E Validate stack bounds (existing same-stack pending unwind, 14c2173)
 - [x] 185F Validate target IP (same-stack source; local tests pending)
 - [x] 185G Validate registration ownership (same-stack source; local tests pending)
-- [ ] 185H Propagate through supported boundaries
+- [x] 185H Propagate through supported boundaries (owned pending state crosses supported guest callback frames via normal returns; direct SEH handler, nested callback, guest-local registration and TEB stack crossings fail closed; local completion checks the captured resume IP; full i686 suite 486 passed)
 - [ ] 185I Release host resources
 - [ ] 185J Restore registers
 - [ ] 185K Restore flags

@@ -1,8 +1,8 @@
-    unsafe fn vfw_message(p:*mut NativeDispatch,target:u32,id:u32,msg:u32,first:u32,second:u32)->Result<u32,String>{
+    unsafe fn vfw_message(p:*mut NativeDispatch,target:u32,id:u32,msg:u32,first:u32,second:u32)->BridgeResult<u32>{
         unsafe{call_guest(p,&crate::dispatch::GuestCall{target,arguments:vec![id,crate::vfw::DRIVER_PROC_HDRVR,msg,first,second]})}
     }
 
-    unsafe fn open_vfw(p:*mut NativeDispatch,handle:u32)->Result<u32,String>{
+    unsafe fn open_vfw(p:*mut NativeDispatch,handle:u32)->BridgeResult<u32>{
         use crate::vfw::*;
         let entry=match unsafe{(&mut *p).crt.msvfw.reserve_open(handle)}{
             Ok(entry)=>entry,
@@ -13,7 +13,7 @@
             Ok(a)=>a,Err(_)=>{unsafe{(&mut *p).crt.msvfw.finish_open(handle,0)}.map_err(|e|format!("{e:?}"))?;return Ok(0);}
         };
         let(mut loaded,mut enabled,mut id)=(false,false,0);
-        let opened=(||->Result<bool,String>{
+        let opened=(||->BridgeResult<bool>{
             unsafe{(&mut *p).memory.write_bytes(scratch,&icopen_bytes(entry.codec))}?;
             loaded=unsafe{vfw_message(p,target,0,DRV_LOAD,0,0)}?==1;
             if !loaded{return Ok(false);}
@@ -36,11 +36,16 @@
                 if loaded&&!module_fault{module_fault=unsafe{vfw_message(p,target,0,DRV_FREE,0,0)}.is_err();}
             }
         }
-        unsafe{
+        let completed=unsafe{
             let state=&mut (&mut *p).crt.msvfw;
             if module_fault{state.quarantine_module(entry.codec.module_base);}
             if quarantined{state.quarantine_open(handle,id)}else{state.finish_open(handle,if success{id}else{0})}
-        }.map_err(|e|format!("VFW open completion: {e:?}"))?;
-        free?;opened?;Ok(if success{handle}else{0})
+        }.map_err(|e|format!("VFW open completion: {e:?}"));
+        let mut result=match opened{
+            Ok(_)=>Ok(if success{handle}else{0}),
+            Err(error)=>Err(error),
+        };
+        result=finish_bridge_cleanup(result,free);
+        finish_bridge_cleanup(result,completed)
     }
 

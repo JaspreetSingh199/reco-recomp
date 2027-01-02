@@ -322,3 +322,148 @@
         assert_eq!(d.memory.read_u32(teb).unwrap(),stack);
         assert!(!d.seh_search_active);
     }
+
+#[cfg(test)]
+struct PendingUnwindFixture {
+    d:NativeDispatch, teb:u32, stack:u32, record:u32, frame:u32, first:u32, target:u32, handler:u32, ip:u32,
+}
+#[cfg(test)]
+fn pending_unwind_fixture()->PendingUnwindFixture{
+    let mut d=NativeDispatch::new(crate::dispatch::GuestCallRegistry::new());
+    let handler=d.memory.map_thunks(&[0xb8,1,0,0,0,0xc3]).unwrap();
+    let ip=d.memory.map_thunks(&[0xc3]).unwrap();
+    let teb=d.memory.allocate(4096).unwrap();
+    let stack=d.memory.allocate(4096).unwrap();
+    let record=d.memory.allocate(80).unwrap();
+    d.memory.write_bytes(record,&[0;80]).unwrap();
+    let frame=stack+0x80;let first=stack+0x120;let target=stack+0x140;
+    d.active_teb=Some(teb);
+    d.memory.write_u32(teb,first).unwrap();
+    d.memory.write_u32(teb+4,stack+4096).unwrap();
+    d.memory.write_u32(teb+8,stack).unwrap();
+    d.memory.write_u32(first,target).unwrap();
+    d.memory.write_u32(first+4,handler).unwrap();
+    d.memory.write_u32(target,u32::MAX).unwrap();
+    d.memory.write_u32(target+4,handler).unwrap();
+    PendingUnwindFixture{d,teb,stack,record,frame,first,target,handler,ip}
+}
+#[cfg(test)]
+impl PendingUnwindFixture {
+    fn pending(&self,target:u32,chain:Vec<(u32,u32)>)->PendingNativeUnwind{
+        let mut context=vec![0;716];
+        context[184..188].copy_from_slice(&self.ip.to_le_bytes());
+        context[196..200].copy_from_slice(&(self.frame+20).to_le_bytes());
+        PendingNativeUnwind{
+            request:NativeUnwindRequest{target,target_ip:self.ip,record_ptr:self.record,value:77,
+                caller:self.ip,stack:self.frame,teb:Some(self.teb),search_active:false},
+            context,chain,
+        }
+    }
+    fn assert_unchanged(&self){
+        assert_eq!(self.d.memory.read_u32(self.teb).unwrap(),self.first);
+        assert_eq!(self.d.memory.read_u32(self.record+4).unwrap(),0);
+        assert!(!self.d.seh_search_active);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn pending_native_unwind_propagates_owned_state_across_guest_callback_boundary(){
+    let mut fixture=pending_unwind_fixture();
+    let boundary=fixture.stack+0x110;
+    let p=&mut fixture.d as *mut NativeDispatch;
+    let frame=CallbackFrame::enter(p as usize,Some(fixture.teb),0x1234,boundary,CallbackKind::GuestAbi);
+    let pending=fixture.pending(fixture.target,vec![(fixture.first,fixture.handler)]);
+    assert_eq!(unsafe{settle_pending_unwind(p,pending,fixture.ip)}.unwrap(),77);
+    fixture.assert_unchanged();
+    let owned=frame.take_pending().expect("cross-boundary unwind was not retained by its callback frame");
+    assert_eq!((owned.request.target,owned.request.stack,owned.chain.len()),
+        (fixture.target,fixture.frame,1));
+    drop(frame);
+    assert!(callback_frames_snapshot().is_empty());
+    // Once the host callback frame is gone, the same owned request completes
+    // only through the normal same-stack continuation path.
+    assert_eq!(unsafe{settle_pending_unwind(p,owned,fixture.ip)}.unwrap(),77);
+    assert_eq!(fixture.d.memory.read_u32(fixture.teb).unwrap(),fixture.target);
+    assert_eq!(fixture.d.memory.read_u32(fixture.record+4).unwrap(),2);
+    assert!(!fixture.d.seh_search_active);
+}
+
+#[cfg(test)]
+#[test]
+fn pending_native_unwind_rejects_unsupported_boundary_crossings_and_collisions(){
+    // Direct SEH handler callbacks cannot propagate a pending unwind outward.
+    let mut f=pending_unwind_fixture();
+    let boundary=f.stack+0x110;
+    let p=&mut f.d as *mut NativeDispatch;
+    let guard=CallbackFrame::enter(p as usize,Some(f.teb),0x1234,boundary,CallbackKind::SehHandler);
+    let pending=f.pending(f.target,vec![(f.first,f.handler)]);
+    assert_eq!(unsafe{settle_pending_unwind(p,pending,f.ip)}.unwrap_err(),
+        "pending native unwind across direct SEH handler boundary unsupported");
+    assert!(guard.take_pending().is_none());
+    drop(guard);f.assert_unchanged();
+
+    // Guest-local registrations inside the boundary cannot be left for later.
+    let mut f=pending_unwind_fixture();
+    let boundary=f.stack+0x130;
+    let p=&mut f.d as *mut NativeDispatch;
+    let guard=CallbackFrame::enter(p as usize,Some(f.teb),0x1234,boundary,CallbackKind::GuestAbi);
+    let pending=f.pending(f.target,vec![(f.first,f.handler)]);
+    assert_eq!(unsafe{settle_pending_unwind(p,pending,f.ip)}.unwrap_err(),
+        "pending native unwind crosses callback boundary with active registration");
+    assert!(guard.take_pending().is_none());
+    drop(guard);f.assert_unchanged();
+
+    // The captured call frame itself must lie inside the callback's stack.
+    let mut f=pending_unwind_fixture();
+    let boundary=f.stack+0x40;
+    let p=&mut f.d as *mut NativeDispatch;
+    let guard=CallbackFrame::enter(p as usize,Some(f.teb),0x1234,boundary,CallbackKind::GuestAbi);
+    let pending=f.pending(f.target,vec![(f.first,f.handler)]);
+    assert_eq!(unsafe{settle_pending_unwind(p,pending,f.ip)}.unwrap_err(),
+        "pending native unwind stack outside callback boundary");
+    assert!(guard.take_pending().is_none());
+    drop(guard);f.assert_unchanged();
+
+    // Local completion must resume at the current normal return continuation.
+    let mut f=pending_unwind_fixture();
+    let boundary=f.stack+0x200;
+    let p=&mut f.d as *mut NativeDispatch;
+    let guard=CallbackFrame::enter(p as usize,Some(f.teb),0x1234,boundary,CallbackKind::GuestAbi);
+    let pending=f.pending(f.target,vec![(f.first,f.handler)]);
+    assert_eq!(unsafe{settle_pending_unwind(p,pending,f.record)}.unwrap_err(),
+        "pending native unwind resume outside current callback boundary");
+    assert!(guard.take_pending().is_none());
+    drop(guard);f.assert_unchanged();
+
+    // A second pending unwind collides with retained state at the same frame.
+    let mut f=pending_unwind_fixture();
+    let boundary=f.stack+0x110;
+    let p=&mut f.d as *mut NativeDispatch;
+    let guard=CallbackFrame::enter(p as usize,Some(f.teb),0x1234,boundary,CallbackKind::GuestAbi);
+    let first_pending=f.pending(f.target,vec![(f.first,f.handler)]);
+    assert_eq!(unsafe{settle_pending_unwind(p,first_pending,f.ip)}.unwrap(),77);
+    let second_pending=f.pending(f.target,vec![(f.first,f.handler)]);
+    assert_eq!(unsafe{settle_pending_unwind(p,second_pending,f.ip)}.unwrap_err(),
+        "pending native unwind collision at callback boundary");
+    let owned=guard.take_pending().expect("collision discarded retained unwind");
+    assert_eq!(owned.request.target,f.target);
+    drop(guard);f.assert_unchanged();
+}
+
+#[cfg(test)]
+#[test]
+fn pending_native_unwind_preserves_local_completion_inside_direct_seh_handler(){
+    let mut f=pending_unwind_fixture();
+    let boundary=f.stack+0x200;
+    let p=&mut f.d as *mut NativeDispatch;
+    let guard=CallbackFrame::enter(p as usize,Some(f.teb),f.handler,boundary,CallbackKind::SehHandler);
+    let pending=f.pending(f.target,vec![(f.first,f.handler)]);
+    assert_eq!(unsafe{settle_pending_unwind(p,pending,f.ip)}.unwrap(),77);
+    assert!(guard.take_pending().is_none());
+    drop(guard);
+    assert_eq!(f.d.memory.read_u32(f.teb).unwrap(),f.target);
+    assert_eq!(f.d.memory.read_u32(f.record+4).unwrap(),2);
+    assert!(!f.d.seh_search_active);
+    assert!(callback_frames_snapshot().is_empty());
+}

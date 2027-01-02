@@ -3,7 +3,7 @@
     fn callback_impl(id:u32,frame:u32,ecx:u32,capture:Option<u32>)->u32{
         let result=std::panic::catch_unwind(||ACTIVE.with(|active|{
             let p=active.replace(std::ptr::null_mut());
-            if p.is_null(){return Err("inactive or reentrant native dispatcher".to_string());}
+            if p.is_null(){return Err(BridgeError::Message("inactive or reentrant native dispatcher".to_string()));}
             let result=unsafe{
                 let d=&mut *p;
                 let saved=if let Some(ptr)=capture{
@@ -24,85 +24,103 @@
                 result
             };
             active.set(p);
-            #[cfg(feature="interactive")]
-            if matches!(&result,Ok(NativeBoundaryResult::Value(0))){
-                unsafe{maybe_frontend_load(p,id,frame)}?;
-                unsafe{maybe_frontend_launch(p,id,frame)}?;
-            }
-            match result?{
-                NativeBoundaryResult::Value(value)=>Ok(value),
-                #[cfg(feature="interactive")]
-                NativeBoundaryResult::FramePace(value,deadline)=>{
-                    let sample=p1_timing::p1_pace_start(deadline);
-                    unsafe{wait(p,NativeWait::Sleep(deadline),false)}?;
-                    p1_timing::p1_pace_finish(sample);
-                    Ok(value)
-                }
-                NativeBoundaryResult::Calls(calls,final_eax)=>{
-                    let mut value=0;
-                    for call in &calls{value=unsafe{call_guest(p,call)}?;}
-                    Ok(final_eax.unwrap_or(value))
-                }
-                NativeBoundaryResult::DialogInit(call,hwnd)=>{
-                    if let Err(error)=unsafe{call_guest(p,&call)}{
-                        crate::dispatch::destroy_dialog_subtree(unsafe{&mut (*p).crt},hwnd);
-                        return Err(error);
+            let settle_pending=|pending:PendingNativeUnwind|->BridgeResult<u32>{
+                let resume_ip=match unsafe{(&*p).memory.read_u32(frame)}{
+                    Ok(value)=>value,
+                    Err(error)=>{
+                        eprintln!("NATIVE_BRIDGE_SETTLE_ERROR frame={frame:08x} error={error}");
+                        return Err(BridgeError::Unwind(pending));
                     }
-                    Ok(if unsafe{(&*p).crt.window_proc.contains_key(&hwnd)}{hwnd}else{0})
-                }
+                };
+                unsafe{settle_pending_unwind(p,pending,resume_ip)}.map_err(BridgeError::Message)
+            };
+            let outcome:BridgeResult<u32>=(||{
                 #[cfg(feature="interactive")]
-                NativeBoundaryResult::Modal(call)=>unsafe{run_modal(p,call)},
-                NativeBoundaryResult::Vfw(call)=>unsafe{finish_vfw(p,call)},
-                NativeBoundaryResult::VfwOpen(handle)=>unsafe{open_vfw(p,handle)},
-                NativeBoundaryResult::VfwClose(handle)=>unsafe{close_vfw(p,handle)},
-                NativeBoundaryResult::VfwFrame(frame)=>unsafe{frame_vfw(p,frame)},
-                NativeBoundaryResult::Window(window)=>unsafe{finish_window(p,window)},
-                NativeBoundaryResult::Exception{record,context,chain}=>{
-                    let capture=capture.ok_or("native exception lacks register capture")?;
-                    let next=unsafe{search_exception(p,record,context.clone(),chain)}?;
-                    publish_seh_resume(unsafe{&mut (*p).memory},capture,frame,&context,&next)?;
-                    Ok(0)
-                },
-                NativeBoundaryResult::Unwind(pending)=>unsafe{complete_pending_unwind(p,pending)},
-                NativeBoundaryResult::Sleep(ms)=>{
-                    unsafe{wait(p,NativeWait::Sleep(std::time::Instant::now()+std::time::Duration::from_millis(ms.into())),true)}?;
-                    Ok(0)
+                if matches!(&result,Ok(NativeBoundaryResult::Value(0))){
+                    unsafe{maybe_frontend_load(p,id,frame)}?;
+                    unsafe{maybe_frontend_launch(p,id,frame)}?;
                 }
-                NativeBoundaryResult::Join(id,ms)=>{
-                    let deadline=(ms!=u32::MAX).then(||std::time::Instant::now()+std::time::Duration::from_millis(ms.into()));
-                    unsafe{wait(p,NativeWait::Join(id,deadline),false)}?;
-                    Ok(if matches!(unsafe{(&*p).threads[&id].state},NativeThreadState::Finished(_)){0}else{258})
-                }
-                NativeBoundaryResult::Acquire(ptr)=>{
-                    unsafe{wait(p,NativeWait::Critical(ptr),false)}?;
-                    unsafe{(&mut *p).acquire_critical(ptr)}?;
-                    Ok(0)
-                }
-                NativeBoundaryResult::ThreadExit(code)=>unsafe{finish_worker(p,code)},
-                NativeBoundaryResult::WaitMessage=>{
-                    unsafe{wait(p,NativeWait::Message,false)}?;
-                    Ok(1)
-                },
-                NativeBoundaryResult::WaitEvents(handles,all,ms)=>{
-                    let deadline=(ms!=u32::MAX).then(||std::time::Instant::now()+std::time::Duration::from_millis(ms.into()));
-                    loop{
-                        let value=unsafe{(&mut *p).poll_events(&handles,all)}?;
-                        if value!=258 || deadline.is_some_and(|end|std::time::Instant::now()>=end){break Ok(value);}
-                        // The handle list is snapshotted on entry. A blocked
-                        // event waiter yields rather than putting all fibers to sleep.
-                        let next=std::time::Instant::now()+std::time::Duration::from_millis(2);
-                        unsafe{wait(p,NativeWait::Sleep(deadline.map_or(next,|end|end.min(next))),true)}?;
+                match result?{
+                    NativeBoundaryResult::Value(value)=>Ok(value),
+                    #[cfg(feature="interactive")]
+                    NativeBoundaryResult::FramePace(value,deadline)=>{
+                        let sample=p1_timing::p1_pace_start(deadline);
+                        unsafe{wait(p,NativeWait::Sleep(deadline),false)}?;
+                        p1_timing::p1_pace_finish(sample);
+                        Ok(value)
                     }
-                },
-                NativeBoundaryResult::Exit(code)=>{
-                    eprintln!("NATIVE_GAME_PROCESS_EXIT code={code}");
-                    std::process::exit(code as i32);
+                    NativeBoundaryResult::Calls(calls,final_eax)=>{
+                        let mut value=0;
+                        for call in &calls{value=unsafe{call_guest(p,call)}?;}
+                        Ok(final_eax.unwrap_or(value))
+                    }
+                    NativeBoundaryResult::DialogInit(call,hwnd)=>{
+                        if let Err(error)=unsafe{call_guest(p,&call)}{
+                            crate::dispatch::destroy_dialog_subtree(unsafe{&mut (*p).crt},hwnd);
+                            return Err(error);
+                        }
+                        Ok(if unsafe{(&*p).crt.window_proc.contains_key(&hwnd)}{hwnd}else{0})
+                    }
+                    #[cfg(feature="interactive")]
+                    NativeBoundaryResult::Modal(call)=>unsafe{run_modal(p,call)},
+                    NativeBoundaryResult::Vfw(call)=>unsafe{finish_vfw(p,call)},
+                    NativeBoundaryResult::VfwOpen(handle)=>unsafe{open_vfw(p,handle)},
+                    NativeBoundaryResult::VfwClose(handle)=>unsafe{close_vfw(p,handle)},
+                    NativeBoundaryResult::VfwFrame(frame)=>unsafe{frame_vfw(p,frame)},
+                    NativeBoundaryResult::Window(window)=>unsafe{finish_window(p,window)},
+                    NativeBoundaryResult::Exception{record,context,chain}=>{
+                        let capture=capture.ok_or("native exception lacks register capture")?;
+                        let next=unsafe{search_exception(p,record,context.clone(),chain)}?;
+                        publish_seh_resume(unsafe{&mut (*p).memory},capture,frame,&context,&next)?;
+                        Ok(0)
+                    },
+                    NativeBoundaryResult::Unwind(pending)=>settle_pending(pending),
+                    NativeBoundaryResult::Sleep(ms)=>{
+                        unsafe{wait(p,NativeWait::Sleep(std::time::Instant::now()+std::time::Duration::from_millis(ms.into())),true)}?;
+                        Ok(0)
+                    }
+                    NativeBoundaryResult::Join(id,ms)=>{
+                        let deadline=(ms!=u32::MAX).then(||std::time::Instant::now()+std::time::Duration::from_millis(ms.into()));
+                        unsafe{wait(p,NativeWait::Join(id,deadline),false)}?;
+                        Ok(if matches!(unsafe{(&*p).threads[&id].state},NativeThreadState::Finished(_)){0}else{258})
+                    }
+                    NativeBoundaryResult::Acquire(ptr)=>{
+                        unsafe{wait(p,NativeWait::Critical(ptr),false)}?;
+                        unsafe{(&mut *p).acquire_critical(ptr)}?;
+                        Ok(0)
+                    }
+                    NativeBoundaryResult::ThreadExit(code)=>unsafe{finish_worker(p,code)},
+                    NativeBoundaryResult::WaitMessage=>{
+                        unsafe{wait(p,NativeWait::Message,false)}?;
+                        Ok(1)
+                    },
+                    NativeBoundaryResult::WaitEvents(handles,all,ms)=>{
+                        let deadline=(ms!=u32::MAX).then(||std::time::Instant::now()+std::time::Duration::from_millis(ms.into()));
+                        loop{
+                            let value=unsafe{(&mut *p).poll_events(&handles,all)}?;
+                            if value!=258 || deadline.is_some_and(|end|std::time::Instant::now()>=end){break Ok(value);}
+                            // The handle list is snapshotted on entry. A blocked
+                            // event waiter yields rather than putting all fibers to sleep.
+                            let next=std::time::Instant::now()+std::time::Duration::from_millis(2);
+                            unsafe{wait(p,NativeWait::Sleep(deadline.map_or(next,|end|end.min(next))),true)}?;
+                        }
+                    },
+                    NativeBoundaryResult::Exit(code)=>{
+                        eprintln!("NATIVE_GAME_PROCESS_EXIT code={code}");
+                        std::process::exit(code as i32);
+                    }
                 }
+            })();
+            match outcome {
+                Ok(value)=>Ok(value),
+                Err(BridgeError::Unwind(pending))=>settle_pending(pending),
+                Err(error)=>Err(error),
             }
         }));
         match result {
             Ok(Ok(v))=>v,
-            Ok(Err(e))=>{eprintln!("NATIVE_BRIDGE_ERROR id={id} frame={frame:08x} ecx={ecx:08x} error={e}");std::process::abort()},
+            Ok(Err(BridgeError::Message(e)))=>{eprintln!("NATIVE_BRIDGE_ERROR id={id} frame={frame:08x} ecx={ecx:08x} error={e}");std::process::abort()},
+            Ok(Err(BridgeError::Unwind(pending)))=>{eprintln!("NATIVE_BRIDGE_ERROR id={id} frame={frame:08x} ecx={ecx:08x} error=unsettled pending native unwind target={:08x}",pending.request.target);std::process::abort()},
             Err(_)=>{eprintln!("NATIVE_BRIDGE_PANIC id={id} frame={frame:08x} ecx={ecx:08x}");std::process::abort()},
         }
     }

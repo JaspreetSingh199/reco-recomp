@@ -127,20 +127,58 @@
     // unlinked, and nested/collided unwind or unexpected context is fail-closed.
     // Keep all checked preconditions and the actual consumption in one path,
     // so regression fixtures exercise the same boundary used by the thunk.
-    unsafe fn complete_pending_unwind(p:*mut NativeDispatch,pending:PendingNativeUnwind)->Result<u32,String>{
-        let teb={
-            let d=unsafe{&*p};
-            let teb=pending.validate_owner(d.active_teb)?;
-            let top=d.memory.read_u32(teb.checked_add(4).ok_or("TEB overflow")?)?;
-            let low=d.memory.read_u32(teb.checked_add(8).ok_or("TEB overflow")?)?;
-            pending.validate_stack(low,top)?;
-            pending.validate_target_ip(&d.memory)?;
-            let current=d.seh_unwind_prefix(teb,pending.request.target)?;
-            pending.validate_registrations(low,top,&current)?;
-            teb
-        };
+    fn validate_pending_unwind(d:&NativeDispatch,pending:&PendingNativeUnwind)->Result<u32,String>{
+        let teb=pending.validate_owner(d.active_teb)?;
+        let top=d.memory.read_u32(teb.checked_add(4).ok_or("TEB overflow")?)?;
+        let low=d.memory.read_u32(teb.checked_add(8).ok_or("TEB overflow")?)?;
+        pending.validate_stack(low,top)?;
+        pending.validate_target_ip(&d.memory)?;
+        let current=d.seh_unwind_prefix(teb,pending.request.target)?;
+        pending.validate_registrations(low,top,&current)?;
+        Ok(teb)
+    }
+    unsafe fn finish_pending_unwind(p:*mut NativeDispatch,pending:PendingNativeUnwind,teb:u32)->Result<u32,String>{
         let PendingNativeUnwind{request,context,chain}=pending;
         unsafe{unwind_exception(p,teb,request.target,request.record_ptr,context,chain,request.value)}
+    }
+    unsafe fn complete_pending_unwind(p:*mut NativeDispatch,pending:PendingNativeUnwind)->Result<u32,String>{
+        let teb=validate_pending_unwind(unsafe{&*p},&pending)?;
+        unsafe{finish_pending_unwind(p,pending,teb)}
+    }
+    // An unwind cannot be consumed across a live host->guest callback frame.
+    // Carry the owned state outward through normal Rust returns instead; the
+    // enclosing callback boundary either consumes it locally (target inside its
+    // stack region) or hands it to the next enclosing boundary. Direct SEH
+    // handler boundaries and guest-local registrations across a crossing are
+    // rejected without mutating the chain or caller records. Local completion
+    // is supported only when the captured resume IP already matches the normal
+    // provider/callback continuation; restoring other registers or jumping
+    // across live host frames remains unsupported.
+    unsafe fn settle_pending_unwind(p:*mut NativeDispatch,pending:PendingNativeUnwind,resume_ip:u32)->Result<u32,String>{
+        let teb=validate_pending_unwind(unsafe{&*p},&pending)?;
+        if let Some((boundary,kind,pending_active))=callback_boundary_for(p as usize,Some(teb)){
+            if pending_active{
+                return Err("pending native unwind collision at callback boundary".into());
+            }
+            if pending.request.target>=boundary{
+                if kind!=CallbackKind::GuestAbi{
+                    return Err("pending native unwind across direct SEH handler boundary unsupported".into());
+                }
+                if pending.request.stack>=boundary{
+                    return Err("pending native unwind stack outside callback boundary".into());
+                }
+                if pending.chain.iter().any(|&(frame,_)|frame<boundary){
+                    return Err("pending native unwind crosses callback boundary with active registration".into());
+                }
+                let value=pending.request.value;
+                store_callback_pending(p as usize,Some(teb),pending)?;
+                return Ok(value);
+            }
+        }
+        if pending.request.target_ip!=resume_ip{
+            return Err("pending native unwind resume outside current callback boundary".into());
+        }
+        unsafe{finish_pending_unwind(p,pending,teb)}
     }
     unsafe fn unwind_exception(p:*mut NativeDispatch,teb:u32,target:u32,record_ptr:u32,context:Vec<u8>,chain:Vec<(u32,u32)>,value:u32)->Result<u32,String>{
         if context.len()!=716{return Err("invalid native unwind context".into());}

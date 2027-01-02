@@ -1,5 +1,5 @@
     #[cfg(feature="interactive")]
-    unsafe fn run_modal(p:*mut NativeDispatch,init:crate::dispatch::GuestCall)->Result<u32,String>{
+    unsafe fn run_modal(p:*mut NativeDispatch,init:crate::dispatch::GuestCall)->BridgeResult<u32>{
         let hwnd=init.arguments[0];
         let result=(||{
             unsafe{call_guest(p,&init)}?;

@@ -11,7 +11,7 @@
     // selection/list ownership. The original loader and its second mission
     // restore remain retail-owned.
     #[cfg(feature="interactive")]
-    unsafe fn maybe_frontend_load(p:*mut NativeDispatch,id:u32,frame:u32)->Result<(),String>{
+    unsafe fn maybe_frontend_load(p:*mut NativeDispatch,id:u32,frame:u32)->BridgeResult<()>{
         use crate::dispatch::{GuestCall,InternalProvider};
         let prepared=(||->Result<Option<_>,String>{
             let d=unsafe{&mut *p};
@@ -77,7 +77,7 @@
         // reenter this transition. The loading overlay cannot cancel a mutation.
         unsafe{(&mut *p).window.as_mut().unwrap().begin_load_game();}
         let invoke=|target,abi,args:Vec<u32>|unsafe{call_guest_abi(p,&GuestCall{target,arguments:args},abi)};
-        let result=(||->Result<bool,String>{
+        let result=(||->BridgeResult<bool>{
             if invoke(0x004a5c20,GuestCallAbi::Thiscall(scratch),vec![])?==0{return Ok(false);}
             if invoke(0x004c0050,GuestCallAbi::Thiscall(scratch),vec![])?==0 {
                 return Err("retail save loader returned failure after entry".into());
@@ -132,7 +132,8 @@
             check_queue(2,Some([3,0x004f3e80,0]))?;
             Ok(true)
         })();
-        unsafe{(&mut *p).memory.free(scratch)}?;
+        let freed=unsafe{(&mut *p).memory.free(scratch)};
+        let result=finish_bridge_cleanup(result,freed);
         match result?{
             true=>{
                 let d=unsafe{&mut *p};
@@ -148,7 +149,7 @@
     // Called only after the real manager's empty PeekMessageA return. Never
     // call retail code from a Window::pump borrow or a worker callback.
     #[cfg(feature="interactive")]
-    unsafe fn maybe_frontend_launch(p:*mut NativeDispatch,id:u32,frame:u32)->Result<(),String>{
+    unsafe fn maybe_frontend_launch(p:*mut NativeDispatch,id:u32,frame:u32)->BridgeResult<()>{
         use crate::frontend::{new_game_pop_count,NAME_MAX};
         use crate::dispatch::{GuestCall,InternalProvider};
         let prepared=(||->Result<Option<_>,String>{
@@ -228,7 +229,7 @@
         unsafe{(&mut *p).window.as_mut().unwrap().take_new_game();}
         eprintln!("FRONTEND manager plan stack={stack:08x?} pops={pops} difficulty={}",request.difficulty.value());
         let invoke=|target,abi,args:Vec<u32>| unsafe{call_guest_abi(p,&GuestCall{target,arguments:args},abi)};
-        let result=(||->Result<(),String>{
+        let result=(||->BridgeResult<()>{
             invoke(0x00406cf0,GuestCallAbi::Cdecl0,vec![])?;
             invoke(0x00408120,GuestCallAbi::Thiscall(scratch),vec![])?;
             invoke(0x00407f10,GuestCallAbi::Thiscall(request.difficulty.value()),vec![])?;
@@ -266,8 +267,8 @@
             check_queue((pops+1) as u32,Some((3,0x004f3e80,0)))?;
             Ok(())
         })();
-        unsafe{(&mut *p).memory.free(scratch)}?;
-        result?;
+        let freed=unsafe{(&mut *p).memory.free(scratch)};
+        finish_bridge_cleanup(result,freed)?;
         unsafe{(&mut *p).window.as_mut().unwrap().finish_new_game("new game queued; retail briefing/loading owns transition");}
         Ok(())
     }

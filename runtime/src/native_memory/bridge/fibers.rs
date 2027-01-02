@@ -51,9 +51,14 @@
     }
     fn select_thread(d:&mut NativeDispatch,id:u32)->Result<(),String>{
         let old=d.active_teb.ok_or("native scheduler requires active TEB")?;
-        d.mirror_tls_from_teb(old)?;
         let base=if id==1{d.main_teb.ok_or("missing main TEB")?}
             else{d.fibers.get(&id).ok_or("missing fiber TEB")?.teb};
+        // A pending unwind is owned by one callback stack; do not carry it
+        // into another fiber's stack via a cooperative TEB switch.
+        if old!=base&&callback_has_pending(d as *const NativeDispatch as usize,Some(old)){
+            return Err("pending native unwind across TEB stack switch unsupported".into());
+        }
+        d.mirror_tls_from_teb(old)?;
         let selector=d.active_selector.ok_or("native scheduler requires FS selector")?;
         super::teb::rebase(selector,base)?;
         d.active_teb=Some(base);

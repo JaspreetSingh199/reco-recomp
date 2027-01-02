@@ -1,4 +1,4 @@
-    unsafe fn close_vfw(p:*mut NativeDispatch,handle:u32)->Result<u32,String>{
+    unsafe fn close_vfw(p:*mut NativeDispatch,handle:u32)->BridgeResult<u32>{
         use crate::vfw::*;
         let entry=match unsafe{(&mut *p).crt.msvfw.reserve_close(handle)}{
             Ok(entry)=>entry,Err(_)=>return Ok(ICERR_NOTREADY)
@@ -10,8 +10,8 @@
                 Err(error)=>{
                     let state=unsafe{&mut (&mut *p).crt.msvfw};
                     state.quarantine_module(entry.codec.module_base);
-                    state.finish_close(handle,false,false).map_err(|e|format!("VFW close completion: {e:?}"))?;
-                    return Err(error);
+                    let cleanup=state.finish_close(handle,false,false).map_err(|e|format!("VFW close completion: {e:?}"));
+                    return finish_bridge_cleanup::<u32>(Err(error),cleanup);
                 }
             }
         }else{false};
@@ -22,12 +22,20 @@
             shutdown=unsafe{vfw_message(p,target,0,DRV_DISABLE,0,0)};
             if shutdown.is_ok(){shutdown=unsafe{vfw_message(p,target,0,DRV_FREE,0,0)};}
         }
-        unsafe{
+        let completed=unsafe{
             let state=&mut (&mut *p).crt.msvfw;
             if closed.is_err()||shutdown.is_err(){state.quarantine_module(entry.codec.module_base);}
             state.finish_close(handle,ended,success)
-        }.map_err(|e|format!("VFW close completion: {e:?}"))?;
-        closed?;shutdown?;Ok(if success{ICERR_OK}else{ICERR_UNSUPPORTED})
+        }.map_err(|e|format!("VFW close completion: {e:?}"));
+        let result=match closed{
+            Ok(1)=>match shutdown{
+                Ok(_)=>Ok(ICERR_OK),
+                Err(error)=>Err(error),
+            },
+            Ok(_)=>Ok(ICERR_UNSUPPORTED),
+            Err(error)=>Err(error),
+        };
+        finish_bridge_cleanup(result,completed)
     }
 
     #[cfg(test)]
@@ -80,7 +88,7 @@
     // Retail seeks by absolute sample number, even for delta-compressed IV50.
     // Replay bounded missing samples through the same initialized HIC and
     // persistent output surface; never publish intermediate frames.
-    unsafe fn frame_vfw(p:*mut NativeDispatch,frame:crate::vfw::VfwFrameCall)->Result<u32,String>{
+    unsafe fn frame_vfw(p:*mut NativeDispatch,frame:crate::vfw::VfwFrameCall)->BridgeResult<u32>{
         use crate::vfw::*;
         let Some(origin)=frame.movie_origin else{return unsafe{frame_vfw_one(p,frame)};};
         if !unsafe{validate_vfw_frame_memory(p,&frame)}{return Ok(ICERR_BADPARAM);}
@@ -117,7 +125,7 @@
             if value!=ICERR_OK{return Ok(value);}
         }
         let scratch=if largest==0{None}else{Some(unsafe{(&mut *p).memory.allocate(largest as u32)}?)};
-        let replay=(||->Result<u32,String>{
+        let replay=(||->BridgeResult<u32>{
             for index in start..origin.index{
                 let bytes=unsafe{(&*p).crt.avi.stream(origin.stream)}
                     .and_then(|s|s.variable_sample_bytes(index)).ok_or("movie stream sample disappeared")?.to_vec();
@@ -130,8 +138,11 @@
             }
             unsafe{frame_vfw_one(p,frame)}
         })();
-        if let Some(address)=scratch{unsafe{(&mut *p).memory.free(address)}?;}
-        replay
+        let freed=match scratch{
+            Some(address)=>unsafe{(&mut *p).memory.free(address)},
+            None=>Ok(()),
+        };
+        finish_bridge_cleanup(replay,freed)
     }
 
     unsafe fn validate_vfw_frame_memory(p:*mut NativeDispatch,frame:&crate::vfw::VfwFrameCall)->bool{
@@ -156,7 +167,7 @@
         true
     }
 
-    unsafe fn frame_vfw_one(p:*mut NativeDispatch,frame:crate::vfw::VfwFrameCall)->Result<u32,String>{
+    unsafe fn frame_vfw_one(p:*mut NativeDispatch,frame:crate::vfw::VfwFrameCall)->BridgeResult<u32>{
         use crate::vfw::*;
         if !unsafe{validate_vfw_frame_memory(p,&frame)}{return Ok(ICERR_BADPARAM);}
         if frame.input_size==0{
@@ -187,21 +198,23 @@
                         callback_fault=result.is_err();
                         result
                     },
-                    Err(e)=>Err(e),
+                    Err(e)=>Err(e.into()),
                 };
                 let freed=unsafe{(&mut *p).memory.free(a)};
-                match freed{Ok(())=>called,Err(e)=>Err(e)}
+                finish_bridge_cleanup(called,freed)
             },
-            Err(e)=>Err(e),
+            Err(e)=>Err(e.into()),
         };
         let restored=if let Some((a,old))=original_size{unsafe{(&mut *p).memory.write_u32(a,old)}}else{Ok(())};
-        {
+        let completed={
             let state=unsafe{&mut (&mut *p).crt.msvfw};
-            state.complete_frame(&frame,matches!(&result,Ok(ICERR_OK))&&restored.is_ok())
-                .map_err(|e|format!("VFW frame completion: {e:?}"))?;
+            let completion=state.complete_frame(&frame,matches!(&result,Ok(ICERR_OK))&&restored.is_ok())
+                .map_err(|e|format!("VFW frame completion: {e:?}"));
             if callback_fault{state.quarantine_module(entry.codec.module_base);}
-        }
-        restored?;result
+            completion
+        };
+        let result=finish_bridge_cleanup(result,restored);
+        finish_bridge_cleanup(result,completed)
     }
 
     #[cfg(test)]
@@ -278,7 +291,7 @@
 
     // No dispatcher borrow survives the guest call. Nested providers may
     // reenter, but cannot close or transition this reserved HIC.
-    unsafe fn finish_vfw(p:*mut NativeDispatch,call:crate::vfw::VfwDriverCall)->Result<u32,String>{
+    unsafe fn finish_vfw(p:*mut NativeDispatch,call:crate::vfw::VfwDriverCall)->BridgeResult<u32>{
         if !unsafe{(&*p).memory.is_executable(call.driver_proc)}{
             return Ok(crate::vfw::ICERR_UNSUPPORTED);
         }
@@ -288,15 +301,23 @@
         let guest=crate::dispatch::GuestCall{target:call.driver_proc,arguments:call.arguments().to_vec()};
         let result=unsafe{call_guest(p,&guest)};
         let value=result.as_ref().copied().unwrap_or(crate::vfw::ICERR_UNSUPPORTED);
-        {
+        let cleanup=(||->Result<(),String>{
             let state=unsafe{&mut (&mut *p).crt.msvfw};
-            state.finish_driver_call(&call,value).map_err(|e|format!("VFW completion: {e:?}"))?;
-            if result.is_err(){
-                let module=state.hic(call.handle).ok_or("VFW handle disappeared")?.codec.module_base;
-                state.quarantine_module(module);
+            let completion=state.finish_driver_call(&call,value).map_err(|e|format!("VFW completion: {e:?}"));
+            let quarantine=if result.is_err(){
+                let module=state.hic(call.handle).map(|entry|entry.codec.module_base);
+                match module{
+                    Some(module)=>{state.quarantine_module(module);Ok(())},
+                    None=>Err("VFW handle disappeared".to_string()),
+                }
+            }else{Ok(())};
+            match (completion,quarantine){
+                (Ok(()),Ok(()))=>Ok(()),
+                (Err(error),Ok(()))|(Ok(()),Err(error))=>Err(error),
+                (Err(error),Err(other))=>Err(format!("{error}; {other}")),
             }
-        }
-        result
+        })();
+        finish_bridge_cleanup(result,cleanup)
     }
 
     #[cfg(test)]
