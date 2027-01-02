@@ -29,11 +29,23 @@
         // quarantine: never FREE a live driver or admit another HIC.
         let mut module_fault=opened.is_err();
         let mut quarantined=module_fault&&id!=0;
+        let mut rollback_error=None;
         if !success&&!module_fault{
-            if id!=0{quarantined=!matches!(unsafe{vfw_message(p,target,id,DRV_CLOSE,0,0)},Ok(1));}
+            if id!=0{
+                match unsafe{vfw_message(p,target,id,DRV_CLOSE,0,0)}{
+                    Ok(value)=>quarantined=value!=1,
+                    Err(error)=>{quarantined=true;module_fault=true;rollback_error=Some(error);}
+                }
+            }
             if !quarantined{
-                if enabled{module_fault=unsafe{vfw_message(p,target,0,DRV_DISABLE,0,0)}.is_err();}
-                if loaded&&!module_fault{module_fault=unsafe{vfw_message(p,target,0,DRV_FREE,0,0)}.is_err();}
+                for (needed,message) in [(enabled,DRV_DISABLE),(loaded,DRV_FREE)]{
+                    if needed&&!module_fault{
+                        if let Err(error)=unsafe{vfw_message(p,target,0,message,0,0)}{
+                            module_fault=true;
+                            rollback_error=Some(error);
+                        }
+                    }
+                }
             }
         }
         let completed=unsafe{
@@ -45,6 +57,7 @@
             Ok(_)=>Ok(if success{handle}else{0}),
             Err(error)=>Err(error),
         };
+        if let Some(error)=rollback_error{result=Err(error);}
         result=finish_bridge_cleanup(result,free);
         finish_bridge_cleanup(result,completed)
     }
