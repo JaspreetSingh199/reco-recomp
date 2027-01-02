@@ -48,16 +48,19 @@ fn scene_draw_region(scene:&[SceneDraw],fallback:TransferRect,clear:Option<Trans
 }
 
 
-fn scene_preserve_color(mode: &str, modern_resolution: bool, flags: u32) -> bool {
+fn scene_preserve_color(mode: &str, _modern_resolution: bool, flags: u32) -> bool {
     if mode == "preserve" { return true; }
     if flags & 1 != 0 { return false; }
     if flags & 2 != 0 { return true; }
-    mode == "compose" || (modern_resolution && mode.is_empty())
+    // Retain guest-composed HUD pixels when no explicit color clear was requested.
+    mode == "compose" || mode.is_empty()
 }
 
 #[test]
-fn composition_color_load_honors_explicit_clear_and_legacy_default() {
-    assert!(!scene_preserve_color("", false, 0));
+fn composition_color_load_honors_explicit_clear_and_preserves_legacy_hud() {
+    assert!(scene_preserve_color("", false, 0));
+    assert!(!scene_preserve_color("", false, 1));
+    assert!(!scene_preserve_color("clear", false, 0));
     assert!(scene_preserve_color("", true, 0));
     assert!(scene_preserve_color("compose", false, 0));
     assert!(!scene_preserve_color("compose", true, 3));
