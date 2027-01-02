@@ -101,6 +101,10 @@ impl ModalOwnerDraw {
 pub(crate) fn begin_modal_owner_draw(crt:&mut CrtState,root:u32,item:ModalOwnerDraw,pressed:Option<u32>)->Option<u32>{
     if modal_owner_draw_item(crt,root,item.control,pressed)!=Some(item)&&
         !modal_owner_list_draw_items(crt,root,item.control).contains(&item){return None;}
+    // List/combo rows share one prepared canvas. A preceding guest callback
+    // may invalidate it after preparation; defer remaining rows until the
+    // next pass clears the region and rebuilds the complete row snapshot.
+    if matches!(item.kind,2|3)&&crt.modal_invalid.contains_key(&item.control){return None;}
     // Allocate/validate the retained client canvas before invoking the owner.
     modal_canvas(crt,item.control)?;
     if item.kind!=2&&item.kind!=3{modal_validate(crt,item.control);}
@@ -256,4 +260,42 @@ fn owner_empty_list_erases_retained_canvas(){
     assert!(modal_owner_list_draw_items(&crt,1,2).is_empty());
     assert!(crt.modal_canvases[&2].pixels.iter().all(|&v|v==0));
     assert!(!crt.modal_invalid.contains_key(&2));
+}
+
+#[cfg(test)]
+#[test]
+fn owner_list_defers_rows_after_reentrant_invalidation(){
+    let mut crt=CrtState::default();
+    owner_item_test_dialog(&mut crt,0x401000,0x10,"listbox");
+    crt.window_rect.insert(1,(0,0,100,100));
+    crt.window_visible.insert(2,true);
+    crt.modal_dialog=Some(ModalDialog{hwnd:1,result:None,parent:0,parent_enabled:true,focus:0,foreground:0});
+    register_owner_items(&mut crt,1);
+    let r=reserve_fixed_owner_measurement(&mut crt,2).unwrap();
+    finish_owner_measurement(&mut crt,r,Some((80,16))).unwrap();
+    for data in [77,88]{
+        assert!(matches!(owner_item_message(&mut crt,[2,0x180,0,data]),OwnerItemReply::Value(_)));
+    }
+    let mut drawn=std::collections::BTreeMap::new();
+    prepare_owner_item_canvases(&mut crt,1,&mut drawn).unwrap();
+    let rows=modal_owner_list_draw_items(&crt,1,2);
+    assert_eq!(rows.len(),2);
+    let hdc=begin_modal_owner_draw(&mut crt,1,rows[0],None).unwrap();
+    // Simulate an owner callback changing a different item's data.
+    assert!(matches!(owner_item_message(&mut crt,[2,0x19a,0,99]),OwnerItemReply::Value(0)));
+    finish_modal_owner_draw(&mut crt,2,hdc).unwrap();
+    drawn.insert((2,0),rows[0]);
+    assert_eq!(modal_owner_list_draw_items(&crt,1,2)[1],rows[1]);
+    assert!(begin_modal_owner_draw(&mut crt,1,rows[1],None).is_none());
+    assert!(crt.modal_invalid.contains_key(&2));
+    assert!(crt.paint_contexts.is_empty());
+    prepare_owner_item_canvases(&mut crt,1,&mut drawn).unwrap();
+    assert!(drawn.is_empty());
+    assert!(!crt.modal_invalid.contains_key(&2));
+    let fresh=modal_owner_list_draw_items(&crt,1,2);
+    assert_eq!(fresh[0].data,99);
+    for row in fresh{
+        let hdc=begin_modal_owner_draw(&mut crt,1,row,None).unwrap();
+        finish_modal_owner_draw(&mut crt,2,hdc).unwrap();
+    }
 }
