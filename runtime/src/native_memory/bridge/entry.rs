@@ -32,7 +32,7 @@
                         return Err(BridgeError::Message(format!("cannot read unwind continuation: {error}")));
                     }
                 };
-                unsafe{settle_pending_unwind(p,pending,resume_ip)}.map_err(BridgeError::Message)
+                unsafe{settle_propagated_unwind(p,pending,resume_ip)}.map_err(BridgeError::Message)
             };
             let outcome:BridgeResult<u32>=(||{
                 #[cfg(feature="interactive")]

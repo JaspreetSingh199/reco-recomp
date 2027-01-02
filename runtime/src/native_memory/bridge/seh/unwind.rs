@@ -167,6 +167,21 @@
     // unlinked, and nested/collided unwind or unexpected context is fail-closed.
     // Keep all checked preconditions and the actual consumption in one path,
     // so regression fixtures exercise the same boundary used by the thunk.
+    // Caller-owned EXCEPTION_RECORD must not overlap a registration, the
+    // TEB chain/stack fields, or the live provider return frame. Otherwise
+    // setting EXCEPTION_UNWINDING could corrupt the very state being checked.
+    fn validate_unwind_record_range(record:u32,teb:u32,target:u32,
+        chain:&[(u32,u32)],capture:Option<u32>)->Result<(),String>{
+        if record==0{return Ok(());}
+        let end=record.checked_add(80).ok_or("native unwind exception record overflow")?;
+        let overlaps=|address:u32,size:u32|u64::from(record)<u64::from(address)+u64::from(size)
+            &&u64::from(address)<u64::from(end);
+        if overlaps(teb,12)||overlaps(target,8)||chain.iter().any(|&(frame,_)|overlaps(frame,8))||
+            capture.is_some_and(|address|overlaps(address,56)){
+            return Err("native unwind exception record overlaps protected state".into());
+        }
+        Ok(())
+    }
     fn validate_pending_unwind(d:&NativeDispatch,pending:&PendingNativeUnwind)->Result<u32,String>{
         let teb=pending.validate_owner(d.active_teb)?;
         let top=d.memory.read_u32(teb.checked_add(4).ok_or("TEB overflow")?)?;
@@ -175,6 +190,8 @@
         pending.validate_target_ip(&d.memory)?;
         let current=d.seh_unwind_prefix(teb,pending.request.target)?;
         pending.validate_registrations(low,top,&current)?;
+        validate_unwind_record_range(pending.request.record_ptr,teb,pending.request.target,
+            &current,pending.request.stack.checked_sub(36))?;
         Ok(teb)
     }
     unsafe fn finish_pending_unwind(p:*mut NativeDispatch,pending:PendingNativeUnwind,teb:u32)->Result<u32,String>{
@@ -220,15 +237,29 @@
         }
         unsafe{finish_pending_unwind(p,pending,teb)}
     }
+    // Propagation may carry a snapshot outward, but a normal provider thunk
+    // has no live PUSHAD/PUSHFD image belonging to that inner call. A matching
+    // return address alone is not proof of matching ESP or register ownership.
+    unsafe fn settle_propagated_unwind(p:*mut NativeDispatch,pending:PendingNativeUnwind,
+        resume_ip:u32)->Result<u32,String>{
+        let teb=validate_pending_unwind(unsafe{&*p},&pending)?;
+        if callback_boundary_for(p as usize,Some(teb))
+            .is_some_and(|(boundary,_,_)|pending.request.target>=boundary){
+            return unsafe{settle_pending_unwind(p,pending,resume_ip)};
+        }
+        Err("propagated native unwind lacks live destination register capture".into())
+    }
     unsafe fn unwind_exception(p:*mut NativeDispatch,teb:u32,target:u32,record_ptr:u32,context:Vec<u8>,chain:Vec<(u32,u32)>,value:u32)->Result<u32,String>{
         if context.len()!=716{return Err("invalid native unwind context".into());}
+        validate_unwind_record_range(record_ptr,teb,target,&chain,None)?;
         eprintln!("NATIVE_SEH_UNWIND target={target:08x} teb={teb:08x} eip={:08x} esp={:08x} frames={}", u32::from_le_bytes(context[184..188].try_into().unwrap()), u32::from_le_bytes(context[196..200].try_into().unwrap()), chain.len());
-        let (scratch,target_registration)={
+        let (scratch,target_registration,stack_bounds)={
             let d=unsafe{&mut *p};
             if d.seh_search_active||d.active_teb!=Some(teb){return Err("native unwind no longer active".into());}
             if d.seh_unwind_prefix(teb,target)?!=chain{return Err("native unwind registration snapshot changed".into());}
             let target_registration=d.memory.read_bytes(target,8)?;
-            (d.memory.allocate(80+716+4)?,target_registration)
+            let stack_bounds=d.memory.read_bytes(teb.checked_add(4).ok_or("TEB overflow")?,8)?;
+            (d.memory.allocate(80+716+4)?,target_registration,stack_bounds)
         };
         let result=(||{
             let r=if record_ptr==0{scratch}else{record_ptr};
@@ -250,6 +281,7 @@
                 d.memory.write_bytes(c,&context)?;
                 d.seh_search_active=true;
             }
+            let unwind_flags=unsafe{(&*p).memory.read_u32(r+4)}?;
             for (i,&(frame,handler)) in chain.iter().enumerate(){
                 let next=chain.get(i+1).map_or(target,|&(f,_)|f);
                 {
@@ -267,6 +299,10 @@
                 if disposition!=1||d.active_teb!=Some(teb)||d.memory.read_u32(teb)?!=frame||
                     d.memory.read_u32(frame)?!=next||d.memory.read_u32(frame+4)?!=handler||d.memory.read_bytes(c,context.len())?!=context{
                     return Err("native collided/nested or modified-context unwind unsupported".into());
+                }
+                if d.memory.read_u32(r+4)?!=unwind_flags||d.memory.read_u32(r+16)?>15||
+                    d.memory.read_bytes(teb+4,8)?!=stack_bounds{
+                    return Err("native unwind handler changed exception flags or stack bounds".into());
                 }
                 if d.memory.read_bytes(target,8)?!=target_registration{
                     return Err("native unwind target registration changed".into());

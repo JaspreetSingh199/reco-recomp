@@ -20,17 +20,17 @@ Current phase status: [STATUS](../../docs/state/STATUS.md). Implementation is no
 - [ ] 185I Release host resources
 - [ ] 185J Restore registers
 - [ ] 185K Restore flags
-- [ ] 185L Resume safely
-- [ ] 185M Test successful transfer
-- [ ] 185N Test rejected and cross-thread transfers
+- [ ] 185L Resume safely (direct captured frame checked; propagated final resume without a live destination capture rejected)
+- [ ] 185M Test successful transfer (same-stack real-thunk regression source, native rerun pending; genuine nonlocal resume still unsupported)
+- [ ] 185N Test rejected and cross-thread transfers (synthetic rejection and TEB isolation regressions; rerun pending)
 
 ### 186 — Handler unwind (P2)
 
 - [ ] 186A Integrate handler RtlUnwind
 - [ ] 186B Handle termination
 - [ ] 186C Verify nested exceptions
-- [ ] 186D Verify collided unwind
-- [ ] 186E Test cleanup
+- [ ] 186D Verify collided unwind (unsupported dispositions and corrupted unwind flags/stack bounds rejected; native rerun pending)
+- [ ] 186E Test cleanup (record alias rejection before mutation, scratch cleanup after handler rejection; native rerun pending)
 
 ### 187 — Owner drawing (P2)
 

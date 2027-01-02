@@ -27,3 +27,7 @@ Mandatory bridge cleanup failure cancels pending unwind rather than allowing res
 ### 185J–185K live register frame integrity
 
 Direct RtlUnwind validates the live PUSHFD/PUSHAD capture and four argument words before settling, then checks that the frame is unchanged after handlers. The existing thunk publishes EAX and restores the other registers/flags. RaiseException publication rejects a non-executable destination even when unchanged and checks the saved ESP word. Synthetic corruption and real-thunk EAX/ECX/EDX/carry restoration regressions added. Changed-file audit and diff whitespace check passed; full audit and native execution pending. Cross-callback nonlocal context restoration remains unsupported; do not mark 185J–185K complete.
+
+### 185L / 186 safety checks
+
+Caller records overlapping TEB stack fields, registrations or the captured thunk frame now fail before mutation. Unwind handlers cannot change unwind flags, exceed the parameter limit or alter TEB stack bounds and still unlink their frame. Propagated requests cannot complete at an ordinary provider return without a live destination capture, even if EIP matches; forwarding through supported callback boundaries remains available. Synthetic rejection tests added. Genuine nonlocal restoration and nested/collided semantics remain open.

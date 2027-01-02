@@ -55,3 +55,52 @@
             assert!(!d.seh_search_active);
         }
     }
+
+    #[cfg(test)]
+    #[test]
+    fn native_unwind_rejects_record_aliases_and_uncaptured_outer_resume(){
+        let mut f=pending_unwind_fixture();
+        let p=&mut f.d as *mut NativeDispatch;
+        for record in [f.teb,f.first,f.target,f.frame-36,u32::MAX-20]{
+            let mut pending=f.pending(f.target,vec![(f.first,f.handler)]);
+            pending.request.record_ptr=record;
+            assert!(unsafe{complete_pending_unwind(p,pending)}.unwrap_err().contains("exception record"));
+            f.assert_unchanged();
+        }
+        let pending=f.pending(f.target,vec![(f.first,f.handler)]);
+        let error=unsafe{settle_propagated_unwind(p,pending,f.ip)}.unwrap_err();
+        assert!(error.contains("lacks live destination register capture"));
+        f.assert_unchanged();
+        // Matching EIP is still insufficient after a genuinely crossed boundary.
+        let boundary=f.stack+0x110;
+        let guard=CallbackFrame::enter(p as usize,Some(f.teb),f.handler,boundary,CallbackKind::GuestAbi);
+        let pending=f.pending(f.target,vec![(f.first,f.handler)]);
+        assert_eq!(unsafe{settle_propagated_unwind(p,pending,f.ip)}.unwrap(),77);
+        let owned=guard.take_pending().unwrap();
+        drop(guard);
+        assert!(unsafe{settle_propagated_unwind(p,owned,f.ip)}.is_err());
+        f.assert_unchanged();
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn native_unwind_rejects_handler_record_and_stack_mutation(){
+        let mut f=pending_unwind_fixture();
+        let p=&mut f.d as *mut NativeDispatch;
+        for (address,value) in [(f.record+4,0u32),(f.record+16,16),(f.teb+8,f.stack+4)]{
+            // Synthetic handler corrupts one field and reports ContinueSearch.
+            let mut code=vec![0xc7,0x05];
+            code.extend(address.to_le_bytes());
+            code.extend(value.to_le_bytes());
+            code.extend([0xb8,1,0,0,0,0xc3]);
+            let handler=f.d.memory.map_thunks(&code).unwrap();
+            f.d.memory.write_u32(f.first+4,handler).unwrap();
+            let pending=f.pending(f.target,vec![(f.first,handler)]);
+            let error=unsafe{complete_pending_unwind(p,pending)}.unwrap_err();
+            assert!(error.contains("changed exception flags or stack bounds"));
+            assert_eq!(f.d.memory.read_u32(f.teb).unwrap(),f.first);
+            assert!(!f.d.seh_search_active);
+            f.d.memory.write_bytes(f.record,&[0;80]).unwrap();
+            f.d.memory.write_u32(f.teb+8,f.stack).unwrap();
+        }
+    }
