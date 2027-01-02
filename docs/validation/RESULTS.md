@@ -29,3 +29,7 @@ For new runs append a small dated record containing actual HEAD, target/features
 ## 2027-01-02 — native regression baseline
 
 Owner terminal transcript at `3ba18239`: fast-forward from `b5ddbfad`; source audit reported REVIEW 881-line menu_button_start.rs and EXCEPT 565-line invoke_captured.rs. `fish runtime/tools/native_deps.fish --test -- --test-threads=1` (log `/tmp/recoil-tests.log`): 493 passed, 0 failed, 0 ignored, 0 filtered, 0.35s. Native helper compilation succeeded. Gameplay and performance not rerun in this transcript.
+
+## 2027-01-02 — focused Instant assignments
+
+Owner terminal transcript on GoodOlBessy, fast-forward `3ba18239` to `a10e382d`, i686 native-validation helper, SDL2 2.32.77. `fish runtime/tools/native_deps.fish --test owner_list_ -- --test-threads=1`: 5 passed, 0 failed, 0 ignored, 509 filtered. `fish runtime/tools/native_deps.fish --test native_seh_search -- --test-threads=1`: 3 passed, 0 failed, 0 ignored, 511 filtered. Compilation succeeded with 36 warnings. Exit codes not explicitly printed; both test summaries OK. Local prompt shows dirty tree; exact local changes not supplied. Full suite, size audit and gameplay not rerun in this transcript.
