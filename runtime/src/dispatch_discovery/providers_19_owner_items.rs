@@ -15,6 +15,7 @@ struct OwnerItems {
     fixed:Option<(u32,u32)>,
     items:Vec<OwnerItem>,
     selected:Option<usize>,
+    top:usize,
     pending:Option<OwnerItemMeasurement>,
     deleting:Option<OwnerItemDeletion>,
 }
@@ -52,7 +53,7 @@ pub(crate) fn register_owner_items(crt:&mut CrtState,owner:u32)->Vec<u32>{
     let mut fixed=Vec::new();
     for (control,identity) in controls{
         if crt.owner_items.contains_key(&control){continue;}
-        crt.owner_items.insert(control,OwnerItems{identity,fixed:None,items:Vec::new(),selected:None,pending:None,deleting:None});
+        crt.owner_items.insert(control,OwnerItems{identity,fixed:None,items:Vec::new(),selected:None,top:0,pending:None,deleting:None});
         if identity.style&0x30==0x10{fixed.push(control);}
     }
     fixed
@@ -97,6 +98,7 @@ pub(crate) fn finish_owner_measurement(crt:&mut CrtState,request:OwnerItemMeasur
     if width>1024||!(1..=1024).contains(&height){return None;}
     if let Some(index)=request.index{
         if index>state.items.len()||state.items.len()>=1024{return None;}
+        if state.top>0&&index<=state.top{state.top+=1;}
         state.items.insert(index,OwnerItem{data:request.packet.data,dimensions:(width,height)});
         state.selected=state.selected.map(|i|if i>=index{i+1}else{i});
         invalidate_modal_owner_draw(crt,request.control);
@@ -136,6 +138,8 @@ pub(crate) fn owner_item_message(crt:&mut CrtState,[control,message,wparam,data]
         (2,0x186)|(3,0x14e)=>7, // SETCURSEL
         (2,0x182)|(3,0x144)=>8, // DELETESTRING
         (2,0x184)|(3,0x14b)=>9, // RESETCONTENT
+        (2,0x18e)=>10, // GETTOPINDEX
+        (2,0x197)=>11, // SETTOPINDEX
         _=>return Value(ERR),
     };
     match op{
@@ -143,8 +147,15 @@ pub(crate) fn owner_item_message(crt:&mut CrtState,[control,message,wparam,data]
         3=>Value(state.items.get(wparam as usize).map_or(ERR,|item|item.data)),
         5=>Value(state.fixed.or_else(||state.items.get(wparam as usize).map(|item|item.dimensions)).map_or(ERR,|d|d.1)),
         6=>Value(state.selected.map_or(ERR,|i|i as u32)),
+        10=>Value(state.top as u32),
         _ if state.pending.is_some()||state.deleting.is_some()=>Value(ERR),
         9=>Reset,
+        11=>{
+            let index=wparam as usize;
+            if index>=state.items.len(){return Value(ERR);}
+            if state.top!=index{state.top=index;invalidate_modal_owner_draw(crt,control);}
+            Value(0)
+        },
         8=>{
             let Some(item)=state.items.get(wparam as usize)else{return Value(ERR);};
             let request=OwnerItemDeletion{control,owner:identity.owner,target:identity.target,index:wparam,data:item.data,identity};
@@ -167,6 +178,7 @@ pub(crate) fn owner_item_message(crt:&mut CrtState,[control,message,wparam,data]
             if index>state.items.len(){return Value(ERR);}
             if identity.style&0x30==0x10{
                 let Some(dimensions)=state.fixed else{return Value(ERR);};
+                if state.top>0&&index<=state.top{state.top+=1;}
                 state.items.insert(index,OwnerItem{data,dimensions});
                 state.selected=state.selected.map(|i|if i>=index{i+1}else{i});
                 invalidate_modal_owner_draw(crt,control);
@@ -219,6 +231,8 @@ pub(crate) fn finish_owner_deletion(crt:&mut CrtState,request:OwnerItemDeletion,
     let index=request.index as usize;
     if state.items.get(index)?.data!=request.data{return None;}
     state.items.remove(index);
+    if index<state.top{state.top-=1;}
+    state.top=state.top.min(state.items.len().saturating_sub(1));
     state.selected=state.selected.and_then(|i|if i==index{None}else{Some(if i>index{i-1}else{i})});
     let count=state.items.len() as u32;
     invalidate_modal_owner_draw(crt,request.control);
@@ -248,7 +262,7 @@ fn modal_owner_list_draw_items(crt:&CrtState,root:u32,control:u32)->Vec<ModalOwn
     }
     let mut y=0;
     let mut rows=Vec::new();
-    for (index,item) in state.items.iter().enumerate(){
+    for (index,item) in state.items.iter().enumerate().skip(state.top){
         let bottom=y+item.dimensions.1 as i32;
         let rect=(0,y,width,bottom);
         if y>=height{break;}
@@ -262,6 +276,66 @@ fn modal_owner_list_draw_items(crt:&CrtState,root:u32,control:u32)->Vec<ModalOwn
         y=bottom;
     }
     rows
+}
+
+// Only the supported single-selection opaque list model is interactive.
+// Exclude styles needing different selection, keyboard callbacks or columns.
+pub(crate) fn modal_owner_list_style(style:u32)->bool{
+    matches!(style&0x30,0x10|0x20)&&style&0x6e4a==0
+}
+pub(crate) fn modal_owner_list_interactive(crt:&CrtState,root:u32,control:u32)->bool{
+    crt.modal_dialog.as_ref().is_some_and(|m|m.hwnd==root&&m.result.is_none())&&
+        owner_item_identity(crt,control).is_some_and(|id|id.kind==2&&modal_owner_list_style(id.style)&&
+            crt.owner_items.get(&control).is_some_and(|s|s.identity==id&&s.pending.is_none()&&s.deleting.is_none()))&&
+        modal_descendant_geometry(crt,root,control).is_some_and(|(_,_,enabled)|enabled)
+}
+
+// Use the same clipped, measured rectangles as WM_DRAWITEM. Coordinates
+// are in the root client, before host scaling.
+pub(crate) fn modal_owner_list_hit(crt:&CrtState,root:u32,control:u32,x:i32,y:i32)->Option<usize>{
+    if !modal_owner_list_interactive(crt,root,control){return None;}
+    modal_owner_list_draw_items(crt,root,control).into_iter().find(|row|{
+        let (l,t,r,b)=row.clip;
+        if x<l||x>=r||y<t||y>=b{return false;}
+        let Some(local_y)=y.checked_sub(row.bounds.1)else{return false;};
+        local_y>=row.rect.1&&local_y<row.rect.3
+    }).map(|row|row.item as usize)
+}
+
+// Return whether a user selection should notify the immediate parent.
+// Programmatic selection uses owner_item_message and never notifies.
+pub(crate) fn modal_owner_list_user_select(crt:&mut CrtState,root:u32,control:u32,index:usize)->bool{
+    if !modal_owner_list_interactive(crt,root,control){return false;}
+    let Some((_,_,_,height))=modal_client_rect(crt,control)else{return false;};
+    let Some(state)=crt.owner_items.get_mut(&control)else{return false;};
+    if index>=state.items.len()||state.selected==Some(index){return false;}
+    state.selected=Some(index);
+    if index<state.top{state.top=index;}
+    let occupied:u32=state.items[state.top..=index].iter().map(|item|item.dimensions.1).sum();
+    if occupied>height.max(0) as u32{
+        // Keep the selected row visible, including a row taller than the client.
+        let mut remaining=occupied;
+        while state.top<index&&remaining>height.max(0) as u32{
+            remaining-=state.items[state.top].dimensions.1;
+            state.top+=1;
+        }
+    }
+    let notify=state.identity.style&1!=0;
+    invalidate_modal_owner_draw(crt,control);
+    notify
+}
+
+pub(crate) fn modal_owner_list_key(crt:&mut CrtState,root:u32,control:u32,key:i32)->bool{
+    if !modal_owner_list_interactive(crt,root,control){return false;}
+    let Some(state)=crt.owner_items.get(&control)else{return false;};
+    let Some(last)=state.items.len().checked_sub(1)else{return false;};
+    let index=match key{
+        74=>0,77=>last, // Home/End
+        81=>state.selected.map_or(0,|i|(i+1).min(last)),
+        82=>state.selected.map_or(0,|i|i.saturating_sub(1)),
+        _=>return false,
+    };
+    modal_owner_list_user_select(crt,root,control,index)
 }
 
 pub(crate) fn owner_item_descendants(crt:&CrtState,root:u32)->Vec<u32>{
@@ -286,3 +360,34 @@ pub(crate) fn owner_destroy_allowed(crt:&CrtState,hwnd:u32)->bool{
 }
 #[cfg(test)]
 include!("providers_19_owner_items_tests.rs");
+
+#[cfg(test)]
+#[test]
+fn owner_list_user_selection_and_top_index_share_measured_rows(){
+    let mut crt=CrtState::default();
+    owner_item_test_dialog(&mut crt,0x401000,0x21,"listbox");
+    crt.window_rect.insert(1,(0,0,100,100));
+    crt.window_rect.insert(2,(0,0,80,35));
+    crt.window_visible.insert(2,true);
+    crt.modal_dialog=Some(ModalDialog{hwnd:1,result:None,parent:0,parent_enabled:true,focus:0,foreground:0});
+    register_owner_items(&mut crt,1);
+    for (data,height) in [(11,10),(22,20),(33,15),(44,20)]{
+        let OwnerItemReply::Measure(r)=owner_item_message(&mut crt,[2,0x180,0,data])else{panic!("measurement");};
+        finish_owner_measurement(&mut crt,r,Some((80,height))).unwrap();
+    }
+    assert_eq!(modal_owner_list_hit(&crt,1,2,3,10),Some(1));
+    assert_eq!(modal_owner_list_hit(&crt,1,2,3,35),None);
+    assert!(modal_owner_list_user_select(&mut crt,1,2,1));
+    assert!(!modal_owner_list_user_select(&mut crt,1,2,1));
+    assert!(modal_owner_list_key(&mut crt,1,2,77));
+    assert_eq!(crt.owner_items[&2].selected,Some(3));
+    assert_eq!(crt.owner_items[&2].top,2);
+    assert_eq!(modal_owner_list_hit(&crt,1,2,3,0),Some(2));
+    assert!(matches!(owner_item_message(&mut crt,[2,0x18e,0,0]),OwnerItemReply::Value(2)));
+    assert!(matches!(owner_item_message(&mut crt,[2,0x197,0,0]),OwnerItemReply::Value(0)));
+    assert_eq!(modal_owner_list_hit(&crt,1,2,3,0),Some(0));
+    crt.window_enabled.insert(2,false);
+    assert_eq!(modal_owner_list_hit(&crt,1,2,3,0),None);
+    assert!(!modal_owner_list_key(&mut crt,1,2,74));
+    assert_eq!(crt.owner_items[&2].selected,Some(3));
+}
