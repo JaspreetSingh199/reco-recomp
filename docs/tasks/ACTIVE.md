@@ -15,3 +15,7 @@ Remote P2 tasks may proceed independently where supported by source evidence. Do
 ## Owner-authorized P1 diagnostics (separate from P2)
 
 After the P2 build/test gate, run the quick diagnostic collector or all nine scenarios. See [P1 diagnostics](../validation/P1_DIAGNOSTICS.md). The collector tests passed in a targeted source fixture; Rust/i686 and live traces require Pauline. Do not mark P1 gameplay work complete from these provider logs.
+
+### P2 hardware crash repair
+
+Core at 0048f717: framebuffer dc669000, 640x480, pitch 1280; fault dc6ff014 is row 480, x10. Retail inclusive bottom clipping at 0048f61f used JBE rather than JB. Signature-guarded startup patch changes only that opcode; synthetic execution regression covers equality and adjacent bounds. Local compilation and gameplay validation pending. Software SIGILL remains separate. P1 remains deferred.

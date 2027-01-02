@@ -454,3 +454,37 @@
         }
     }
 
+    #[test]
+    fn alpha_bottom_clip_rejects_one_past_last_row() {
+        let base = 0x0048f000u32;
+        let site = 0x0048f61fu32;
+        let mut page = vec![0u8; 4096];
+        let off = (site - base) as usize;
+        page[off..off+5].copy_from_slice(&LiveMemory::ALPHA_BOTTOM_CLIP);
+        {
+            let mut bad = page.clone();
+            bad[off+1] = 4;
+            let mut m = LiveMemory::default();
+            m.map_image(base, &bad, &[5]).unwrap();
+            assert!(m.install_alpha_bottom_clip_fix().is_err());
+            assert_eq!(m.read_bytes(site, 5).unwrap(), bad[off..off+5]);
+        }
+        let mut m = LiveMemory::default();
+        m.map_image(base, &page, &[5]).unwrap();
+        m.install_alpha_bottom_clip_fix().unwrap();
+        let patched = m.read_bytes(site, 5).unwrap();
+        assert_eq!(patched, [0x72, 3, 0x8d, 0x42, 0xff]);
+        // Execute the installed branch and clamp in a synthetic cdecl fixture.
+        let mut code = vec![0x8b,0x44,0x24,4,0x8b,0x54,0x24,8,0x39,0xd0];
+        code.extend(patched);
+        code.push(0xc3);
+        let run: extern "C" fn(u32,u32)->u32 =
+            unsafe { std::mem::transmute(m.map_thunks(&code).unwrap() as usize) };
+        for limit in [480u32, 720, 1080] {
+            assert_eq!(run(limit-2,limit),limit-2);
+            assert_eq!(run(limit-1,limit),limit-1);
+            assert_eq!(run(limit,limit),limit-1);
+            assert_eq!(run(limit+1,limit),limit-1);
+        }
+        assert_eq!(run(463+18-1,480)-463+1,17);
+    }

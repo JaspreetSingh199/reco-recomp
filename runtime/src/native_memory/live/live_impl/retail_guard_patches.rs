@@ -1,4 +1,29 @@
     impl LiveMemory {
+        // Inclusive bottom coordinate must be strictly below framebuffer height.
+        // Core: y=463, height=18, limit=480; the old JBE admitted row 480.
+        const ALPHA_BOTTOM_CLIP: [u8; 5] = [0x76, 0x03, 0x8d, 0x42, 0xff];
+        pub(crate) fn install_alpha_bottom_clip_fix(&mut self) -> Result<(), String> {
+            let site = 0x0048f61fu32;
+            let expected = Self::ALPHA_BOTTOM_CLIP;
+            let (&base, (len, pages)) = self.images.range(..=site).next_back()
+                .ok_or("alpha clip image missing")?;
+            let off = (site - base) as usize;
+            if off.checked_add(expected.len()).is_none_or(|end| end > *len)
+                || off % 4096 + expected.len() > 4096
+                || pages[off / 4096] != 5
+                || unsafe { std::slice::from_raw_parts(site as *const u8, expected.len()) } != expected
+            {
+                return Err("alpha bottom clip signature mismatch".into());
+            }
+            let page = (site & !4095) as *mut c_void;
+            if unsafe { mprotect(page, 4096, 3) } != 0 {
+                return Err("alpha clip code protection failed".into());
+            }
+            unsafe { *(site as *mut u8) = 0x72; } // JB instead of JBE
+            if unsafe { mprotect(page, 4096, 5) } != 0 { std::process::abort(); }
+            Ok(())
+        }
+
         // Both difficulty filename selectors checked a different archive
         // collection than their immediate loader. Use the loader's own
         // mounted-archive search and translate its -1 miss sentinel to BOOL.
