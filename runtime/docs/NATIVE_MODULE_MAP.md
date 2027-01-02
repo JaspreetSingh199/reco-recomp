@@ -77,3 +77,5 @@ Final remote audit: all 327 tracked source/documentation files at 6a44c1a were r
 - `dispatch/boundary/owner_items.rs`: native owner-item message and destruction interception extracted from captured dispatch.
 
 - Menu button assembly: A plain retail BUTTONS leaf loads four independently owned bitmap states in its shared binder. Scale the whole set or none; the same current-header dimensions feed the draw and dynamic hit rectangle. One stack argument; align the call site for host SSE callbacks. EDI is callee-saved and reinitialized at commit_labels.
+
+- `dispatch_discovery/providers_19_owner_items_tests.rs`: owner-item fixtures and regressions, included at original lexical scope.
