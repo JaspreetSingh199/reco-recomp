@@ -105,7 +105,7 @@
     }
     unsafe fn search_exception(p:*mut NativeDispatch,record:[u32;20],context:Vec<u8>,chain:Vec<(u32,u32)>)->Result<Vec<u8>,String>{
         if context.len()!=716||record[4]>15{return Err("invalid native exception record/context".into());}
-        let (scratch,teb)={
+        let (scratch,teb,stack_bounds)={
             let d=unsafe{&mut *p};
             if d.seh_search_active{return Err("nested native SEH search unsupported".into());}
             if d.active_teb.map(|t|d.seh_chain(t)).transpose()?.unwrap_or_default()!=chain{
@@ -113,8 +113,12 @@
             }
             // Use one owned allocation; failure cannot strand partial
             // scratch mappings or leave the search flag permanently set.
+            let stack_bounds=match d.active_teb{
+                Some(t)=>Some(d.memory.read_bytes(t.checked_add(4).ok_or("TEB overflow")?,8)?),
+                None=>None,
+            };
             let scratch=d.memory.allocate(80+716+4)?;
-            (scratch,d.active_teb)
+            (scratch,d.active_teb,stack_bounds)
         };
         let result=(||{
             let record_ptr=scratch;
@@ -140,6 +144,14 @@
                     let d=unsafe{&*p};
                     if d.active_teb!=teb||teb.map(|t|d.seh_chain(t)).transpose()?.unwrap_or_default()!=chain{
                         return Err("native SEH handler changed registration chain".into());
+                    }
+                    if let (Some(t),Some(bounds))=(teb,stack_bounds.as_ref()){
+                        if d.memory.read_bytes(t.checked_add(4).ok_or("TEB overflow")?,8)?.as_slice()!=bounds.as_slice(){
+                            return Err("native SEH handler changed stack bounds".into());
+                        }
+                    }
+                    if d.memory.read_u32(record_ptr+16)?>15{
+                        return Err("native SEH handler changed exception parameter count".into());
                     }
                 }
                 eprintln!("NATIVE_SEH_DISPOSITION handler={handler:08x} frame={frame:08x} disposition={disposition}");
@@ -319,4 +331,44 @@
         d.seh_search_active=false;
         let cleanup=d.memory.free(scratch);
         finish_seh_cleanup(result,cleanup)
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn native_seh_search_rejects_stack_bound_and_parameter_mutation(){
+        let mut d=NativeDispatch::new(crate::dispatch::GuestCallRegistry::new());
+        let teb=d.memory.allocate(4096).unwrap();
+        let stack=d.memory.allocate(4096).unwrap();
+        let marker=stack+16;
+        d.active_teb=Some(teb);
+        d.memory.write_u32(teb,stack).unwrap();
+        d.memory.write_u32(teb+4,stack+4096).unwrap();
+        d.memory.write_u32(teb+8,stack).unwrap();
+        d.memory.write_u32(stack,u32::MAX).unwrap();
+        // Both handlers retain the chain and write the scratch address to
+        // the marker. One shrinks the TEB stack; one corrupts record count.
+        for change_bounds in [true,false]{
+            let mut code=vec![0x8b,0x44,0x24,4,0xa3];
+            code.extend(marker.to_le_bytes());
+            if change_bounds{
+                code.extend([0xc7,0x05]);
+                code.extend((teb+4).to_le_bytes());
+                code.extend((stack+4088).to_le_bytes());
+            }else{
+                code.extend([0xc7,0x40,0x10,16,0,0,0]);
+            }
+            code.extend([0x31,0xc0,0xc3]);
+            let handler=d.memory.map_thunks(&code).unwrap();
+            d.memory.write_u32(stack+4,handler).unwrap();
+            let chain=d.seh_chain(teb).unwrap();
+            let result=unsafe{search_exception(&mut d,[0;20],vec![0;716],chain)};
+            let message=if change_bounds{"changed stack bounds"}else{"changed exception parameter count"};
+            assert!(result.unwrap_err().contains(message));
+            assert!(!d.seh_search_active);
+            assert_eq!(d.memory.read_u32(teb).unwrap(),stack);
+            let scratch=d.memory.read_u32(marker).unwrap();
+            assert_ne!(scratch,0);
+            assert!(d.memory.allocation_size(scratch).is_err());
+            d.memory.write_u32(teb+4,stack+4096).unwrap();
+        }
     }
