@@ -22,7 +22,7 @@ Current phase status: [STATUS](../../docs/state/STATUS.md). Implementation is no
 - [ ] 185K Restore flags
 - [ ] 185L Resume safely (direct captured frame checked; propagated final resume without a live destination capture rejected)
 - [ ] 185M Test successful transfer (same-stack real-thunk regression source, native rerun pending; genuine nonlocal resume still unsupported)
-- [ ] 185N Test rejected and cross-thread transfers (synthetic rejection and TEB isolation regressions; rerun pending)
+- [ ] 185N Test rejected and cross-thread transfers (synthetic rejection, TEB isolation and handler-changed stack bounds/record count search regressions; rerun pending)
 
 ### 186 — Handler unwind (P2)
 
@@ -36,14 +36,14 @@ Current phase status: [STATUS](../../docs/state/STATUS.md). Implementation is no
 
 - [x] 187A Audit styles (source admission and supplied PE resource metadata reviewed; MFC owner-draw templates exist, codec static templates have no standard owner-draw flags; [evidence](../../docs/knowledge/P2_CODEC_DYNAMIC.md); reachability remains unverified)
 - [x] 187B Define MEASUREITEMSTRUCT (24-byte Win32 layout; identity and dimension validation regression source)
-- [ ] 187C Route WM_MEASUREITEM (native hidden dialog fixed creation and variable insertion integrated for opaque unsorted items; native validation and visible list/combo admission pending)
+- [ ] 187C Route WM_MEASUREITEM (native fixed creation and variable insertion integrated; bounded opaque list-only modal admission source added; native validation and combo admission pending)
 - [x] 187D Define DRAWITEMSTRUCT (48-byte Win32 layout, standard button/static source)
-- [ ] 187E Route WM_DRAWITEM (native modal button/static subset implemented; list/combo pending)
+- [ ] 187E Route WM_DRAWITEM (native modal button/static and bounded list rows; collapsed combo field source; combo popup and native validation pending)
 - [ ] 187F Integrate modal DC (borrowed clipped owner-draw button/static DC source; native validation pending)
 - [ ] 187G Clip controls (standard ancestor clipping integrated; owner-draw unverified)
-- [ ] 187H Selection/focus states (standard radio/input integrated; owner-draw unverified)
-- [ ] 187I Disabled states (standard ancestor disabled state integrated; owner-draw unverified)
-- [ ] 187J Redraw invalidation (nested WM_PAINT and native MoveWindow integrated; owner-draw unverified)
+- [ ] 187H Selection/focus states (standard radio/input and bounded list measured click/key selection, viewport and notification gating source integrated; combo popup and native validation pending)
+- [ ] 187I Disabled states (standard ancestor disabled state and owner list input rejection integrated; native validation pending)
+- [ ] 187J Redraw invalidation (nested WM_PAINT, native MoveWindow, retained-list erase and reentrant invalidation deferral source integrated; native validation pending)
 - [ ] 187K Regression (packet, clip, disabled/focus and DC cleanup source for button/static; owner-item reservation, rejection, stale owner, destruction and real measurement thunk source added; native execution pending)
 
 ### 188 — Dialog lifecycle (P2)
