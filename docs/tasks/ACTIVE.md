@@ -35,3 +35,7 @@ Caller records overlapping TEB stack fields, registrations or the captured thunk
 ### 185I / 189F codec cleanup
 
 Open, close, driver-call completion and replay scratch release retain the pre-callback module identity and quarantine on mandatory cleanup failure. Frame completion also quarantines if scratch release or header restoration fails. Synthetic cleanup-failure admission regression added; native execution pending.
+
+### 187D–J standard owner-draw button/static subset
+
+Standard owner-draw button/static templates can use a guest WM_DRAWITEM callback through the existing retained modal canvas. Temporary 48-byte Win32 packet and borrowed clipped DC are cleaned after normal/error returns. Button input/focus/pressed/disabled changes trigger redraw; static controls remain noninteractive. Explicit invalidation is consumed by the modal loop (UpdateWindow delivery is deferred for this subset). Synthetic packet/clip/ownership regression source added. Native execution, retail reachability and owner-drawn list/combo measurement and item handling remain open.

@@ -222,8 +222,8 @@ fn parse_dialog_template(bytes:&[u8],modal:bool)->Option<HiddenDialogTemplate>{
         let class=match class?{0x80=>"button",0x81=>"edit",0x82=>"static",0x83=>"listbox",0x84=>"scrollbar",0x85=>"combobox",_=>return None};
         let(ordinal,text)=r.field()?;
         if modal&&(ordinal.is_some()||match class {
-            "button"=>!matches!(style&0xf,0|1|3|7),
-            "static"=>!matches!(style&0x1f,0|1|2),
+            "button"=>!matches!(style&0xf,0|1|3|7|0xb),
+            "static"=>!matches!(style&0x1f,0|1|2|0xd),
             "combobox"=>style&3!=2||style&0x100!=0,
             "edit"=>style&0x2000==0||style&0x4!=0, // single-line ES_NUMBER
             _=>true,
@@ -417,6 +417,7 @@ fn modal_geometry_changed(crt:&mut CrtState,hwnd:u32,old:(i32,i32,i32,i32),repai
 }
 fn modal_update_paint(crt:&mut CrtState,hwnd:u32)->Option<ProviderReturn>{
     if !modal_owns_window(crt,hwnd)||!crt.modal_invalid.contains_key(&hwnd){return None;}
+    if modal_builtin_owner_draw(crt,hwnd){return None;} // Native modal loop owns DRAWITEMSTRUCT.
     crt.message_queue.retain(|m|m.hwnd!=hwnd||m.message!=0xf);
     modal_paint_callback(crt,hwnd).map(|target|ProviderReturn::GuestCallSequence{
         calls:vec![GuestCall{target,arguments:vec![hwnd,0xf,0,0]}],final_eax:Some(1)})

@@ -1,0 +1,127 @@
+// Standard Win32 button/static owner drawing. List and combo owner drawing
+// requires a separate item model and WM_MEASUREITEM contract.
+pub(crate) fn modal_owner_draw_type(class:&str,style:u32)->Option<u32>{
+    match class {
+        "button" if style&0xf==0xb=>Some(4), // ODT_BUTTON
+        "static" if style&0x1f==0xd=>Some(5), // ODT_STATIC
+        _=>None,
+    }
+}
+
+fn modal_builtin_owner_draw(crt:&CrtState,hwnd:u32)->bool{
+    crt.window_proc.get(&hwnd)==Some(&0x7ffe0254)&&
+        crt.window_class.get(&hwnd).and_then(|class|modal_owner_draw_type(class,*crt.window_style.get(&hwnd)?)).is_some()
+}
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) struct ModalOwnerDraw {
+    pub control:u32,
+    owner:u32,
+    target:u32,
+    id:u32,
+    kind:u32,
+    state:u32,
+    bounds:(i32,i32,i32,i32),
+    clip:(i32,i32,i32,i32),
+}
+
+fn modal_owner_draw_item(crt:&CrtState,root:u32,control:u32,pressed:Option<u32>)->Option<ModalOwnerDraw>{
+    if crt.window_proc.get(&control)!=Some(&0x7ffe0254){return None;}
+    let kind=modal_owner_draw_type(crt.window_class.get(&control)?,*crt.window_style.get(&control)?)?;
+    let (bounds,clip,enabled)=modal_descendant_geometry(crt,root,control)?;
+    let owner=*crt.window_parent.get(&control)?;
+    let target=*crt.window_proc.get(&owner)?;
+    if target==0||target==0x7ffe0254{return None;}
+    let (_,_,width,height)=modal_client_rect(crt,control)?;
+    if !(1..=1024).contains(&width)||!(1..=1024).contains(&height){return None;}
+    let state=u32::from(kind==4&&pressed==Some(control)&&enabled)
+        | (if enabled{0}else{4}) | (if crt.focused_window==control{0x10}else{0});
+    Some(ModalOwnerDraw{control,owner,target,id:*crt.window_id.get(&control)?,kind,state,bounds,clip})
+}
+
+pub(crate) fn modal_owner_draw_items(crt:&CrtState,root:u32,pressed:Option<u32>)->Vec<(ModalOwnerDraw,bool)>{
+    crt.window_parent.keys().filter_map(|&control|{
+        let item=modal_owner_draw_item(crt,root,control,pressed)?;
+        Some((item,crt.modal_invalid.contains_key(&control)))
+    }).collect()
+}
+
+impl ModalOwnerDraw {
+    // DRAWITEMSTRUCT, Win32 ABI: twelve 32-bit words including RECT.
+    pub(crate) fn bytes(self,hdc:u32)->[u8;48]{
+        let words=[self.kind,self.id,0,1,self.state,self.control,hdc,
+            0,0,(self.bounds.2-self.bounds.0) as u32,(self.bounds.3-self.bounds.1) as u32,0];
+        let mut bytes=[0u8;48];
+        for (index,word) in words.into_iter().enumerate(){
+            bytes[index*4..index*4+4].copy_from_slice(&word.to_le_bytes());
+        }
+        bytes
+    }
+    pub(crate) fn callback(self,packet:u32)->GuestCall{
+        GuestCall{target:self.target,arguments:vec![self.owner,0x2b,self.id,packet]}
+    }
+}
+
+pub(crate) fn begin_modal_owner_draw(crt:&mut CrtState,root:u32,item:ModalOwnerDraw,pressed:Option<u32>)->Option<u32>{
+    if modal_owner_draw_item(crt,root,item.control,pressed)!=Some(item){return None;}
+    // Allocate/validate the retained client canvas before invoking the owner.
+    modal_canvas(crt,item.control)?;
+    modal_validate(crt,item.control);
+    let hdc=gdi_next_handle(crt);
+    // Borrowed drawing context. A guest ReleaseDC cannot retire a borrowed
+    // paint context; teardown also retires the DC if its control disappears.
+    let clip=(item.clip.0-item.bounds.0,item.clip.1-item.bounds.1,
+        item.clip.2-item.bounds.0,item.clip.3-item.bounds.1);
+    crt.modal_paint_clips.insert(hdc,clip);
+    crt.paint_contexts.insert(hdc,item.control);
+    crt.gdi_objects.insert(hdc,GdiObject::Dc(GdiDc{bitmap:0,hwnd:item.control,
+        is_window_dc:true,font:0,text_color:0,bk_color:0x00ff_ffff,bk_mode:2}));
+    Some(hdc)
+}
+
+pub(crate) fn finish_modal_owner_draw(crt:&mut CrtState,control:u32,hdc:u32)->Result<(),String>{
+    if !crt.window_proc.contains_key(&control)&&!crt.gdi_objects.contains_key(&hdc){return Ok(());}
+    let intact=crt.paint_contexts.get(&hdc)==Some(&control)&&
+        matches!(crt.gdi_objects.get(&hdc),Some(GdiObject::Dc(dc)) if dc.is_window_dc&&dc.hwnd==control);
+    if crt.paint_contexts.get(&hdc)==Some(&control){crt.paint_contexts.remove(&hdc);}
+    crt.modal_paint_clips.remove(&hdc);
+    if matches!(crt.gdi_objects.get(&hdc),Some(GdiObject::Dc(dc)) if dc.is_window_dc&&dc.hwnd==control){
+        crt.gdi_dc_brushes.remove(&hdc);
+        crt.gdi_objects.remove(&hdc);
+    }
+    if intact{Ok(())}else{Err("modal owner-draw context changed during callback".into())}
+}
+
+#[cfg(test)]
+#[test]
+fn modal_owner_draw_packet_state_and_borrowed_dc(){
+    let mut crt=CrtState::default();
+    let (root,control)=(0x7000,0x7004);
+    crt.window_proc.insert(root,0x1234);
+    crt.window_proc.insert(control,0x7ffe0254);
+    crt.window_parent.insert(control,root);
+    crt.window_class.insert(control,"button".into());
+    crt.window_style.insert(control,0x5000000b);
+    crt.window_id.insert(control,7);
+    crt.window_rect.insert(root,(0,0,100,80));
+    crt.window_rect.insert(control,(80,10,110,30));
+    crt.window_visible.insert(control,true);
+    crt.focused_window=control;
+    crt.modal_dialog=Some(ModalDialog{hwnd:root,result:None,parent:0,parent_enabled:true,focus:0,foreground:0});
+    let item=modal_owner_draw_items(&crt,root,Some(control))[0].0;
+    let hdc=begin_modal_owner_draw(&mut crt,root,item,Some(control)).unwrap();
+    let words:Vec<_>=item.bytes(hdc).chunks_exact(4).map(|b|u32::from_le_bytes(b.try_into().unwrap())).collect();
+    assert_eq!(words,[4,7,0,1,0x11,control,hdc,0,0,30,20,0]);
+    assert_eq!(crt.modal_paint_clips.get(&hdc),Some(&(0,0,20,20)));
+    assert_eq!(item.callback(0x8000).arguments,vec![root,0x2b,7,0x8000]);
+    finish_modal_owner_draw(&mut crt,control,hdc).unwrap();
+    assert!(!crt.gdi_objects.contains_key(&hdc));
+    assert!(!crt.paint_contexts.contains_key(&hdc));
+    crt.window_enabled.insert(control,false);
+    let disabled=modal_owner_draw_items(&crt,root,Some(control))[0].0;
+    assert_eq!(disabled.state,0x14);
+    assert!(begin_modal_owner_draw(&mut crt,root,item,Some(control)).is_none());
+    let hdc=begin_modal_owner_draw(&mut crt,root,disabled,Some(control)).unwrap();
+    destroy_dialog_subtree(&mut crt,root);
+    finish_modal_owner_draw(&mut crt,control,hdc).unwrap();
+}

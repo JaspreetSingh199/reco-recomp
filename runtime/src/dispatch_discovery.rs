@@ -30,6 +30,7 @@ include!("dispatch_discovery/providers_14_gdi_text_metrics.rs");
 include!("dispatch_discovery/providers_15_gdi_layout_text.rs");
 include!("dispatch_discovery/providers_16_gdi_blit.rs");
 include!("dispatch_discovery/providers_17_resolve_avi_asset.rs");
+include!("dispatch_discovery/providers_18_owner_draw.rs");
 include!("dispatch_discovery/registry_01_guest_call_registry.rs");
 include!("dispatch_discovery/registration_01_register_bootstrap_crt.rs");
 include!("dispatch_discovery/registration_02_register_bootstrap_user32.rs");

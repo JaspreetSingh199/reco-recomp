@@ -1,9 +1,40 @@
     #[cfg(feature="interactive")]
+    unsafe fn draw_modal_owner_controls(p:*mut NativeDispatch,hwnd:u32,
+        drawn:&mut std::collections::BTreeMap<u32,crate::dispatch::ModalOwnerDraw>)->BridgeResult<()>{
+        use crate::dispatch::*;
+        let pressed=unsafe{(&*p).window.as_ref().and_then(|window|window.modal_pressed_control())};
+        let items=modal_owner_draw_items(unsafe{&(*p).crt},hwnd,pressed);
+        drawn.retain(|control,_|items.iter().any(|(item,_)|item.control==*control));
+        for (item,invalid) in items{
+            if !invalid&&drawn.get(&item.control)==Some(&item){continue;}
+            let d=unsafe{&mut *p};
+            if d.crt.modal_dialog.as_ref().is_none_or(|modal|modal.hwnd!=hwnd||modal.result.is_some()){break;}
+            let packet=d.memory.allocate(48)?;
+            let Some(hdc)=begin_modal_owner_draw(&mut d.crt,hwnd,item,pressed)else{
+                d.memory.free(packet)?;
+                continue;
+            };
+            let result=match d.memory.write_bytes(packet,&item.bytes(hdc)){
+                Ok(())=>unsafe{call_guest(p,&item.callback(packet))}.map(|_|()),
+                Err(error)=>Err(error.into()),
+            };
+            let d=unsafe{&mut *p};
+            let dc=finish_modal_owner_draw(&mut d.crt,item.control,hdc);
+            let free=d.memory.free(packet);
+            finish_bridge_cleanup(finish_bridge_cleanup(result,dc),free)?;
+            drawn.insert(item.control,item);
+        }
+        Ok(())
+    }
+
+    #[cfg(feature="interactive")]
     unsafe fn run_modal(p:*mut NativeDispatch,init:crate::dispatch::GuestCall)->BridgeResult<u32>{
         let hwnd=init.arguments[0];
         let result=(||{
             unsafe{call_guest(p,&init)}?;
+            let mut drawn=std::collections::BTreeMap::new();
             loop{
+                unsafe{draw_modal_owner_controls(p,hwnd,&mut drawn)}?;
                 let event={
                     let d=unsafe{&mut *p};
                     if let Some(value)=d.crt.modal_dialog.as_ref().and_then(|m|m.result){return Ok(value);}
