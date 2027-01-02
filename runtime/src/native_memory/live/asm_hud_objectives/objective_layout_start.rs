@@ -45,6 +45,10 @@ recoil_ol_panel_3:
     lea eax,[ebp-24]
     mov [ebp-68],eax
 .Lol_panel_call:
+    // Preserve the local frame while aligning the outgoing callback.
+    mov edi,esp
+    and esp,-16
+    sub esp,8
     push dword ptr [ebp+12]
     push dword ptr [ebp+8]
     mov ecx,[ebp-68]
@@ -54,6 +58,7 @@ recoil_ol_panel_3:
 recoil_ol_panel_bind:
     .long 0x00413b10
     call eax
+    mov esp,edi
     add esp,64
     pop edi
     pop esi
@@ -89,6 +94,10 @@ recoil_ol_title_1:
     lea eax,[ebp-24]
     mov [ebp-68],eax
 .Lol_title_call:
+    // Preserve the local frame while aligning the outgoing callback.
+    mov edi,esp
+    and esp,-16
+    sub esp,8
     push dword ptr [ebp+12]
     push dword ptr [ebp+8]
     mov ecx,[ebp-68]
@@ -98,6 +107,7 @@ recoil_ol_title_1:
 recoil_ol_title_bind:
     .long 0x00413ad0
     call eax
+    mov esp,edi
     add esp,64
     pop edi
     pop esi
@@ -133,6 +143,10 @@ recoil_ol_body_1:
     lea eax,[ebp-24]
     mov [ebp-68],eax
 .Lol_body_call:
+    // Preserve the local frame while aligning the outgoing callback.
+    mov edi,esp
+    and esp,-16
+    sub esp,8
     push dword ptr [ebp+12]
     push dword ptr [ebp+8]
     mov ecx,[ebp-68]
@@ -142,6 +156,7 @@ recoil_ol_body_1:
 recoil_ol_body_bind:
     .long 0x00413ad0
     call eax
+    mov esp,edi
     add esp,64
     pop edi
     pop esi
@@ -185,6 +200,9 @@ recoil_ol_primitive_3:
     lea eax,[ebp-24]
     mov [ebp-68],eax
 .Lol_primitive_call:
+    // Preserve the local frame while aligning the outgoing callback.
+    mov edi,esp
+    and esp,-16
     push dword ptr [ebp+20]
     push dword ptr [ebp+16]
     push dword ptr [ebp+12]
@@ -196,6 +214,7 @@ recoil_ol_primitive_3:
 recoil_ol_primitive_bind:
     .long 0x00413c10
     call eax
+    mov esp,edi
     add esp,64
     pop edi
     pop esi
@@ -231,6 +250,10 @@ recoil_ol_notice_1:
     lea eax,[ebp-24]
     mov [ebp-68],eax
 .Lol_notice_call:
+    // Preserve the local frame while aligning the outgoing callback.
+    mov edi,esp
+    and esp,-16
+    sub esp,8
     push dword ptr [ebp+12]
     push dword ptr [ebp+8]
     mov ecx,[ebp-68]
@@ -240,6 +263,7 @@ recoil_ol_notice_1:
 recoil_ol_notice_bind:
     .long 0x00413ad0
     call eax
+    mov esp,edi
     add esp,64
     pop edi
     pop esi
