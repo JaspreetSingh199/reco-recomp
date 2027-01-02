@@ -35,7 +35,7 @@
             Ok(_)=>Ok(ICERR_UNSUPPORTED),
             Err(error)=>Err(error),
         };
-        finish_bridge_cleanup(result,completed)
+        finish_codec_cleanup(unsafe{&mut (*p).crt.msvfw},entry.codec.module_base,result,completed)
     }
 
     #[cfg(test)]
@@ -93,6 +93,9 @@
         let Some(origin)=frame.movie_origin else{return unsafe{frame_vfw_one(p,frame)};};
         if !unsafe{validate_vfw_frame_memory(p,&frame)}{return Ok(ICERR_BADPARAM);}
         if unsafe{(&*p).crt.msvfw.ready_to_decompress(frame.handle,frame.input_format,frame.output_format)}.is_err(){return Ok(ICERR_NOTREADY);}
+        let module=match unsafe{(&*p).crt.msvfw.hic(frame.handle)}{
+            Some(entry)=>entry.codec.module_base,None=>return Ok(ICERR_NOTREADY)
+        };
         let (previous,decoder_dirty)=unsafe{(&*p).crt.msvfw.movie_cursor(&frame)};
         let previous=previous.filter(|old|old.stream==origin.stream);
         if previous==Some(origin){
@@ -142,7 +145,7 @@
             Some(address)=>unsafe{(&mut *p).memory.free(address)},
             None=>Ok(()),
         };
-        finish_bridge_cleanup(replay,freed)
+        finish_codec_cleanup(unsafe{&mut (*p).crt.msvfw},module,replay,freed)
     }
 
     unsafe fn validate_vfw_frame_memory(p:*mut NativeDispatch,frame:&crate::vfw::VfwFrameCall)->bool{
@@ -184,11 +187,16 @@
             let field=frame.input_format.checked_add(20);
             match field.and_then(|a|d.memory.read_u32(a).ok().map(|old|(a,old))){
                 Some((a,old)) if d.memory.write_u32(a,frame.input_size).is_ok()=>Some((a,old)),
-                _=>{d.crt.msvfw.complete_frame(&frame,false).map_err(|e|format!("{e:?}"))?;return Ok(ICERR_BADPARAM);}
+                _=>{
+                    let state=&mut d.crt.msvfw;
+                    let cleanup=state.complete_frame(&frame,false).map_err(|e|format!("{e:?}"));
+                    return finish_codec_cleanup(state,entry.codec.module_base,Ok(ICERR_BADPARAM),cleanup);
+                }
             }
         }else{None};
         let scratch=unsafe{(&mut *p).memory.allocate(ICDECOMPRESS_SIZE)};
         let mut callback_fault=false;
+        let mut scratch_cleanup_fault=false;
         let result=match scratch{
             Ok(a)=>{
                 let written=unsafe{(&mut *p).memory.write_bytes(a,&frame.bytes())};
@@ -201,6 +209,7 @@
                     Err(e)=>Err(e.into()),
                 };
                 let freed=unsafe{(&mut *p).memory.free(a)};
+                scratch_cleanup_fault=freed.is_err();
                 finish_bridge_cleanup(called,freed)
             },
             Err(e)=>Err(e.into()),
@@ -210,7 +219,7 @@
             let state=unsafe{&mut (&mut *p).crt.msvfw};
             let completion=state.complete_frame(&frame,matches!(&result,Ok(ICERR_OK))&&restored.is_ok())
                 .map_err(|e|format!("VFW frame completion: {e:?}"));
-            if callback_fault{state.quarantine_module(entry.codec.module_base);}
+            if callback_fault||scratch_cleanup_fault||restored.is_err()||completion.is_err(){state.quarantine_module(entry.codec.module_base);}
             completion
         };
         let result=finish_bridge_cleanup(result,restored);
@@ -295,29 +304,21 @@
         if !unsafe{(&*p).memory.is_executable(call.driver_proc)}{
             return Ok(crate::vfw::ICERR_UNSUPPORTED);
         }
-        if unsafe{(&mut *p).crt.msvfw.start_driver_call(&call)}.is_err(){
-            return Ok(crate::vfw::ICERR_NOTREADY);
-        }
+        let module={
+            let state=unsafe{&mut (*p).crt.msvfw};
+            let Some(module)=state.hic(call.handle).map(|entry|entry.codec.module_base)else{
+                return Ok(crate::vfw::ICERR_NOTREADY);
+            };
+            if state.start_driver_call(&call).is_err(){return Ok(crate::vfw::ICERR_NOTREADY);}
+            module
+        };
         let guest=crate::dispatch::GuestCall{target:call.driver_proc,arguments:call.arguments().to_vec()};
         let result=unsafe{call_guest(p,&guest)};
         let value=result.as_ref().copied().unwrap_or(crate::vfw::ICERR_UNSUPPORTED);
-        let cleanup=(||->Result<(),String>{
-            let state=unsafe{&mut (&mut *p).crt.msvfw};
-            let completion=state.finish_driver_call(&call,value).map_err(|e|format!("VFW completion: {e:?}"));
-            let quarantine=if result.is_err(){
-                let module=state.hic(call.handle).map(|entry|entry.codec.module_base);
-                match module{
-                    Some(module)=>{state.quarantine_module(module);Ok(())},
-                    None=>Err("VFW handle disappeared".to_string()),
-                }
-            }else{Ok(())};
-            match (completion,quarantine){
-                (Ok(()),Ok(()))=>Ok(()),
-                (Err(error),Ok(()))|(Ok(()),Err(error))=>Err(error),
-                (Err(error),Err(other))=>Err(format!("{error}; {other}")),
-            }
-        })();
-        finish_bridge_cleanup(result,cleanup)
+        let state=unsafe{&mut (*p).crt.msvfw};
+        let cleanup=state.finish_driver_call(&call,value).map_err(|e|format!("VFW completion: {e:?}"));
+        if result.is_err(){state.quarantine_module(module);}
+        finish_codec_cleanup(state,module,result,cleanup)
     }
 
     #[cfg(test)]
@@ -347,4 +348,3 @@
         assert_eq!(unsafe{finish_vfw(p,end)}.unwrap(),ICERR_OK);
         assert_eq!(d.crt.msvfw.hic(hic).unwrap().state,VfwHandleState::Located);
     }
-

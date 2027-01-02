@@ -31,3 +31,7 @@ Direct RtlUnwind validates the live PUSHFD/PUSHAD capture and four argument word
 ### 185L / 186 safety checks
 
 Caller records overlapping TEB stack fields, registrations or the captured thunk frame now fail before mutation. Unwind handlers cannot change unwind flags, exceed the parameter limit or alter TEB stack bounds and still unlink their frame. Propagated requests cannot complete at an ordinary provider return without a live destination capture, even if EIP matches; forwarding through supported callback boundaries remains available. Synthetic rejection tests added. Genuine nonlocal restoration and nested/collided semantics remain open.
+
+### 185I / 189F codec cleanup
+
+Open, close, driver-call completion and replay scratch release retain the pre-callback module identity and quarantine on mandatory cleanup failure. Frame completion also quarantines if scratch release or header restoration fails. Synthetic cleanup-failure admission regression added; native execution pending.

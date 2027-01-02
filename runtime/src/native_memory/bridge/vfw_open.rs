@@ -2,6 +2,15 @@
         unsafe{call_guest(p,&crate::dispatch::GuestCall{target,arguments:vec![id,crate::vfw::DRIVER_PROC_HDRVR,msg,first,second]})}
     }
 
+    // A mandatory codec cleanup failure invalidates the module lifecycle,
+    // even if the original callback returned success. Keep the module
+    // identity captured before reentry rather than looking up a stale HIC.
+    fn finish_codec_cleanup<T>(state:&mut crate::vfw::VfwState,module:u32,
+        result:BridgeResult<T>,cleanup:Result<(),String>)->BridgeResult<T>{
+        if cleanup.is_err(){state.quarantine_module(module);}
+        finish_bridge_cleanup(result,cleanup)
+    }
+
     unsafe fn open_vfw(p:*mut NativeDispatch,handle:u32)->BridgeResult<u32>{
         use crate::vfw::*;
         let entry=match unsafe{(&mut *p).crt.msvfw.reserve_open(handle)}{
@@ -10,7 +19,11 @@
         };
         let target=entry.codec.driver_proc;
         let scratch=match unsafe{(&mut *p).memory.allocate(ICOPEN_SIZE)}{
-            Ok(a)=>a,Err(_)=>{unsafe{(&mut *p).crt.msvfw.finish_open(handle,0)}.map_err(|e|format!("{e:?}"))?;return Ok(0);}
+            Ok(a)=>a,Err(_)=>{
+                let state=unsafe{&mut (*p).crt.msvfw};
+                let cleanup=state.finish_open(handle,0).map_err(|e|format!("{e:?}"));
+                return finish_codec_cleanup(state,entry.codec.module_base,Ok(0),cleanup);
+            }
         };
         let(mut loaded,mut enabled,mut id)=(false,false,0);
         let opened=(||->BridgeResult<bool>{
@@ -58,7 +71,28 @@
             Err(error)=>Err(error),
         };
         if let Some(error)=rollback_error{result=Err(error);}
-        result=finish_bridge_cleanup(result,free);
-        finish_bridge_cleanup(result,completed)
+        let state=unsafe{&mut (*p).crt.msvfw};
+        result=finish_codec_cleanup(state,entry.codec.module_base,result,free);
+        finish_codec_cleanup(state,entry.codec.module_base,result,completed)
     }
 
+
+    #[cfg(test)]
+    #[test]
+    fn codec_cleanup_failure_quarantines_original_module(){
+        use crate::vfw::*;
+        let mut d=NativeDispatch::new(crate::dispatch::GuestCallRegistry::new());
+        let proc=d.memory.map_thunks(&[0xc2,20,0]).unwrap();
+        let module=0x10000000;
+        let state=&mut d.crt.msvfw;
+        state.register_codec(FOURCC_VIDC,FOURCC_IV50,proc,module,|a|a==proc).unwrap();
+        state.mark_module_attached(module);
+        assert!(state.codec_available(FOURCC_VIDC,FOURCC_IV50));
+        assert_eq!(finish_codec_cleanup(state,module,Ok(42),Ok(())).unwrap(),42);
+        assert!(state.codec_available(FOURCC_VIDC,FOURCC_IV50));
+        // Failure after an apparent success is not a successful publication.
+        let result=finish_codec_cleanup(state,module,Ok(42),Err("cleanup".into()));
+        assert!(matches!(result,Err(BridgeError::Message(ref e)) if e=="cleanup"));
+        assert!(!state.codec_available(FOURCC_VIDC,FOURCC_IV50));
+        assert!(state.locate(FOURCC_VIDC,FOURCC_IV50,ICMODE_DECOMPRESS,0x100,0x200).is_none());
+    }
