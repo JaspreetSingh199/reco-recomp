@@ -225,6 +225,9 @@ fn parse_dialog_template(bytes:&[u8],modal:bool)->Option<HiddenDialogTemplate>{
             "button"=>!matches!(style&0xf,0|1|3|7|0xb),
             "static"=>!matches!(style&0x1f,0|1|2|0xd),
             "combobox"=>!modal_standard_combo(style),
+            // Bounded opaque owner list only. Native scrollbar and multi-column
+            // presentation are not implemented; do not admit those templates.
+            "listbox"=>style&0x4030_0000!=0x4000_0000||!modal_owner_list_style(style),
             "edit"=>style&0x2000==0||style&0x4!=0, // single-line ES_NUMBER
             _=>true,
         }){return None;}
@@ -499,4 +502,28 @@ pub(crate) fn begin_modal_dialog(crt:&mut CrtState,io:&dyn GuestIo,args:&[u32])-
     crt.modal_dialog=Some(ModalDialog{hwnd,result:None,parent,parent_enabled:enabled,focus,foreground});
     modal_invalidate(crt,hwnd,None,false);
     Ok(call)
+}
+
+#[cfg(test)]
+#[test]
+fn modal_template_admits_only_supported_owner_list_styles(){
+    fn template(style:u32,class:u16)->Vec<u8>{
+        let mut b=Vec::new();
+        b.extend_from_slice(&0u32.to_le_bytes()); // dialog style
+        b.extend_from_slice(&0u32.to_le_bytes()); // ex-style
+        for word in [1u16,0,0,100,100,0,0,0]{b.extend_from_slice(&word.to_le_bytes());}
+        while b.len()%4!=0{b.push(0);}
+        b.extend_from_slice(&style.to_le_bytes());
+        b.extend_from_slice(&0u32.to_le_bytes());
+        for word in [0u16,0,60,40,7,0xffff,class,0,0]{b.extend_from_slice(&word.to_le_bytes());}
+        b
+    }
+    for style in [0x50010011,0x50010021]{
+        assert!(parse_dialog_template(&template(style,0x83),true).is_some());
+    }
+    for extra in [0x2,0x8,0x40,0x200,0x400,0x800,0x2000,0x4000,0x00100000,0x00200000]{
+        assert!(parse_dialog_template(&template(0x50010011|extra,0x83),true).is_none());
+    }
+    assert!(parse_dialog_template(&template(0x50010001,0x83),true).is_none());
+    assert!(parse_dialog_template(&template(0x50010012,0x85),true).is_none());
 }
