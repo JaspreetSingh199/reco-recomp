@@ -475,7 +475,7 @@
         let id=ImportIdentity::new("DDRAW.dll",ImportSymbol::Name("__com_IDirectDrawSurface_5".into()));
         let target=registry.target_address(&id).unwrap();
         let invoke=|flags:u32,crt:&mut CrtState,io:&mut DdrawTestIo| {
-            let frame=GuestCallFrame{return_address:0,ecx:0,argument_base:0,arguments:vec![dst,0,src,0,flags,0x100]};
+            let frame=GuestCallFrame{return_address:0x00401000,ecx:0,argument_base:0,arguments:vec![dst,0,src,0,flags,0x100]};
             registry.invoke_with_io(&id,target,&frame,crt,io).unwrap()
         };
         let flags=DDBLT_KEYDESTOVERRIDE|DDBLT_KEYSRCOVERRIDE;

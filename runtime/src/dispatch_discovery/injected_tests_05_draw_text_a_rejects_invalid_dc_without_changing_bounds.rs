@@ -300,7 +300,7 @@
         register_bootstrap_kernel32(&mut registry).unwrap();
         let identity=ImportIdentity::new("KERNEL32.dll",ImportSymbol::Name("FormatMessageA".into()));
         let target=registry.target_address(&identity).unwrap();
-        let mut frame=GuestCallFrame{return_address:0,ecx:0,argument_base:0,
+        let mut frame=GuestCallFrame{return_address:0x00401000,ecx:0,argument_base:0,
             arguments:vec![0x900,base,0x110,0,0x80,256,0]};
         assert_eq!(registry.invoke_with_io(&identity,target,&frame,&mut crt,&mut io).unwrap(),ProviderReturn::U32(18));
         let p=io.read_u32(0x80).unwrap();

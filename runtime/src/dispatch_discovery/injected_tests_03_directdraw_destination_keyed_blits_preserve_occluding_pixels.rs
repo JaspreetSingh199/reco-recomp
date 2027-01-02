@@ -23,7 +23,7 @@
             (fast,vec![dst_handle,0,0,src_handle,0,DDBLTFAST_SRCCOLORKEY|DDBLTFAST_DESTCOLORKEY]),
         ] {
             let target=registry.target_address(&identity).unwrap();
-            let frame=GuestCallFrame{return_address:0,ecx:0,argument_base:0,arguments:args};
+            let frame=GuestCallFrame{return_address:0x00401000,ecx:0,argument_base:0,arguments:args};
             crt.ddraw.surfaces.get_mut(&dst_handle).unwrap().dest_color_key=None;
             io.write_bytes(dst_pixels,&before).unwrap();
             assert_eq!(registry.invoke_with_io(&identity,target,&frame,&mut crt,&mut io).unwrap(),ProviderReturn::U32(DDERR_NOCOLORKEY));
@@ -211,7 +211,7 @@
         let output=0x300;
         io.write_u32(output,108).unwrap();
         assert_eq!(registry.invoke_with_io(&get_desc,registry.target_address(&get_desc).unwrap(),
-            &GuestCallFrame{return_address:0,ecx:0,argument_base:0,arguments:vec![keyed_source,output]},
+            &GuestCallFrame{return_address:0x00401000,ecx:0,argument_base:0,arguments:vec![keyed_source,output]},
             &mut crt,&mut io).unwrap(),ProviderReturn::U32(DD_OK));
         assert_eq!(io.read_u32(output+4).unwrap()&(DDSD_CKDESTBLT|DDSD_CKSRCBLT),DDSD_CKDESTBLT|DDSD_CKSRCBLT);
         assert_eq!(io.read_u32(output+48).unwrap(),0xf800);
@@ -332,7 +332,7 @@
         let invoke=|name:&str,args:Vec<u32>,crt:&mut CrtState,io:&mut DdrawTestIo| {
             let identity=ImportIdentity::new("DDRAW.dll",ImportSymbol::Name(name.into()));
             let target=registry.target_address(&identity).unwrap();
-            let frame=GuestCallFrame{return_address:0,ecx:0,argument_base:0,arguments:args};
+            let frame=GuestCallFrame{return_address:0x00401000,ecx:0,argument_base:0,arguments:args};
             registry.invoke_with_io(&identity,target,&frame,crt,io).unwrap()
         };
         assert_eq!(invoke("DirectDrawCreate",vec![0,0x100,0],&mut crt,&mut io),ProviderReturn::U32(DD_OK));
@@ -382,7 +382,7 @@
         for version in 1..=4 {
             let view=ddraw_surface_interface_handle(&mut crt,&mut io,base,version).unwrap();
             io.write_bytes(0x100,&[0xaa;20]).unwrap();
-            let frame=GuestCallFrame{return_address:0,ecx:0,argument_base:0,arguments:vec![view,0x100]};
+            let frame=GuestCallFrame{return_address:0x00401000,ecx:0,argument_base:0,arguments:vec![view,0x100]};
             assert_eq!(registry.invoke_with_io(&identity,target,&frame,&mut crt,&mut io).unwrap(),ProviderReturn::U32(DD_OK));
             assert_eq!(io.read_u32(0x100).unwrap(),0x40);
             if version<4 {
@@ -446,7 +446,7 @@
         let invoke=|index:usize,args:Vec<u32>,crt:&mut CrtState,io:&mut DdrawTestIo| {
             let identity=ImportIdentity::new("DDRAW.dll",ImportSymbol::Name(format!("__com_IDirectDrawSurface_{index}")));
             let target=registry.target_address(&identity).unwrap();
-            let frame=GuestCallFrame{return_address:0,ecx:0,argument_base:0,arguments:args};
+            let frame=GuestCallFrame{return_address:0x00401000,ecx:0,argument_base:0,arguments:args};
             registry.invoke_with_io(&identity,target,&frame,crt,io).unwrap()
         };
         io.write_u32(0x100,5).unwrap(); io.write_u32(0x104,5).unwrap();

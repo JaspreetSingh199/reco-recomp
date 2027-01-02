@@ -118,7 +118,7 @@
         let mut io = DdrawTestIo::new(0x1000);
         let mut crt = CrtState::default();
         let create_frame = GuestCallFrame {
-            return_address: 0,
+            return_address:0x00401000,
             ecx: 0,
             argument_base: 0,
             arguments: vec![0x0040_0000, 0x0500, 0x100, 0],
@@ -132,7 +132,7 @@
 
         io.write_bytes(0x200, &GUID_SYS_KEYBOARD_BYTES).unwrap();
         let keyboard_create = GuestCallFrame {
-            return_address: 0,
+            return_address:0x00401000,
             ecx: interface,
             argument_base: 0,
             arguments: vec![interface, 0x200, 0x104, 0],
@@ -154,7 +154,7 @@
         format_bytes[20..24].copy_from_slice(&0x400u32.to_le_bytes());
         io.write_bytes(format, &format_bytes).unwrap();
         let set_format = GuestCallFrame {
-            return_address: 0,
+            return_address:0x00401000,
             ecx: keyboard,
             argument_base: 0,
             arguments: vec![keyboard, format],
@@ -171,7 +171,7 @@
         property_bytes[16..20].copy_from_slice(&16u32.to_le_bytes());
         io.write_bytes(0x480, &property_bytes).unwrap();
         let set_buffer_size = GuestCallFrame {
-            return_address: 0,
+            return_address:0x00401000,
             ecx: keyboard,
             argument_base: 0,
             arguments: vec![keyboard, 1, 0x480],
@@ -183,7 +183,7 @@
         assert_eq!(crt.dinput.devices[&keyboard].buffer_size, 16);
 
         let set_cooperative = GuestCallFrame {
-            return_address: 0,
+            return_address:0x00401000,
             ecx: keyboard,
             argument_base: 0,
             arguments: vec![keyboard, 0x1234, 0x0a],
@@ -198,7 +198,7 @@
         let count_pointer = 0x500;
         io.write_u32(count_pointer, 12).unwrap();
         let get_data_before_acquire = GuestCallFrame {
-            return_address: 0,
+            return_address:0x00401000,
             ecx: keyboard,
             argument_base: 0,
             arguments: vec![keyboard, 16, 0x600, count_pointer, 0],
@@ -210,7 +210,7 @@
         assert_eq!(io.read_u32(count_pointer).unwrap(), 12);
 
         let acquire = GuestCallFrame {
-            return_address: 0,
+            return_address:0x00401000,
             ecx: keyboard,
             argument_base: 0,
             arguments: vec![keyboard],
@@ -222,7 +222,7 @@
         assert!(crt.dinput.devices[&keyboard].acquired);
 
         let get_data = GuestCallFrame {
-            return_address: 0,
+            return_address:0x00401000,
             ecx: keyboard,
             argument_base: 0,
             arguments: vec![keyboard, 16, 0x600, count_pointer, 0],
@@ -235,7 +235,7 @@
 
         io.write_bytes(0x700, &GUID_SYS_MOUSE_BYTES).unwrap();
         let mouse_create = GuestCallFrame {
-            return_address: 0,
+            return_address:0x00401000,
             ecx: interface,
             argument_base: 0,
             arguments: vec![interface, 0x700, 0x704, 0],
@@ -248,7 +248,7 @@
         io.write_bytes(0x720, &IID_IDIRECTINPUTDEVICE2A_BYTES)
             .unwrap();
         let query_device2 = GuestCallFrame {
-            return_address: 0,
+            return_address:0x00401000,
             ecx: mouse,
             argument_base: 0,
             arguments: vec![mouse, 0x720, 0x724],
@@ -262,7 +262,7 @@
 
         io.write_bytes(0x740, &[0xaa; 16]).unwrap();
         let get_state = GuestCallFrame {
-            return_address: 0,
+            return_address:0x00401000,
             ecx: mouse,
             argument_base: 0,
             arguments: vec![mouse, 16, 0x740],
@@ -274,7 +274,7 @@
         assert_eq!(io.read_bytes(0x740, 16).unwrap(), vec![0xaa; 16]);
 
         let poll = GuestCallFrame {
-            return_address: 0,
+            return_address:0x00401000,
             ecx: mouse,
             argument_base: 0,
             arguments: vec![mouse],
@@ -285,7 +285,7 @@
         );
 
         let acquire_mouse = GuestCallFrame {
-            return_address: 0,
+            return_address:0x00401000,
             ecx: mouse,
             argument_base: 0,
             arguments: vec![mouse],
@@ -302,7 +302,7 @@
         assert_eq!(io.read_bytes(0x740, 16).unwrap(), vec![0; 16]);
 
         let poll = GuestCallFrame {
-            return_address: 0,
+            return_address:0x00401000,
             ecx: mouse,
             argument_base: 0,
             arguments: vec![mouse],
