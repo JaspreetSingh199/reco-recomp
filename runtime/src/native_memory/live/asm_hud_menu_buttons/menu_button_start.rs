@@ -1,7 +1,3 @@
-
-    // A plain retail BUTTONS leaf loads four independently owned bitmap
-    // states in its shared binder. Scale the whole set or none; the same
-    // current-header dimensions feed the draw and dynamic hit rectangle.
     core::arch::global_asm!(r#"
     .pushsection .text.recoil_menu_button,"ax",@progbits
     .global recoil_menu_button_start
@@ -825,8 +821,6 @@ recoil_menu_button_group:
     jne .Lbutton_commit_labels
     mov ecx,esi
     mov eax,[esi]
-    // One stack argument; align the call site for host SSE callbacks.
-    // EDI is callee-saved and reinitialized at commit_labels.
     mov edi,esp
     and esp,-16
     sub esp,12
