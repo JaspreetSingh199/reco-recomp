@@ -115,6 +115,77 @@ mod owner_item_tests {
         assert_eq!(value(owner_item_message(&mut crt,[2,0x188,0,0])),0);
         assert_eq!(value(owner_item_message(&mut crt,[2,0x199,0,0])),88);
     }
+
+    #[test]
+    fn owner_list_viewport_lifetime(){
+        let mut crt=fixture(0x10,"listbox");
+        register_owner_items(&mut crt,1);
+        let r=reserve_fixed_owner_measurement(&mut crt,2).unwrap();
+        assert_eq!(value(owner_item_message(&mut crt,[2,0x197,0,0])),u32::MAX);
+        assert_eq!(crt.owner_items[&2].top,0);
+        finish_owner_measurement(&mut crt,r,Some((80,16))).unwrap();
+        for (i,data) in [10,20,30,40].into_iter().enumerate(){
+            assert_eq!(value(owner_item_message(&mut crt,[2,0x180,0,data])),i as u32);
+        }
+        assert_eq!(value(owner_item_message(&mut crt,[2,0x197,2,0])),0);
+        assert_eq!(value(owner_item_message(&mut crt,[2,0x197,4,0])),u32::MAX);
+        assert_eq!(value(owner_item_message(&mut crt,[2,0x181,1,99])),1);
+        assert_eq!(value(owner_item_message(&mut crt,[2,0x18e,0,0])),3);
+        assert_eq!(crt.owner_items[&2].items[3].data,30);
+        for (index,top,data) in [(1,2,30),(3,2,30),(2,1,20)]{
+            let OwnerItemReply::Delete(r)=owner_item_message(&mut crt,[2,0x182,index,0])else{panic!("deletion");};
+            let before=crt.owner_items[&2].top;
+            assert_eq!(value(owner_item_message(&mut crt,[2,0x197,0,0])),u32::MAX);
+            assert_eq!(crt.owner_items[&2].top,before);
+            finish_owner_deletion(&mut crt,r,true).unwrap();
+            assert_eq!(value(owner_item_message(&mut crt,[2,0x18e,0,0])),top);
+            assert_eq!(crt.owner_items[&2].items[top as usize].data,data);
+        }
+        assert!(matches!(owner_item_message(&mut crt,[2,0x184,0,0]),OwnerItemReply::Reset));
+        while let Some(r)=reserve_owner_reset_item(&mut crt,2).unwrap(){
+            finish_owner_deletion(&mut crt,r,true).unwrap();
+        }
+        assert_eq!(value(owner_item_message(&mut crt,[2,0x18e,0,0])),0);
+        assert_eq!(value(owner_item_message(&mut crt,[2,0x18b,0,0])),0);
+    }
+    #[test]
+    fn owner_list_notification_and_clipped_input(){
+        for notify in [false,true]{
+            let mut crt=fixture(0x10|u32::from(notify),"listbox");
+            crt.window_rect.insert(1,(0,0,40,35));
+            crt.window_rect.insert(2,(-5,-5,75,55));
+            crt.window_visible.insert(2,true);
+            crt.modal_dialog=Some(ModalDialog{hwnd:1,result:None,parent:0,parent_enabled:true,focus:0,foreground:0});
+            register_owner_items(&mut crt,1);
+            let r=reserve_fixed_owner_measurement(&mut crt,2).unwrap();
+            assert_eq!(modal_owner_list_hit(&crt,1,2,0,0),None);
+            finish_owner_measurement(&mut crt,r,Some((80,16))).unwrap();
+            for data in [10,20,30]{value(owner_item_message(&mut crt,[2,0x180,0,data]));}
+            assert_eq!(modal_owner_list_hit(&crt,1,2,0,0),Some(0));
+            assert_eq!(modal_owner_list_hit(&crt,1,2,39,34),Some(2));
+            for (x,y) in [(-1,0),(0,-1),(40,0),(0,35)]{
+                assert_eq!(modal_owner_list_hit(&crt,1,2,x,y),None);
+            }
+            assert_eq!(modal_owner_list_user_select(&mut crt,1,2,1),notify);
+            assert_eq!(value(owner_item_message(&mut crt,[2,0x188,0,0])),1);
+            assert!(!modal_owner_list_user_select(&mut crt,1,2,1));
+            crt.window_visible.insert(2,false);
+            assert_eq!(modal_owner_list_hit(&crt,1,2,0,0),None);
+            crt.window_visible.insert(2,true);
+            crt.window_enabled.insert(2,false);
+            assert_eq!(modal_owner_list_hit(&crt,1,2,0,0),None);
+            crt.window_enabled.insert(2,true);
+            crt.window_proc.insert(1,0x402000);
+            assert_eq!(modal_owner_list_hit(&crt,1,2,0,0),None);
+            crt.window_proc.insert(1,0x401000);
+            let OwnerItemReply::Delete(r)=owner_item_message(&mut crt,[2,0x182,0,0])else{panic!("deletion");};
+            assert_eq!(modal_owner_list_hit(&crt,1,2,0,0),None);
+            assert!(!modal_owner_list_user_select(&mut crt,1,2,0));
+            assert_eq!(finish_owner_deletion(&mut crt,r,false),None);
+            assert_eq!(value(owner_item_message(&mut crt,[2,0x188,0,0])),1);
+            assert_eq!(modal_owner_list_hit(&crt,1,2,0,0),Some(0));
+        }
+    }
     #[test]
     fn owner_item_admission_rejects_string_sort_and_nodata(){
         for (style,class) in [(0x212,"combobox"),(0x112,"combobox"),(0x50,"listbox"),(0x2010,"listbox"),(0x12,"listbox")]{
