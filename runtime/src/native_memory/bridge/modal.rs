@@ -3,6 +3,7 @@
         drawn:&mut std::collections::BTreeMap<(u32,u32),crate::dispatch::ModalOwnerDraw>)->BridgeResult<()>{
         use crate::dispatch::*;
         let pressed=unsafe{(&*p).window.as_ref().and_then(|window|window.modal_pressed_control())};
+        prepare_owner_item_canvases(unsafe{&mut (*p).crt},hwnd,drawn)?;
         let items=modal_owner_draw_items(unsafe{&(*p).crt},hwnd,pressed);
         drawn.retain(|key,_|items.iter().any(|(item,_)|(item.control,item.item)==*key));
         for (item,invalid) in items{

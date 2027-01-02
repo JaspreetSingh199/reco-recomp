@@ -63,6 +63,25 @@ pub(crate) fn modal_owner_draw_items(crt:&CrtState,root:u32,pressed:Option<u32>)
     items
 }
 
+// Include empty controls: their retained canvas still needs erasing.
+pub(crate) fn prepare_owner_item_canvases(crt:&mut CrtState,root:u32,
+    drawn:&mut std::collections::BTreeMap<(u32,u32),ModalOwnerDraw>)->Result<(),String>{
+    let controls:Vec<_>=crt.owner_items.keys().copied().filter(|&control|
+        modal_builtin_owner_draw(crt,control)&&modal_descendant_geometry(crt,root,control).is_some()&&
+        modal_client_rect(crt,control).is_some_and(|(_,_,w,h)|
+            (1..=1024).contains(&w)&&(1..=1024).contains(&h))).collect();
+    for control in controls{
+        let rows=modal_owner_list_draw_items(crt,root,control);
+        let previous:Vec<_>=drawn.values().filter(|item|item.control==control).copied().collect();
+        if rows==previous&&!crt.modal_invalid.contains_key(&control){continue;}
+        modal_invalidate(crt,control,None,true);
+        modal_canvas(crt,control).ok_or("owner item canvas unavailable")?;
+        modal_validate(crt,control);
+        drawn.retain(|key,_|key.0!=control);
+    }
+    Ok(())
+}
+
 impl ModalOwnerDraw {
     // DRAWITEMSTRUCT, Win32 ABI: twelve 32-bit words including RECT.
     pub(crate) fn bytes(self,hdc:u32)->[u8;48]{
@@ -84,7 +103,7 @@ pub(crate) fn begin_modal_owner_draw(crt:&mut CrtState,root:u32,item:ModalOwnerD
         !modal_owner_list_draw_items(crt,root,item.control).contains(&item){return None;}
     // Allocate/validate the retained client canvas before invoking the owner.
     modal_canvas(crt,item.control)?;
-    modal_validate(crt,item.control);
+    if item.kind!=2&&item.kind!=3{modal_validate(crt,item.control);}
     let hdc=gdi_next_handle(crt);
     // Borrowed drawing context. A guest ReleaseDC cannot retire a borrowed
     // paint context; teardown also retires the DC if its control disappears.
@@ -210,4 +229,31 @@ fn modal_measure_item_packet_preserves_opaque_data_and_identity(){
     bytes[16..20].copy_from_slice(&24u32.to_le_bytes());
     bytes[20..24].copy_from_slice(&1u32.to_le_bytes());
     assert_eq!(item.measured(&bytes),None);
+}
+
+#[cfg(test)]
+#[test]
+fn owner_empty_list_erases_retained_canvas(){
+    let mut crt=CrtState::default();
+    owner_item_test_dialog(&mut crt,0x401000,0x10,"listbox");
+    crt.window_rect.insert(1,(0,0,100,100));
+    crt.window_visible.insert(2,true);
+    crt.modal_dialog=Some(ModalDialog{hwnd:1,result:None,parent:0,parent_enabled:true,focus:0,foreground:0});
+    register_owner_items(&mut crt,1);
+    let r=reserve_fixed_owner_measurement(&mut crt,2).unwrap();
+    finish_owner_measurement(&mut crt,r,Some((80,16))).unwrap();
+    assert!(matches!(owner_item_message(&mut crt,[2,0x180,0,77]),OwnerItemReply::Value(0)));
+    let mut drawn=std::collections::BTreeMap::new();
+    prepare_owner_item_canvases(&mut crt,1,&mut drawn).unwrap();
+    let row=modal_owner_list_draw_items(&crt,1,2)[0];
+    drawn.insert((2,0),row);
+    modal_canvas(&mut crt,2).unwrap().pixels.fill(255);
+    let OwnerItemReply::Delete(r)=owner_item_message(&mut crt,[2,0x182,0,0])
+        else{panic!("missing deletion");};
+    assert_eq!(finish_owner_deletion(&mut crt,r,true),Some(0));
+    prepare_owner_item_canvases(&mut crt,1,&mut drawn).unwrap();
+    assert!(drawn.is_empty());
+    assert!(modal_owner_list_draw_items(&crt,1,2).is_empty());
+    assert!(crt.modal_canvases[&2].pixels.iter().all(|&v|v==0));
+    assert!(!crt.modal_invalid.contains_key(&2));
 }
