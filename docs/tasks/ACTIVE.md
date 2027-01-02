@@ -39,3 +39,5 @@ Open, close, driver-call completion and replay scratch release retain the pre-ca
 ### 187D–J standard owner-draw button/static subset
 
 Standard owner-draw button/static templates can use a guest WM_DRAWITEM callback through the existing retained modal canvas. Temporary 48-byte Win32 packet and borrowed clipped DC are cleaned after normal/error returns. Button input/focus/pressed/disabled changes trigger redraw; static controls remain noninteractive. Explicit invalidation is consumed by the modal loop (UpdateWindow delivery is deferred for this subset). Synthetic packet/clip/ownership regression source added. Native execution, retail reachability and owner-drawn list/combo measurement and item handling remain open.
+
+Owner-draw text changes now invalidate the retained client. The standard string-only combo model explicitly rejects owner-draw fixed/variable styles instead of treating arbitrary itemData as a guest string pointer. This does not implement WM_MEASUREITEM or owner-draw list/combo callbacks.

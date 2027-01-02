@@ -224,7 +224,7 @@ fn parse_dialog_template(bytes:&[u8],modal:bool)->Option<HiddenDialogTemplate>{
         if modal&&(ordinal.is_some()||match class {
             "button"=>!matches!(style&0xf,0|1|3|7|0xb),
             "static"=>!matches!(style&0x1f,0|1|2|0xd),
-            "combobox"=>style&3!=2||style&0x100!=0,
+            "combobox"=>!modal_standard_combo(style),
             "edit"=>style&0x2000==0||style&0x4!=0, // single-line ES_NUMBER
             _=>true,
         }){return None;}

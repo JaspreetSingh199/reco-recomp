@@ -353,6 +353,7 @@ fn dispatch_arm_user_set_window_text_a(frame: &GuestCallFrame, crt: &mut CrtStat
                     read_guest_string_raw(io, text_pointer)?
                 };
                 crt.window_text.insert(hwnd, text);
+                invalidate_modal_owner_draw(crt,hwnd);
                 Ok(ProviderReturn::U32(1))
             }
 

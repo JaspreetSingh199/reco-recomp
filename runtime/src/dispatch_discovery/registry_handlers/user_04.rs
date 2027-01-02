@@ -82,6 +82,7 @@ fn dispatch_arm_user_set_dlg_item_int(frame: &GuestCallFrame, crt: &mut CrtState
                 if *op==InternalProvider::UserSetDlgItemInt{
                     let v=frame.arguments[2];
                     crt.window_text.insert(h,if frame.arguments[3]!=0{(v as i32).to_string()}else{v.to_string()});
+                    invalidate_modal_owner_draw(crt,h);
                     return Ok(ProviderReturn::U32(1));
                 }
                 if !crt.window_class.get(&h).is_some_and(|s|s.eq_ignore_ascii_case("button")){return Ok(ProviderReturn::U32(0));}
@@ -107,6 +108,7 @@ fn dispatch_arm_user_set_dlg_item_text_a(frame: &GuestCallFrame, crt: &mut CrtSt
                     Some(control) => {
                         let text = read_guest_string_raw(io, text_pointer)?;
                         crt.window_text.insert(control, text);
+                        invalidate_modal_owner_draw(crt,control);
                         Ok(ProviderReturn::U32(1))
                     }
                     None => Ok(ProviderReturn::U32(0)),
@@ -409,6 +411,11 @@ fn dispatch_arm_user_send_message_a(frame: &GuestCallFrame, crt: &mut CrtState, 
                 // not callbacks into the synthetic window procedure.
                 let dialog_child=crt.window_parent.get(&hwnd).is_some_and(|p|crt.hidden_dialogs.contains(p));
                 if dialog_child&&crt.window_class.get(&hwnd).is_some_and(|s|s=="combobox"){
+                    // Owner-draw CB_ADDSTRING can carry an integer itemData,
+                    // not a guest text address; this model cannot hold it.
+                    if crt.window_style.get(&hwnd).copied().unwrap_or(0)&0x30!=0{
+                        return Ok(ProviderReturn::U32(u32::MAX)); // CB_ERR
+                    }
                     let ret=match message{
                         0x143=>{
                             let text=read_guest_string_raw(io,lparam)?;

@@ -70,7 +70,7 @@ impl Window {
             // as push buttons. A modeless page still composites its canvas.
             let kind=match class{
                 "button"=>match style&0xf{0|1=>1,3=>2,7=>3,4=>6,9=>7,0xb=>8,_=>0},
-                "combobox" if style&3==2&&style&0x100==0=>4,
+                "combobox" if dispatch::modal_standard_combo(style)=>4,
                 "edit" if style&0x2000!=0&&style&4==0=>5,
                 _=>0,
             };

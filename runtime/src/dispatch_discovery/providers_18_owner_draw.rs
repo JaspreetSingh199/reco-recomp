@@ -8,6 +8,16 @@ pub(crate) fn modal_owner_draw_type(class:&str,style:u32)->Option<u32>{
     }
 }
 
+// The retained combo model stores strings, never arbitrary itemData. Owner
+// drawing (fixed/variable) requires WM_MEASUREITEM and its own item model.
+pub(crate) fn modal_standard_combo(style:u32)->bool{
+    style&3==2&&style&0x130==0
+}
+fn invalidate_modal_owner_draw(crt:&mut CrtState,hwnd:u32){
+    if modal_owns_window(crt,hwnd)&&modal_builtin_owner_draw(crt,hwnd){
+        modal_invalidate(crt,hwnd,None,true);
+    }
+}
 fn modal_builtin_owner_draw(crt:&CrtState,hwnd:u32)->bool{
     crt.window_proc.get(&hwnd)==Some(&0x7ffe0254)&&
         crt.window_class.get(&hwnd).and_then(|class|modal_owner_draw_type(class,*crt.window_style.get(&hwnd)?)).is_some()
@@ -108,6 +118,8 @@ fn modal_owner_draw_packet_state_and_borrowed_dc(){
     crt.window_visible.insert(control,true);
     crt.focused_window=control;
     crt.modal_dialog=Some(ModalDialog{hwnd:root,result:None,parent:0,parent_enabled:true,focus:0,foreground:0});
+    invalidate_modal_owner_draw(&mut crt,control);
+    assert!(modal_owner_draw_items(&crt,root,Some(control))[0].1);
     let item=modal_owner_draw_items(&crt,root,Some(control))[0].0;
     let hdc=begin_modal_owner_draw(&mut crt,root,item,Some(control)).unwrap();
     let words:Vec<_>=item.bytes(hdc).chunks_exact(4).map(|b|u32::from_le_bytes(b.try_into().unwrap())).collect();
@@ -115,6 +127,9 @@ fn modal_owner_draw_packet_state_and_borrowed_dc(){
     assert_eq!(crt.modal_paint_clips.get(&hdc),Some(&(0,0,20,20)));
     assert_eq!(item.callback(0x8000).arguments,vec![root,0x2b,7,0x8000]);
     finish_modal_owner_draw(&mut crt,control,hdc).unwrap();
+    assert!(!modal_owner_draw_items(&crt,root,Some(control))[0].1);
+    invalidate_modal_owner_draw(&mut crt,control);
+    assert!(modal_owner_draw_items(&crt,root,Some(control))[0].1);
     assert!(!crt.gdi_objects.contains_key(&hdc));
     assert!(!crt.paint_contexts.contains_key(&hdc));
     crt.window_enabled.insert(control,false);
@@ -124,4 +139,13 @@ fn modal_owner_draw_packet_state_and_borrowed_dc(){
     let hdc=begin_modal_owner_draw(&mut crt,root,disabled,Some(control)).unwrap();
     destroy_dialog_subtree(&mut crt,root);
     finish_modal_owner_draw(&mut crt,control,hdc).unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn modal_combo_string_model_rejects_owner_draw_styles(){
+    assert!(modal_standard_combo(2));
+    assert!(!modal_standard_combo(0x12)); // CBS_OWNERDRAWFIXED
+    assert!(!modal_standard_combo(0x22)); // CBS_OWNERDRAWVARIABLE
+    assert!(!modal_standard_combo(0x112));
 }
