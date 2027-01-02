@@ -23,3 +23,7 @@ Core at 0048f717: framebuffer dc669000, 640x480, pitch 1280; fault dc6ff014 is r
 ### 185I cleanup hardening
 
 Mandatory bridge cleanup failure cancels pending unwind rather than allowing resume after failed cleanup. Window creation rolls back on cleanup failure. Added callback/window failure regressions; i686 execution pending. 185I remains open until remaining callback cleanup paths are reviewed.
+
+### 185J–185K live register frame integrity
+
+Direct RtlUnwind validates the live PUSHFD/PUSHAD capture and four argument words before settling, then checks that the frame is unchanged after handlers. The existing thunk publishes EAX and restores the other registers/flags. RaiseException publication rejects a non-executable destination even when unchanged and checks the saved ESP word. Synthetic corruption and real-thunk EAX/ECX/EDX/carry restoration regressions added. Changed-file audit and diff whitespace check passed; full audit and native execution pending. Cross-callback nonlocal context restoration remains unsupported; do not mark 185J–185K complete.

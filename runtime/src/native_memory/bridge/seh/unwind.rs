@@ -47,12 +47,15 @@
     fn publish_seh_resume(memory:&mut LiveMemory,capture:u32,frame:u32,
         original:&[u8],next:&[u8])->Result<(),String>{
         validate_seh_resume(memory,original,next)?;
+        if !memory.is_executable(seh_word(next,184)){
+            return Err("native resume target not executable".into());
+        }
         if capture.checked_add(36)!=Some(frame)||frame.checked_add(20)!=Some(seh_word(original,196)){
             return Err("native resume thunk frame mismatch".into());
         }
         let mut bytes=memory.read_bytes(capture,40)?;
         if SEH_RESUME_WORDS.iter().any(|&(offset,index)|seh_word(&bytes,index*4)!=seh_word(original,offset))||
-            seh_word(&bytes,36)!=seh_word(original,184){
+            seh_word(&bytes,12)!=frame-4||seh_word(&bytes,36)!=seh_word(original,184){
             return Err("native resume saved frame changed".into());
         }
         for (offset,index) in SEH_RESUME_WORDS{
@@ -62,6 +65,43 @@
         // POPAD ignores its saved ESP slot; preserve it exactly. The thunk's
         // RET 16 consumes the original call frame with the new return EIP.
         memory.write_bytes(capture,&bytes)
+    }
+    // The exception thunk must return through its own live PUSHFD/PUSHAD
+    // frame. Never apply an inner callback's saved context to an outer frame.
+    fn captured_unwind_bytes(memory:&LiveMemory,capture:u32,frame:u32,
+        pending:&PendingNativeUnwind)->Result<Vec<u8>,String>{
+        let request=&pending.request;
+        if request.stack!=frame||capture.checked_add(36)!=Some(frame)||
+            frame.checked_add(20).is_none()||pending.context.len()!=716{
+            return Err("native unwind capture frame mismatch".into());
+        }
+        let bytes=memory.read_bytes(capture,56)?;
+        // EAX in the CONTEXT is already the requested unwind result, not the
+        // entry EAX. The thunk writes that result only after Rust returns.
+        if SEH_RESUME_WORDS.iter().any(|&(offset,index)|index!=7&&
+            seh_word(&bytes,index*4)!=seh_word(&pending.context,offset))||
+            seh_word(&bytes,12)!=frame-4||
+            seh_word(&bytes,36)!=request.caller||
+            seh_word(&pending.context,176)!=request.value||
+            (0..4).any(|i|seh_word(&bytes,40+i*4)!=
+                [request.target,request.target_ip,request.record_ptr,request.value][i]){
+            return Err("native unwind saved frame changed".into());
+        }
+        Ok(bytes)
+    }
+    unsafe fn settle_captured_unwind(p:*mut NativeDispatch,pending:PendingNativeUnwind,
+        capture:u32,frame:u32)->Result<u32,String>{
+        // Check ownership and stack bounds before reading the capture.
+        validate_pending_unwind(unsafe{&*p},&pending)?;
+        let before=captured_unwind_bytes(unsafe{&(*p).memory},capture,frame,&pending)?;
+        let resume_ip=pending.request.caller;
+        let result=unsafe{settle_pending_unwind(p,pending,resume_ip)}?;
+        // A guest handler can write through arbitrary guest pointers. Do
+        // not let POPAD/POPFD/RET consume a modified live save area.
+        if unsafe{(&*p).memory.read_bytes(capture,56)}?!=before{
+            return Err("native unwind saved frame changed during handler".into());
+        }
+        Ok(result)
     }
     unsafe fn search_exception(p:*mut NativeDispatch,record:[u32;20],context:Vec<u8>,chain:Vec<(u32,u32)>)->Result<Vec<u8>,String>{
         if context.len()!=716||record[4]>15{return Err("invalid native exception record/context".into());}

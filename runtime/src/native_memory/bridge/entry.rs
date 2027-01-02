@@ -29,7 +29,7 @@
                     Ok(value)=>value,
                     Err(error)=>{
                         eprintln!("NATIVE_BRIDGE_SETTLE_ERROR frame={frame:08x} error={error}");
-                        return Err(BridgeError::Unwind(pending));
+                        return Err(BridgeError::Message(format!("cannot read unwind continuation: {error}")));
                     }
                 };
                 unsafe{settle_pending_unwind(p,pending,resume_ip)}.map_err(BridgeError::Message)
@@ -74,7 +74,10 @@
                         publish_seh_resume(unsafe{&mut (*p).memory},capture,frame,&context,&next)?;
                         Ok(0)
                     },
-                    NativeBoundaryResult::Unwind(pending)=>settle_pending(pending),
+                    NativeBoundaryResult::Unwind(pending)=>{
+                        let capture=capture.ok_or("native unwind lacks register capture")?;
+                        unsafe{settle_captured_unwind(p,pending,capture,frame)}.map_err(BridgeError::Message)
+                    },
                     NativeBoundaryResult::Sleep(ms)=>{
                         unsafe{wait(p,NativeWait::Sleep(std::time::Instant::now()+std::time::Duration::from_millis(ms.into())),true)}?;
                         Ok(0)

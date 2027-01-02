@@ -19,7 +19,7 @@ This is a source-only mechanical decomposition of `runtime/src/native_memory.rs`
 | Native dispatcher methods | dispatch/{startup,admission,com_seh,codec_registry_mapping,audio_movie,sync,boundary}.rs |
 | Existing bridge module wiring | bridge.rs |
 | Callbacks, modal/VfW, frontend, window, SEH, fibers and entry | bridge/*.rs |
-| SEH and pending-unwind propagation regressions | bridge/seh/{regressions,pending_propagation_tests}.rs |
+| SEH and pending-unwind propagation regressions | bridge/seh/{regressions,capture_regressions,pending_propagation_tests}.rs |
 | Opt-in P1 host-provider timing diagnostics | bridge/p1_timing.rs |
 | TEB and PEB allocation | teb.rs |
 | RN32 image mapping | rn32.rs |

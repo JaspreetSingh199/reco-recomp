@@ -141,8 +141,8 @@ mod pending_propagation_tests {
             let target=stack+0xf0000;
             let record=d.memory.allocate(80).unwrap();
             d.memory.write_bytes(record,&[0;80]).unwrap();
-            let marker=d.memory.allocate(8).unwrap();
-            d.memory.write_bytes(marker,&[0;8]).unwrap();
+            let marker=d.memory.allocate(20).unwrap();
+            d.memory.write_bytes(marker,&[0;20]).unwrap();
             d.active_teb=Some(teb);
             d.memory.write_u32(teb,target).unwrap();
             d.memory.write_u32(teb+4,stack+size).unwrap();
@@ -189,7 +189,7 @@ mod pending_propagation_tests {
         code
     }
     fn local_unwind_code(rtl:u32,teb:u32,handler:u32,record:u32,value:u32,
-        marker:u32,local_marker:u32)->Vec<u8>{
+        marker:u32,local_marker:u32)->(Vec<u8>,u32){
         let mut code=Vec::new();
         code.extend_from_slice(&[0x83,0xEC,0x08,0x8B,0xD4]); // sub esp,8; mov edx,esp
         code.extend_from_slice(&[0xC7,0x02,0xFF,0xFF,0xFF,0xFF]); // registrations.next = -1
@@ -207,12 +207,18 @@ mod pending_propagation_tests {
         code.push(0x51); // target_ip
         code.push(0x52); // target frame edx
         code.push(0xB8);code.extend_from_slice(&rtl.to_le_bytes());
-        code.extend_from_slice(&[0xFF,0xD0]);
+        code.extend_from_slice(&[0xF9,0xFF,0xD0]); // STC; call EAX
         let resume=code.len() as u32;
         code[add+2..add+6].copy_from_slice(&(resume-ip_base).to_le_bytes());
         code.push(0xA3);code.extend_from_slice(&marker.to_le_bytes());
+        // Save the restored EFLAGS, ECX and EDX before changing flags or
+        // releasing the local registration. EAX remains the unwind result.
+        code.extend_from_slice(&[0x9C,0x8F,0x05]); // pushfd; pop [absolute]
+        code.extend((marker+8).to_le_bytes());
+        code.extend_from_slice(&[0x89,0x0D]);code.extend((marker+12).to_le_bytes());
+        code.extend_from_slice(&[0x89,0x15]);code.extend((marker+16).to_le_bytes());
         code.extend_from_slice(&[0x83,0xC4,0x08,0xC3]);
-        code
+        (code,resume)
     }
 
     #[test]
@@ -248,7 +254,7 @@ mod pending_propagation_tests {
         let mut f=CallbackStack::new();
         let value=f.value;
         let local_marker=f.marker+4;
-        let code=local_unwind_code(f.rtl,f.teb,f.handler,f.record,value,f.marker,local_marker);
+        let (code,resume_offset)=local_unwind_code(f.rtl,f.teb,f.handler,f.record,value,f.marker,local_marker);
         let callback=f.d.memory.map_thunks(&code).unwrap();
         let p=f.p();
         reset_state(p,callback);
@@ -257,6 +263,9 @@ mod pending_propagation_tests {
         assert!(f.read_state(|state|state.pending.is_none()));
         assert_eq!(f.read_state(|state|state.ok),Some(value));
         let local_target=f.d.memory.read_u32(local_marker).unwrap();
+        assert_ne!(f.d.memory.read_u32(f.marker+8).unwrap()&1,0);
+        assert_eq!(f.d.memory.read_u32(f.marker+12).unwrap(),callback+resume_offset);
+        assert_eq!(f.d.memory.read_u32(f.marker+16).unwrap(),local_target);
         assert_eq!(f.d.memory.read_u32(f.teb).unwrap(),local_target);
         assert_eq!(f.d.memory.read_u32(f.record+4).unwrap(),2);
         assert!(!f.d.seh_search_active);

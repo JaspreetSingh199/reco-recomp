@@ -47,7 +47,7 @@
         let new_ip=d.memory.map_thunks(&[0xc3]).unwrap();
         let capture=stack+128;
         let frame=capture+36;
-        let saved=[1,2,3,0x12345678,5,6,7,8,0x202];
+        let saved=[1,2,3,frame-4,5,6,7,8,0x202];
         let original=native_exception_context(saved,old_ip,frame,0x23,0x2b).unwrap();
         let raw:Vec<u8>=saved.into_iter().chain([old_ip]).flat_map(u32::to_le_bytes).collect();
         d.memory.write_bytes(capture,&raw).unwrap();
@@ -67,13 +67,20 @@
             assert!(publish_seh_resume(&mut d.memory,capture,frame,&original,&invalid).is_err());
             assert_eq!(d.memory.read_bytes(capture,40).unwrap(),raw);
         }
+        d.memory.write_u32(capture+12,0).unwrap();
+        assert!(publish_seh_resume(&mut d.memory,capture,frame,&original,&next).is_err());
+        d.memory.write_u32(capture+12,frame-4).unwrap();
+        let mut invalid=original.clone();
+        invalid[184..188].copy_from_slice(&stack.to_le_bytes());
+        assert!(publish_seh_resume(&mut d.memory,capture,frame,&invalid,&invalid).is_err());
+        assert_eq!(d.memory.read_bytes(capture,40).unwrap(),raw);
         let mut noncontinuable=[0;20];noncontinuable[1]=1;
         assert!(unsafe{search_exception(&mut d,noncontinuable,original.clone(),chain)}.is_err());
         publish_seh_resume(&mut d.memory,capture,frame,&original,&next).unwrap();
         assert_eq!(d.memory.read_u32(capture+28).unwrap(),42);
         assert_eq!(d.memory.read_u32(capture+32).unwrap(),0x203);
         assert_eq!(d.memory.read_u32(capture+36).unwrap(),new_ip);
-        assert_eq!(d.memory.read_u32(capture+12).unwrap(),0x12345678);
+        assert_eq!(d.memory.read_u32(capture+12).unwrap(),frame-4);
         assert_eq!(d.memory.read_u32(teb).unwrap(),stack);
     }
     #[cfg(test)]
