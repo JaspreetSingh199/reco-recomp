@@ -71,6 +71,7 @@ impl Window {
             let kind=match class{
                 "button"=>match style&0xf{0|1=>1,3=>2,7=>3,4=>6,9=>7,0xb=>8,_=>0},
                 "combobox" if dispatch::modal_standard_combo(style)=>4,
+                "listbox" if dispatch::modal_owner_list_style(style)&&dispatch::has_owner_items(crt,child)=>9,
                 "edit" if style&0x2000!=0&&style&4==0=>5,
                 _=>0,
             };
@@ -132,6 +133,12 @@ impl Window {
                 continue;
             }
             let style=crt.window_style.get(&child).copied().unwrap_or(0);
+            if kind==9{
+                fill(&mut pixels,&rect,if enabled{245}else{205});
+                dispatch::composite_modal_canvas(crt,child,&mut pixels,(W,H),(rect.x,rect.y),scale,
+                    (clip.x,clip.y,clip.x.saturating_add(clip.w),clip.y.saturating_add(clip.h)));
+                continue;
+            }
             if dispatch::modal_owner_draw_type(crt.window_class.get(&child).map(String::as_str).unwrap_or(""),style).is_some(){
                 dispatch::composite_modal_canvas(crt,child,&mut pixels,(W,H),(rect.x,rect.y),scale,
                     (clip.x,clip.y,clip.x.saturating_add(clip.w),clip.y.saturating_add(clip.h)));
@@ -195,7 +202,7 @@ impl Window {
                 2=>{self.focused=false;self.modal_pressed=None;self.modal_combo=None;},
                 3=>self.focused=true,
                 4 if self.focused&&event[1]!=0&&event[2]==0=>{
-                    let focusable:Vec<_>=controls.iter().filter(|c|matches!(c.3,1|2|4|5|6|7|8)&&c.4).collect();
+                    let focusable:Vec<_>=controls.iter().filter(|c|matches!(c.3,1|2|4|5|6|7|8|9)&&c.4).collect();
                     let current=focusable.iter().find(|c|c.0==crt.focused_window).copied();
                     if event[0]==43&&!focusable.is_empty(){
                         let next=focusable.iter().position(|c|c.0==crt.focused_window).map_or(0,|i|(i+1)%focusable.len());
@@ -209,7 +216,9 @@ impl Window {
                         if let Some(c)=focusable.iter().find(|c|c.1==2&&matches!(c.3,1|8)&&crt.window_parent.get(&c.0)==Some(&hwnd)){return Ok(command(c.0,c.1,0));}
                         return Ok(Some((0x10,0,0)));
                     }else if let Some(c)=current{
-                        if c.3==4&&matches!(event[0],79|80|81|82){
+                        if c.3==9&&matches!(event[0],74|77|81|82){
+                            if dispatch::modal_owner_list_key(crt,hwnd,c.0,event[0]){return Ok(command(c.0,c.1,1));}
+                        }else if c.3==4&&matches!(event[0],79|80|81|82){
                             let len=crt.window_combo_items.get(&c.0).map_or(0,|v|v.len());
                             if len>0{
                                 let old=crt.window_combo_selection.get(&c.0).copied();
@@ -244,7 +253,7 @@ impl Window {
                             return Ok(None);
                         }
                     }
-                    let hit=controls.iter().rev().find(|c|valid&&matches!(c.3,1|2|4|5|6|7|8)&&c.4&&c.2.contains(x,y)&&c.5.contains(x,y));
+                    let hit=controls.iter().rev().find(|c|valid&&matches!(c.3,1|2|4|5|6|7|8|9)&&c.4&&c.2.contains(x,y)&&c.5.contains(x,y));
                     if event[3]!=0{
                         self.modal_pressed=hit.map(|c|c.0);
                         if let Some(c)=hit{crt.focused_window=c.0;}
@@ -255,6 +264,13 @@ impl Window {
                                 1|6|7|8=>{if c.3==7{dispatch::modal_auto_radio_select(crt,c.0);}return Ok(command(c.0,c.1,0));}
                                 2=>{let checked=crt.window_button_checks.entry(c.0).or_default();*checked=u32::from(*checked==0);return Ok(command(c.0,c.1,0));}
                                 4=>{self.modal_combo=Some(c.0);return Ok(None);}
+                                9=>{
+                                    let (gx,gy)=((x-origin.0).div_euclid(scale),(y-origin.1).div_euclid(scale));
+                                    if let Some(index)=dispatch::modal_owner_list_hit(crt,hwnd,c.0,gx,gy){
+                                        if dispatch::modal_owner_list_user_select(crt,hwnd,c.0,index){return Ok(command(c.0,c.1,1));}
+                                    }
+                                    return Ok(None);
+                                }
                                 5=>{let len=crt.window_text.get(&c.0).map_or(0,|s|s.len());crt.window_edit_selection.insert(c.0,(0,len));return Ok(None);}
                                 _=>{}
                             }
