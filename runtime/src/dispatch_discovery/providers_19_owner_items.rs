@@ -428,3 +428,21 @@ fn owner_reset_reserves_each_surviving_item(){
     }
     assert!(reserve_owner_reset_item(&mut crt,2).unwrap().is_none());
 }
+
+pub(crate) fn owner_item_descendants(crt:&CrtState,root:u32)->Vec<u32>{
+    crt.owner_items.keys().copied().filter(|&control|
+        control==root||modal_window_belongs_to(crt,root,control)).collect()
+}
+
+#[cfg(test)]
+#[test]
+fn owner_item_teardown_scope_excludes_unrelated_controls(){
+    let mut crt=CrtState::default();
+    owner_item_test_dialog(&mut crt,0x401000,0x20,"listbox");
+    register_owner_items(&mut crt,1);
+    assert_eq!(owner_item_descendants(&crt,1),vec![2]);
+    assert_eq!(owner_item_descendants(&crt,2),vec![2]);
+    assert!(owner_item_descendants(&crt,3).is_empty());
+    destroy_dialog_subtree(&mut crt,1);
+    assert!(owner_item_descendants(&crt,1).is_empty());
+}

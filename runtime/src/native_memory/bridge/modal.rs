@@ -78,6 +78,12 @@
         let result=if result.is_ok(){
             let mut cleanup=Ok(0);
             for msg in [2,0x82]{
+                if msg==0x82{
+                    if let Err(error)=unsafe{retire_modal_owner_items(p,hwnd)}{
+                        cleanup=Err(error);
+                        break;
+                    }
+                }
                 // WM_DESTROY can subclass or destroy its own window. Do not
                 // invoke a stale procedure for the next notification.
                 let Some(target)=(unsafe{(&*p).crt.window_proc.get(&hwnd).copied()})else{break;};

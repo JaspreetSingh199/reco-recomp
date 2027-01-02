@@ -132,3 +132,26 @@
             d.memory.free(marker).unwrap();
         }
     }
+
+    // Normal modal teardown only: do not invoke fresh guest callbacks while
+    // propagating a failed callback or pending native unwind.
+    #[cfg(feature="interactive")]
+    unsafe fn retire_modal_owner_items(p:*mut NativeDispatch,root:u32)->BridgeResult<()>{
+        let controls=crate::dispatch::owner_item_descendants(unsafe{&(*p).crt},root);
+        for control in controls{
+            if !crate::dispatch::has_owner_items(unsafe{&(*p).crt},control){continue;}
+            for _ in 0..=1024{
+                match crate::dispatch::reserve_owner_reset_item(unsafe{&mut (*p).crt},control){
+                    Ok(None)=>break,
+                    Ok(Some(request))=>{
+                        if unsafe{execute_owner_deletion(p,request)}?==u32::MAX{
+                            if !crate::dispatch::has_owner_items(unsafe{&(*p).crt},control){break;}
+                            return Err("owner-item teardown changed during callback".into());
+                        }
+                    },
+                    Err(())=>return Err("owner-item teardown reservation failed".into()),
+                }
+            }
+        }
+        Ok(())
+    }
