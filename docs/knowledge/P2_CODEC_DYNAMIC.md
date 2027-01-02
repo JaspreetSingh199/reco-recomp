@@ -31,6 +31,18 @@ Read only RT_DIALOG control class/style fields from supplied PE resources. Parse
 
 The codec's seven static templates use standard button, static, combobox and edit controls. The main binary contains eight custom/other controls; their behavior is not inferred from class identifiers. MFC owner-draw resources exist, but reachability is not established. No static owner-draw flag in a codec template does not rule out dynamic controls/style updates, and does not justify fabricating successful callbacks. Confirm actual creation, style changes and WM_MEASUREITEM/WM_DRAWITEM before changing dispatch.
 
+## V2 reference inventory follow-up
+
+Read-only SQLite query joining api_refs and imports by module_id/iat_va, counting distinct sites, restricted to the three known SHA-256 identities. This refines trace filtering; counts are static candidate references, not execution counts.
+
+| Module | LoadLibraryA | GetProcAddress | FreeLibrary | DialogBoxParamA | CreateDialogParamA | SendMessageA |
+|---|---:|---:|---:|---:|---:|---:|
+| Recoil.exe | 3 | 4 | 8 | 0 | not imported | 27 |
+| Ir50_32.dll | 4 | 5 | 4 | 2 | 2 | 6 |
+| MSVFW32.DLL | 2 | 4 | 2 | 2 | not imported | 83 |
+
+The main executable's indexed timing candidates are two timeGetTime sites and one block-local QueryPerformanceCounter candidate; these do not distinguish movement/physics consumers without runtime evidence. No new retail patch follows from these counts.
+
 ## Runtime next gate
 
 Existing native providers already trace LoadLibraryA names, GetProcAddress module/key/result and generic API caller/return/last-error under RECOIL_NATIVE_TRACE. MessageBoxA is registered. Capture one representative movie/codec configuration and About path on Pauline when available:
