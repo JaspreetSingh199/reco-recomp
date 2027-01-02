@@ -4,6 +4,7 @@
 include!("bridge/callbacks.rs");
 include!("bridge/vfw_open.rs");
 include!("bridge/modal.rs");
+include!("bridge/owner_items.rs");
 include!("bridge/vfw_frames.rs");
 include!("bridge/frontend.rs");
 include!("bridge/window.rs");

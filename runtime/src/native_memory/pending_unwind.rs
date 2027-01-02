@@ -161,6 +161,7 @@ enum NativeBoundaryResult {
     FramePace(u32,std::time::Instant),
     Calls(Vec<crate::dispatch::GuestCall>,Option<u32>),
     DialogInit(crate::dispatch::GuestCall,u32),
+    OwnerItemMessage([u32;4]),
     #[cfg(feature="interactive")]
     Modal(crate::dispatch::GuestCall),
     Vfw(crate::vfw::VfwDriverCall),

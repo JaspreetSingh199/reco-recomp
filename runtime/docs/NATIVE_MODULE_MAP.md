@@ -20,6 +20,8 @@ This is a source-only mechanical decomposition of `runtime/src/native_memory.rs`
 | Existing bridge module wiring | bridge.rs |
 | Callbacks, modal/VfW, frontend, window, SEH, fibers and entry | bridge/*.rs |
 | Standard owner-drawn modal button/static packet and DC helpers | `dispatch_discovery/providers_18_owner_draw.rs` |
+| Opaque owner-drawn list/combo item state, measurement reservations | `dispatch_discovery/providers_19_owner_items.rs` |
+| Native synchronous owner-item measurement, initialization and insertion | bridge/owner_items.rs |
 | SEH and pending-unwind propagation regressions | bridge/seh/{regressions,capture_regressions,pending_propagation_tests}.rs |
 | Opt-in P1 host-provider timing diagnostics | bridge/p1_timing.rs |
 | TEB and PEB allocation | teb.rs |

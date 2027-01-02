@@ -1,0 +1,232 @@
+// Native dialog owner-drawn items are separate from the standard string combo.
+// Limit admission to opaque, unsorted, single-selection items. Visible modal
+// list/combo templates remain gated until item drawing/input/deletion exist.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+struct OwnerItemIdentity {
+    owner:u32, target:u32, id:u32, kind:u32, style:u32,
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+struct OwnerItem {
+    data:u32, dimensions:(u32,u32),
+}
+#[derive(Debug)]
+struct OwnerItems {
+    identity:OwnerItemIdentity,
+    fixed:Option<(u32,u32)>,
+    items:Vec<OwnerItem>,
+    pending:Option<OwnerItemMeasurement>,
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) struct OwnerItemMeasurement {
+    pub control:u32,
+    pub owner:u32,
+    pub target:u32,
+    pub packet:ModalMeasureItem,
+    index:Option<usize>,
+    identity:OwnerItemIdentity,
+}
+
+fn owner_item_identity(crt:&CrtState,control:u32)->Option<OwnerItemIdentity>{
+    if crt.window_proc.get(&control)!=Some(&0x7ffe0254){return None;}
+    let style=*crt.window_style.get(&control)?;
+    if style&0x40000000==0||!matches!(style&0x30,0x10|0x20){return None;}
+    let kind=match crt.window_class.get(&control)?.as_str(){
+        "listbox" if style&0x284a==0=>2, // no NODATA, EXTENDEDSEL, HASSTRINGS, MULTIPLESEL, SORT
+        "combobox" if style&3==2&&style&0x300==0=>3, // no HASSTRINGS/SORT
+        _=>return None,
+    };
+    let owner=*crt.window_parent.get(&control)?;
+    if !crt.hidden_dialogs.contains(&owner){return None;}
+    let target=*crt.window_proc.get(&owner)?;
+    if target==0||(0x7ffe0000..0x7fff0000).contains(&target){return None;}
+    Some(OwnerItemIdentity{owner,target,id:*crt.window_id.get(&control)?,kind,style})
+}
+
+pub(crate) fn register_owner_items(crt:&mut CrtState,owner:u32)->Vec<u32>{
+    let controls:Vec<_>=crt.window_parent.iter().filter_map(|(&control,&parent)|{
+        if parent!=owner{return None;}
+        Some((control,owner_item_identity(crt,control)?))
+    }).collect();
+    let mut fixed=Vec::new();
+    for (control,identity) in controls{
+        if crt.owner_items.contains_key(&control){continue;}
+        crt.owner_items.insert(control,OwnerItems{identity,fixed:None,items:Vec::new(),pending:None});
+        if identity.style&0x30==0x10{fixed.push(control);}
+    }
+    fixed
+}
+
+pub(crate) fn has_owner_items(crt:&CrtState,control:u32)->bool{
+    crt.owner_items.contains_key(&control)
+}
+
+fn reserve_owner_measurement(crt:&mut CrtState,control:u32,index:Option<usize>,data:u32)
+    ->Option<OwnerItemMeasurement>{
+    let identity=owner_item_identity(crt,control)?;
+    let (_,_,width,_)=modal_client_rect(crt,control)?;
+    if !(1..=1024).contains(&width){return None;}
+    let state=crt.owner_items.get_mut(&control)?;
+    if state.identity!=identity||state.pending.is_some(){return None;}
+    let item=match index{
+        None if identity.style&0x30==0x10&&state.fixed.is_none()=>if identity.kind==3{u32::MAX}else{0},
+        Some(i) if identity.style&0x30==0x20&&i<=state.items.len()&&state.items.len()<1024=>i as u32,
+        _=>return None,
+    };
+    let request=OwnerItemMeasurement{control,owner:identity.owner,target:identity.target,index,identity,
+        packet:ModalMeasureItem{kind:identity.kind,id:identity.id,item,width:width as u32,height:0,data}};
+    state.pending=Some(request);
+    Some(request)
+}
+
+pub(crate) fn reserve_fixed_owner_measurement(crt:&mut CrtState,control:u32)->Option<OwnerItemMeasurement>{
+    reserve_owner_measurement(crt,control,None,0)
+}
+
+// Exactly one matching reservation may publish. Clear it even when the
+// callback rejected the packet, changed ownership or returned an error.
+pub(crate) fn finish_owner_measurement(crt:&mut CrtState,request:OwnerItemMeasurement,
+    dimensions:Option<(u32,u32)>)->Option<u32>{
+    let current=owner_item_identity(crt,request.control);
+    let state=crt.owner_items.get_mut(&request.control)?;
+    if state.pending!=Some(request){return None;}
+    state.pending=None;
+    if current!=Some(request.identity)||state.identity!=request.identity{return None;}
+    let (width,height)=dimensions?;
+    if width>1024||!(1..=1024).contains(&height){return None;}
+    if let Some(index)=request.index{
+        if index>state.items.len()||state.items.len()>=1024{return None;}
+        state.items.insert(index,OwnerItem{data:request.packet.data,dimensions:(width,height)});
+        Some(index as u32)
+    }else{
+        if state.fixed.is_some(){return None;}
+        state.fixed=Some((width,height));
+        Some(0)
+    }
+}
+
+pub(crate) enum OwnerItemReply {
+    Value(u32),
+    Measure(OwnerItemMeasurement),
+}
+
+pub(crate) fn owner_item_message(crt:&mut CrtState,[control,message,wparam,data]:[u32;4])->OwnerItemReply{
+    use OwnerItemReply::{Value,Measure};
+    const ERR:u32=u32::MAX;
+    const ERRSPACE:u32=u32::MAX-1;
+    let Some(identity)=owner_item_identity(crt,control)else{return Value(ERR);};
+    let Some(state)=crt.owner_items.get_mut(&control)else{return Value(ERR);};
+    if state.identity!=identity{return Value(ERR);}
+    // Normalize only explicitly implemented messages; the list and combo
+    // message number spaces overlap unrelated USER messages.
+    let op=match (identity.kind,message){
+        (2,0x180)|(3,0x143)=>0, // ADDSTRING (opaque DWORD)
+        (2,0x181)|(3,0x14a)=>1, // INSERTSTRING
+        (2,0x18b)|(3,0x146)=>2, // GETCOUNT
+        (2,0x199)|(3,0x150)=>3, // GETITEMDATA
+        (2,0x19a)|(3,0x151)=>4, // SETITEMDATA
+        (2,0x1a1)|(3,0x154)=>5, // GETITEMHEIGHT
+        _=>return Value(ERR),
+    };
+    match op{
+        2=>Value(state.items.len() as u32),
+        3=>Value(state.items.get(wparam as usize).map_or(ERR,|item|item.data)),
+        5=>Value(state.fixed.or_else(||state.items.get(wparam as usize).map(|item|item.dimensions)).map_or(ERR,|d|d.1)),
+        _ if state.pending.is_some()=>Value(ERR),
+        4=>match state.items.get_mut(wparam as usize){
+            Some(item)=>{item.data=data;Value(0)},
+            None=>Value(ERR),
+        },
+        0|1=>{
+            if state.items.len()>=1024{return Value(ERRSPACE);}
+            let index=if op==0||wparam==ERR{state.items.len()}else{wparam as usize};
+            if index>state.items.len(){return Value(ERR);}
+            if identity.style&0x30==0x10{
+                let Some(dimensions)=state.fixed else{return Value(ERR);};
+                state.items.insert(index,OwnerItem{data,dimensions});
+                Value(index as u32)
+            }else{
+                reserve_owner_measurement(crt,control,Some(index),data).map_or(Value(ERR),Measure)
+            }
+        },
+        _=>Value(ERR),
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn owner_item_test_dialog(crt:&mut CrtState,target:u32,style:u32,class:&str){
+    crt.hidden_dialogs.insert(1);
+    crt.window_proc.insert(1,target);
+    crt.window_proc.insert(2,0x7ffe0254);
+    crt.window_class.insert(2,class.into());
+    crt.window_style.insert(2,0x40000000|style);
+    crt.window_parent.insert(2,1);
+    crt.window_id.insert(2,7);
+    crt.window_rect.insert(2,(0,0,80,60));
+}
+
+#[cfg(test)]
+mod owner_item_tests {
+    use super::*;
+    fn fixture(style:u32,class:&str)->CrtState{
+        let mut crt=CrtState::default();
+        owner_item_test_dialog(&mut crt,0x401000,style,class);
+        crt
+    }
+    fn value(reply:OwnerItemReply)->u32{
+        match reply{OwnerItemReply::Value(v)=>v,_=>panic!("unexpected measurement")}
+    }
+    fn measurement(reply:OwnerItemReply)->OwnerItemMeasurement{
+        match reply{OwnerItemReply::Measure(r)=>r,_=>panic!("missing measurement")}
+    }
+    #[test]
+    fn fixed_owner_items_wait_for_creation_measurement(){
+        let mut crt=fixture(0x12,"combobox");
+        assert_eq!(register_owner_items(&mut crt,1),vec![2]);
+        assert_eq!(value(owner_item_message(&mut crt,[2,0x143,0,0xdeadbeef])),u32::MAX);
+        let r=reserve_fixed_owner_measurement(&mut crt,2).unwrap();
+        assert_eq!(r.packet.item,u32::MAX);
+        assert_eq!(finish_owner_measurement(&mut crt,r,Some((80,17))),Some(0));
+        assert!(reserve_fixed_owner_measurement(&mut crt,2).is_none());
+        assert_eq!(value(owner_item_message(&mut crt,[2,0x143,0,0xdeadbeef])),0);
+        assert_eq!(value(owner_item_message(&mut crt,[2,0x150,0,0])),0xdeadbeef);
+        assert_eq!(value(owner_item_message(&mut crt,[2,0x154,0,0])),17);
+        assert_eq!(crt.owner_items[&2].items[0].dimensions,(80,17));
+        destroy_dialog_subtree(&mut crt,1);
+        assert!(!has_owner_items(&crt,2));
+    }
+    #[test]
+    fn variable_owner_items_reentrant_failure_and_stale_owner(){
+        let mut crt=fixture(0x20,"listbox");
+        assert!(register_owner_items(&mut crt,1).is_empty());
+        let r=measurement(owner_item_message(&mut crt,[2,0x180,0,0xfeedface]));
+        assert_eq!(r.packet.data,0xfeedface);
+        assert_eq!(value(owner_item_message(&mut crt,[2,0x180,0,55])),u32::MAX);
+        assert_eq!(value(owner_item_message(&mut crt,[2,0x18b,0,0])),0);
+        assert_eq!(finish_owner_measurement(&mut crt,r,None),None);
+        assert!(crt.owner_items[&2].pending.is_none());
+        let r=measurement(owner_item_message(&mut crt,[2,0x180,0,1]));
+        crt.window_proc.insert(1,0x402000);
+        assert_eq!(finish_owner_measurement(&mut crt,r,Some((80,20))),None);
+        assert!(crt.owner_items[&2].items.is_empty());
+        assert!(crt.owner_items[&2].pending.is_none());
+        crt.window_proc.insert(1,0x401000);
+        let r=measurement(owner_item_message(&mut crt,[2,0x180,0,2]));
+        assert_eq!(finish_owner_measurement(&mut crt,r,Some((80,20))),Some(0));
+        let r=measurement(owner_item_message(&mut crt,[2,0x181,0,3]));
+        assert_eq!(finish_owner_measurement(&mut crt,r,Some((80,30))),Some(0));
+        assert_eq!(value(owner_item_message(&mut crt,[2,0x199,0,0])),3);
+        assert_eq!(value(owner_item_message(&mut crt,[2,0x1a1,1,0])),20);
+        let r=measurement(owner_item_message(&mut crt,[2,0x180,0,4]));
+        destroy_dialog_subtree(&mut crt,2);
+        assert_eq!(finish_owner_measurement(&mut crt,r,Some((80,10))),None);
+        assert!(!has_owner_items(&crt,2));
+    }
+    #[test]
+    fn owner_item_admission_rejects_string_sort_and_nodata(){
+        for (style,class) in [(0x212,"combobox"),(0x112,"combobox"),(0x50,"listbox"),(0x2010,"listbox"),(0x12,"listbox")]{
+            let mut crt=fixture(style,class);
+            assert!(register_owner_items(&mut crt,1).is_empty());
+            assert!(!has_owner_items(&crt,2));
+        }
+    }
+}

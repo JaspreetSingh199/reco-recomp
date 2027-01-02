@@ -87,6 +87,7 @@ fn destroy_window_state(crt:&mut CrtState,hwnd:u32){
     crt.window_menu.remove(&hwnd);
     crt.window_text.remove(&hwnd);
     crt.window_button_checks.remove(&hwnd);
+    crt.owner_items.remove(&hwnd);
     crt.window_combo_items.remove(&hwnd);
     crt.window_combo_selection.remove(&hwnd);
     crt.window_edit_selection.remove(&hwnd);

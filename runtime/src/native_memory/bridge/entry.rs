@@ -54,10 +54,19 @@
                         for call in &calls{value=unsafe{call_guest(p,call)}?;}
                         Ok(final_eax.unwrap_or(value))
                     }
+                    NativeBoundaryResult::OwnerItemMessage(args)=>unsafe{owner_item_message(p,args)},
                     NativeBoundaryResult::DialogInit(call,hwnd)=>{
-                        if let Err(error)=unsafe{call_guest(p,&call)}{
-                            crate::dispatch::destroy_dialog_subtree(unsafe{&mut (*p).crt},hwnd);
-                            return Err(error);
+                        let initialized:BridgeResult<bool>=(||{
+                            if !unsafe{initialize_owner_items(p,hwnd,call.target)}?{return Ok(false);}
+                            unsafe{call_guest(p,&call)}?;
+                            Ok(true)
+                        })();
+                        match initialized{
+                            Ok(true)=>{},
+                            other=>{
+                                crate::dispatch::destroy_dialog_subtree(unsafe{&mut (*p).crt},hwnd);
+                                return other.map(|_|0);
+                            }
                         }
                         Ok(if unsafe{(&*p).crt.window_proc.contains_key(&hwnd)}{hwnd}else{0})
                     }

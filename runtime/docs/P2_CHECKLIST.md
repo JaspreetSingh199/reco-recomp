@@ -35,8 +35,8 @@ Current phase status: [STATUS](../../docs/state/STATUS.md). Implementation is no
 ### 187 — Owner drawing (P2)
 
 - [x] 187A Audit styles (source admission and supplied PE resource metadata reviewed; MFC owner-draw templates exist, codec static templates have no standard owner-draw flags; [evidence](../../docs/knowledge/P2_CODEC_DYNAMIC.md); reachability remains unverified)
-- [ ] 187B Define MEASUREITEMSTRUCT
-- [ ] 187C Route WM_MEASUREITEM
+- [x] 187B Define MEASUREITEMSTRUCT (24-byte Win32 layout; identity and dimension validation regression source)
+- [ ] 187C Route WM_MEASUREITEM (native hidden dialog fixed creation and variable insertion integrated for opaque unsorted items; native validation and visible list/combo admission pending)
 - [x] 187D Define DRAWITEMSTRUCT (48-byte Win32 layout, standard button/static source)
 - [ ] 187E Route WM_DRAWITEM (native modal button/static subset implemented; list/combo pending)
 - [ ] 187F Integrate modal DC (borrowed clipped owner-draw button/static DC source; native validation pending)
@@ -44,7 +44,7 @@ Current phase status: [STATUS](../../docs/state/STATUS.md). Implementation is no
 - [ ] 187H Selection/focus states (standard radio/input integrated; owner-draw unverified)
 - [ ] 187I Disabled states (standard ancestor disabled state integrated; owner-draw unverified)
 - [ ] 187J Redraw invalidation (nested WM_PAINT and native MoveWindow integrated; owner-draw unverified)
-- [ ] 187K Regression (packet, clip, disabled/focus and DC cleanup source for button/static; native execution pending)
+- [ ] 187K Regression (packet, clip, disabled/focus and DC cleanup source for button/static; owner-item reservation, rejection, stale owner, destruction and real measurement thunk source added; native execution pending)
 
 ### 188 — Dialog lifecycle (P2)
 

@@ -1,26 +1,3 @@
-    // Shared synchronous measurement boundary. The caller must revalidate
-    // control/item ownership before publishing the returned dimensions.
-    #[cfg(feature="interactive")]
-    unsafe fn measure_modal_item(p:*mut NativeDispatch,owner:u32,target:u32,
-        item:crate::dispatch::ModalMeasureItem)->BridgeResult<(u32,u32)>{
-        if unsafe{(&*p).crt.window_proc.get(&owner).copied()}!=Some(target){
-            return Err("owner-draw measurement owner changed".into());
-        }
-        let packet=unsafe{(&mut *p).memory.allocate(24)}?;
-        let result=(||{
-            unsafe{(&mut *p).memory.write_bytes(packet,&item.bytes())}?;
-            let handled=unsafe{call_guest(p,&item.callback(owner,target,packet))}?;
-            let d=unsafe{&*p};
-            if handled==0||d.crt.window_proc.get(&owner).copied()!=Some(target){
-                return Err("owner-draw measurement rejected or owner changed".into());
-            }
-            let bytes=d.memory.read_bytes(packet,24)?;
-            item.measured(&bytes).ok_or_else(||"invalid owner-draw measurement output".into())
-        })();
-        let free=unsafe{(&mut *p).memory.free(packet)};
-        finish_bridge_cleanup(result,free)
-    }
-
     #[cfg(feature="interactive")]
     unsafe fn draw_modal_owner_controls(p:*mut NativeDispatch,hwnd:u32,
         drawn:&mut std::collections::BTreeMap<u32,crate::dispatch::ModalOwnerDraw>)->BridgeResult<()>{
@@ -54,6 +31,7 @@
     unsafe fn run_modal(p:*mut NativeDispatch,init:crate::dispatch::GuestCall)->BridgeResult<u32>{
         let hwnd=init.arguments[0];
         let result=(||{
+            if !unsafe{initialize_owner_items(p,hwnd,init.target)}?{return Ok(u32::MAX);}
             unsafe{call_guest(p,&init)}?;
             let mut drawn=std::collections::BTreeMap::new();
             loop{
