@@ -133,6 +133,22 @@
         }
     }
 
+    #[test]
+    fn owner_measurement_rejected_callback_cancels_reservation(){
+        use crate::dispatch::*;
+        let mut d=NativeDispatch::new(GuestCallRegistry::new());
+        owner_item_test_dialog(&mut d.crt,0x401000,0x20,"listbox");
+        register_owner_items(&mut d.crt,1);
+        let OwnerItemReply::Measure(request)=crate::dispatch::owner_item_message(
+            &mut d.crt,[2,0x180,0,77])else{panic!("missing reservation");};
+        assert!(!d.memory.is_executable(request.target));
+        assert!(unsafe{execute_owner_measurement(&mut d,request)}.is_err());
+        assert!(matches!(crate::dispatch::owner_item_message(
+            &mut d.crt,[2,0x18b,0,0]),OwnerItemReply::Value(0)));
+        assert!(matches!(crate::dispatch::owner_item_message(
+            &mut d.crt,[2,0x180,0,88]),OwnerItemReply::Measure(_)));
+    }
+
     // Normal modal teardown only: do not invoke fresh guest callbacks while
     // propagating a failed callback or pending native unwind.
     unsafe fn retire_modal_owner_items(p:*mut NativeDispatch,root:u32)->BridgeResult<()>{
