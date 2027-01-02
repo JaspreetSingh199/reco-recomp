@@ -825,8 +825,14 @@ recoil_menu_button_group:
     jne .Lbutton_commit_labels
     mov ecx,esi
     mov eax,[esi]
+    // One stack argument; align the call site for host SSE callbacks.
+    // EDI is callee-saved and reinitialized at commit_labels.
+    mov edi,esp
+    and esp,-16
+    sub esp,12
     push dword ptr [esi+0x14c]
     call dword ptr [eax+0x84]
+    mov esp,edi
 .Lbutton_commit_labels:
     // Commit child positions only after all owned images are committed.
     // The original setter handles its own dirty/refresh flag.
