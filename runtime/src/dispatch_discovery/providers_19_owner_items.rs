@@ -41,7 +41,7 @@ fn owner_item_identity(crt:&CrtState,control:u32)->Option<OwnerItemIdentity>{
     if !crt.hidden_dialogs.contains(&owner){return None;}
     let target=*crt.window_proc.get(&owner)?;
     if target==0||(0x7ffe0000..0x7fff0000).contains(&target){return None;}
-    Some(OwnerItemIdentity{owner,target,id:*crt.window_id.get(&control)?,kind,style})
+    Some(OwnerItemIdentity{owner,target,id:*crt.window_id.get(&control)?,kind,style:style&0xffff})
 }
 
 pub(crate) fn register_owner_items(crt:&mut CrtState,owner:u32)->Vec<u32>{

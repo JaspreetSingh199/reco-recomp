@@ -180,3 +180,22 @@ fn owner_item_teardown_scope_excludes_unrelated_controls(){
     destroy_dialog_subtree(&mut crt,1);
     assert!(owner_item_descendants(&crt,1).is_empty());
 }
+
+#[cfg(test)]
+#[test]
+fn owner_item_identity_ignores_visibility_and_disabled_state(){
+    let mut crt=CrtState::default();
+    owner_item_test_dialog(&mut crt,0x401000,0x20,"listbox");
+    register_owner_items(&mut crt,1);
+    let OwnerItemReply::Measure(r)=owner_item_message(&mut crt,[2,0x180,0,77])
+        else{panic!("missing reservation");};
+    crt.window_style.insert(2,0x58000020);
+    assert_eq!(finish_owner_measurement(&mut crt,r,Some((80,16))),Some(0));
+    assert!(matches!(owner_item_message(&mut crt,[2,0x199,0,0]),OwnerItemReply::Value(77)));
+    let OwnerItemReply::Measure(r)=owner_item_message(&mut crt,[2,0x180,0,88])
+        else{panic!("missing reservation");};
+    crt.window_style.insert(2,0x58000060);
+    assert_eq!(finish_owner_measurement(&mut crt,r,Some((80,16))),None);
+    crt.window_style.insert(2,0x40000020);
+    assert!(matches!(owner_item_message(&mut crt,[2,0x18b,0,0]),OwnerItemReply::Value(1)));
+}
