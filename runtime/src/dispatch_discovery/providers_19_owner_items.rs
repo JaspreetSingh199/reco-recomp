@@ -14,6 +14,7 @@ struct OwnerItems {
     identity:OwnerItemIdentity,
     fixed:Option<(u32,u32)>,
     items:Vec<OwnerItem>,
+    selected:Option<usize>,
     pending:Option<OwnerItemMeasurement>,
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -50,7 +51,7 @@ pub(crate) fn register_owner_items(crt:&mut CrtState,owner:u32)->Vec<u32>{
     let mut fixed=Vec::new();
     for (control,identity) in controls{
         if crt.owner_items.contains_key(&control){continue;}
-        crt.owner_items.insert(control,OwnerItems{identity,fixed:None,items:Vec::new(),pending:None});
+        crt.owner_items.insert(control,OwnerItems{identity,fixed:None,items:Vec::new(),selected:None,pending:None});
         if identity.style&0x30==0x10{fixed.push(control);}
     }
     fixed
@@ -96,6 +97,7 @@ pub(crate) fn finish_owner_measurement(crt:&mut CrtState,request:OwnerItemMeasur
     if let Some(index)=request.index{
         if index>state.items.len()||state.items.len()>=1024{return None;}
         state.items.insert(index,OwnerItem{data:request.packet.data,dimensions:(width,height)});
+        state.selected=state.selected.map(|i|if i>=index{i+1}else{i});
         Some(index as u32)
     }else{
         if state.fixed.is_some(){return None;}
@@ -125,13 +127,22 @@ pub(crate) fn owner_item_message(crt:&mut CrtState,[control,message,wparam,data]
         (2,0x199)|(3,0x150)=>3, // GETITEMDATA
         (2,0x19a)|(3,0x151)=>4, // SETITEMDATA
         (2,0x1a1)|(3,0x154)=>5, // GETITEMHEIGHT
+        (2,0x188)|(3,0x147)=>6, // GETCURSEL
+        (2,0x186)|(3,0x14e)=>7, // SETCURSEL
         _=>return Value(ERR),
     };
     match op{
         2=>Value(state.items.len() as u32),
         3=>Value(state.items.get(wparam as usize).map_or(ERR,|item|item.data)),
         5=>Value(state.fixed.or_else(||state.items.get(wparam as usize).map(|item|item.dimensions)).map_or(ERR,|d|d.1)),
+        6=>Value(state.selected.map_or(ERR,|i|i as u32)),
         _ if state.pending.is_some()=>Value(ERR),
+        7=>{
+            if wparam==ERR{state.selected=None;return Value(ERR);}
+            if wparam as usize>=state.items.len(){return Value(ERR);}
+            state.selected=Some(wparam as usize);
+            Value(wparam)
+        },
         4=>match state.items.get_mut(wparam as usize){
             Some(item)=>{item.data=data;Value(0)},
             None=>Value(ERR),
@@ -143,6 +154,7 @@ pub(crate) fn owner_item_message(crt:&mut CrtState,[control,message,wparam,data]
             if identity.style&0x30==0x10{
                 let Some(dimensions)=state.fixed else{return Value(ERR);};
                 state.items.insert(index,OwnerItem{data,dimensions});
+                state.selected=state.selected.map(|i|if i>=index{i+1}else{i});
                 Value(index as u32)
             }else{
                 reserve_owner_measurement(crt,control,Some(index),data).map_or(Value(ERR),Measure)
@@ -220,6 +232,35 @@ mod owner_item_tests {
         destroy_dialog_subtree(&mut crt,2);
         assert_eq!(finish_owner_measurement(&mut crt,r,Some((80,10))),None);
         assert!(!has_owner_items(&crt,2));
+    }
+    #[test]
+    fn owner_item_selection_tracks_insertions_and_rejects_reentry(){
+        for (style,class,add,insert,set,get) in [
+            (0x10,"listbox",0x180,0x181,0x186,0x188),
+            (0x22,"combobox",0x143,0x14a,0x14e,0x147)]{
+            let mut crt=fixture(style,class);
+            register_owner_items(&mut crt,1);
+            if style&0x30==0x10{
+                let r=reserve_fixed_owner_measurement(&mut crt,2).unwrap();
+                finish_owner_measurement(&mut crt,r,Some((80,16))).unwrap();
+            }
+            assert_eq!(value(owner_item_message(&mut crt,[2,get,0,0])),u32::MAX);
+            for (msg,data) in [(add,77),(insert,88)]{
+                match owner_item_message(&mut crt,[2,msg,0,data]){
+                    OwnerItemReply::Value(v)=>assert_eq!(v,0),
+                    OwnerItemReply::Measure(r)=>{
+                        assert_eq!(value(owner_item_message(&mut crt,[2,set,u32::MAX,0])),u32::MAX);
+                        finish_owner_measurement(&mut crt,r,Some((80,16))).unwrap();
+                    }
+                }
+                if msg==add{assert_eq!(value(owner_item_message(&mut crt,[2,set,0,0])),0);}
+            }
+            assert_eq!(value(owner_item_message(&mut crt,[2,get,0,0])),1);
+            assert_eq!(value(owner_item_message(&mut crt,[2,set,99,0])),u32::MAX);
+            assert_eq!(value(owner_item_message(&mut crt,[2,get,0,0])),1);
+            assert_eq!(value(owner_item_message(&mut crt,[2,set,u32::MAX,0])),u32::MAX);
+            assert_eq!(value(owner_item_message(&mut crt,[2,get,0,0])),u32::MAX);
+        }
     }
     #[test]
     fn owner_item_admission_rejects_string_sort_and_nodata(){
