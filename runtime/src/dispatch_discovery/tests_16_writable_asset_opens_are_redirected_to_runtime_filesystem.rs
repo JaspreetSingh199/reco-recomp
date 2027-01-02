@@ -192,7 +192,7 @@
             file: std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap(),
             path: PathBuf::from("/dev/full"), readable: false, writable: true, eof: false, error: false,
         });
-        let frame = |arguments| GuestCallFrame { return_address: 0, ecx: 0, argument_base: 0, arguments };
+        let frame = |arguments| GuestCallFrame { return_address:0x00401000, ecx: 0, argument_base: 0, arguments };
         let write = ImportIdentity::new("kernel32.dll", ImportSymbol::Name("WriteFile".into()));
         io.write_u32(0x200, 99).unwrap();
         assert_eq!(registry.invoke_with_io(&write, registry.target_address(&write).unwrap(), &frame(vec![0x1234,0x100,4,0x200,0]), &mut crt, &mut io).unwrap(), ProviderReturn::U32(0));

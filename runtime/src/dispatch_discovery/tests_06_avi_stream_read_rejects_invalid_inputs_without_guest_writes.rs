@@ -308,7 +308,7 @@
         let call = |crt: &mut CrtState, io: &mut DdrawTestIo, name: &str, args: Vec<u32>| {
             let id = ImportIdentity::new("user32", ImportSymbol::Name(name.into()));
             registry.invoke_with_io(&id, registry.target_address(&id).unwrap(),
-                &GuestCallFrame { return_address:0, ecx:0, argument_base:0, arguments:args }, crt, io).unwrap()
+                &GuestCallFrame { return_address:0x00401000, ecx:0, argument_base:0, arguments:args }, crt, io).unwrap()
         };
         assert_eq!(call(&mut crt,&mut io,"GetDesktopWindow",vec![]),ProviderReturn::U32(DESKTOP_WINDOW_HANDLE));
         for (w,h) in [(640,480),(1920,1080)] {
@@ -409,7 +409,7 @@
         let mut io=DdrawTestIo::new(0x4000);
         let call=|crt:&mut CrtState,io:&mut DdrawTestIo,name:&str,args:Vec<u32>|{
             let id=ImportIdentity::new("user32",ImportSymbol::Name(name.into()));
-            registry.invoke_with_io(&id,registry.target_address(&id).unwrap(),&GuestCallFrame{return_address:0,ecx:0,argument_base:0,arguments:args},crt,io).unwrap()
+            registry.invoke_with_io(&id,registry.target_address(&id).unwrap(),&GuestCallFrame{return_address:0x00401000,ecx:0,argument_base:0,arguments:args},crt,io).unwrap()
         };
         // Shrink without redraw: retain overlapping pixels and retire fully
         // clipped invalidation. No stale paint notification is delivered.
@@ -448,7 +448,7 @@
         let mut io=DdrawTestIo::new(0x4000);
         let mut call=|name:&str,args:Vec<u32>|{
             let id=ImportIdentity::new("user32",ImportSymbol::Name(name.into()));
-            registry.invoke_with_io(&id,registry.target_address(&id).unwrap(),&GuestCallFrame{return_address:0,ecx:0,argument_base:0,arguments:args},&mut crt,&mut io).unwrap()
+            registry.invoke_with_io(&id,registry.target_address(&id).unwrap(),&GuestCallFrame{return_address:0x00401000,ecx:0,argument_base:0,arguments:args},&mut crt,&mut io).unwrap()
         };
         let ProviderReturn::GuestCallSequence{calls,final_eax:Some(1)}=call("UpdateWindow",vec![10]) else{panic!("paint callback");};
         assert_eq!(calls[0].arguments,vec![10,0xf,0,0]);

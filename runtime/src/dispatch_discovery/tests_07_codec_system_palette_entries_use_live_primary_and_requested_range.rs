@@ -118,7 +118,7 @@
         crt.window_proc.insert(20,0x401000);
         let mut call=|name:&str,args:Vec<u32>|{
             let id=ImportIdentity::new("user32",ImportSymbol::Name(name.into()));
-            registry.invoke_with_io(&id,registry.target_address(&id).unwrap(),&GuestCallFrame{return_address:0,ecx:0,argument_base:0,arguments:args},&mut crt,&mut io).unwrap()
+            registry.invoke_with_io(&id,registry.target_address(&id).unwrap(),&GuestCallFrame{return_address:0x00401000,ecx:0,argument_base:0,arguments:args},&mut crt,&mut io).unwrap()
         };
         let ProviderReturn::U32(hdc)=call("BeginPaint",vec![10,0x100]) else{panic!("paint context");};
         assert_ne!(hdc,0);
@@ -158,7 +158,7 @@
         io.write_u32(root+0x64,bytes.len() as u32).unwrap();
         io.write_bytes(base+0x300,&bytes).unwrap();
         let id=ImportIdentity::new("user32",ImportSymbol::Name("CreateDialogParamA".into()));
-        let frame=GuestCallFrame{return_address:0,ecx:0,argument_base:0,arguments:vec![base,102,10,0x401000,42]};
+        let frame=GuestCallFrame{return_address:0x00401000,ecx:0,argument_base:0,arguments:vec![base,102,10,0x401000,42]};
         let ProviderReturn::GuestCallSequence{calls,final_eax:Some(hwnd)}=
             registry.invoke_with_io(&id,registry.target_address(&id).unwrap(),&frame,&mut crt,&mut io).unwrap()
             else{panic!("hidden child dialog not created");};
@@ -170,7 +170,7 @@
         assert_eq!(crt.window_class[&control],"button");
         let mut call=|name:&str,args:Vec<u32>|{
             let id=ImportIdentity::new("user32",ImportSymbol::Name(name.into()));
-            registry.invoke_with_io(&id,registry.target_address(&id).unwrap(),&GuestCallFrame{return_address:0,ecx:0,argument_base:0,arguments:args},&mut crt,&mut io).unwrap()
+            registry.invoke_with_io(&id,registry.target_address(&id).unwrap(),&GuestCallFrame{return_address:0x00401000,ecx:0,argument_base:0,arguments:args},&mut crt,&mut io).unwrap()
         };
         assert_eq!(call("GetDlgItem",vec![hwnd,101]),ProviderReturn::U32(control));
         assert_eq!(call("IsWindowVisible",vec![control]),ProviderReturn::U32(0));
@@ -194,7 +194,7 @@
         assert_eq!(crt.window_enabled.get(&10),Some(&false));
         let end=ImportIdentity::new("user32",ImportSymbol::Name("EndDialog".into()));
         let target=registry.target_address(&end).unwrap();
-        let nested_end=GuestCallFrame{return_address:0,ecx:0,argument_base:0,arguments:vec![child,1]};
+        let nested_end=GuestCallFrame{return_address:0x00401000,ecx:0,argument_base:0,arguments:vec![child,1]};
         assert_eq!(registry.invoke_with_io(&end,target,&nested_end,&mut crt,&mut io).unwrap(),ProviderReturn::U32(1));
         finish_modal_dialog(&mut crt);
         assert_eq!(crt.modal_dialog.as_ref().unwrap().hwnd,modal);
@@ -203,7 +203,7 @@
         assert_eq!(crt.focused_window,owner_focus);
         assert_eq!(crt.foreground_window,modal);
         assert!(!crt.window_proc.contains_key(&child));
-        let end_frame=GuestCallFrame{return_address:0,ecx:0,argument_base:0,arguments:vec![modal,0xfffffffe]};
+        let end_frame=GuestCallFrame{return_address:0x00401000,ecx:0,argument_base:0,arguments:vec![modal,0xfffffffe]};
         assert_eq!(registry.invoke_with_io(&end,target,&end_frame,&mut crt,&mut io).unwrap(),ProviderReturn::U32(1));
         assert_eq!(crt.modal_dialog.as_ref().unwrap().result,Some(0xfffffffe));
         assert_eq!(registry.invoke_with_io(&end,target,&end_frame,&mut crt,&mut io).unwrap(),ProviderReturn::U32(0));
@@ -245,7 +245,7 @@
         let mut call=|dll:&str,name:&str,args:Vec<u32>,io:&mut DdrawTestIo|{
             let id=ImportIdentity::new(dll,ImportSymbol::Name(name.into()));
             let target=registry.target_address(&id).unwrap();
-            registry.invoke_with_io(&id,target,&GuestCallFrame{return_address:0,ecx:0,argument_base:0,arguments:args},&mut crt,io).unwrap()
+            registry.invoke_with_io(&id,target,&GuestCallFrame{return_address:0x00401000,ecx:0,argument_base:0,arguments:args},&mut crt,io).unwrap()
         };
         assert_eq!(call("kernel32","GetLocaleInfoW",vec![0,1,0,0],&mut io),ProviderReturn::U32(5));
         io.write_bytes(0x100,&[0xaa;16]).unwrap();
@@ -290,7 +290,7 @@
         let id=ImportIdentity::new("user32",ImportSymbol::Name("SendMessageA".into()));
         let target=registry.target_address(&id).unwrap();
         let mut call=|h,msg,w,l|registry.invoke_with_io(&id,target,&GuestCallFrame{
-            return_address:0,ecx:0,argument_base:0,arguments:vec![h,msg,w,l]},&mut crt,&mut io).unwrap();
+            return_address:0x00401000,ecx:0,argument_base:0,arguments:vec![h,msg,w,l]},&mut crt,&mut io).unwrap();
         assert_eq!(call(20,0x147,0,0),ProviderReturn::U32(u32::MAX));
         assert_eq!(call(20,0x143,0,0x100),ProviderReturn::U32(0));
         assert_eq!(call(20,0x143,0,0x106),ProviderReturn::U32(1));
@@ -328,7 +328,7 @@
         let mut call=|dll:&str,name:&str,args:Vec<u32>,io:&mut DdrawTestIo|{
             let identity=ImportIdentity::new(dll,ImportSymbol::Name(name.into()));
             let target=registry.target_address(&identity).unwrap();
-            registry.invoke_with_io(&identity,target,&GuestCallFrame{return_address:0,ecx:0,argument_base:0,arguments:args},&mut crt,io).unwrap()
+            registry.invoke_with_io(&identity,target,&GuestCallFrame{return_address:0x00401000,ecx:0,argument_base:0,arguments:args},&mut crt,io).unwrap()
         };
         io.write_bytes(0x100,&[0x78,0x56,0x34,0x12,0xbc,0x9a,0xf0,0xde,1,2,3,4,5,6,7,8]).unwrap();
         io.write_bytes(0x200,&[0xaa;80]).unwrap();
@@ -360,7 +360,7 @@
         let target=registry.target_address(&id).unwrap();
         let mut io=DdrawTestIo::new(0x1000);
         io.write_bytes(0x100,&[0xaa;40]).unwrap();
-        let frame=GuestCallFrame{return_address:0,ecx:0,argument_base:0,arguments:vec![0x100]};
+        let frame=GuestCallFrame{return_address:0x00401000,ecx:0,argument_base:0,arguments:vec![0x100]};
         assert_eq!(registry.invoke_with_io(&id,target,&frame,&mut CrtState::default(),&mut io).unwrap(),ProviderReturn::Void);
         let words:Vec<u32>=io.read_bytes(0x100,36).unwrap().chunks_exact(4).map(|c|u32::from_le_bytes(c.try_into().unwrap())).collect();
         assert_eq!(words,[0,4096,0x10000,0x7ffeffff,1,1,586,65536,6]);
