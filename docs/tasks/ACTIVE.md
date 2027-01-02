@@ -19,3 +19,7 @@ After the P2 build/test gate, run the quick diagnostic collector or all nine sce
 ### P2 hardware crash repair
 
 Core at 0048f717: framebuffer dc669000, 640x480, pitch 1280; fault dc6ff014 is row 480, x10. Retail inclusive bottom clipping at 0048f61f used JBE rather than JB. Signature-guarded startup patch changes only that opcode; synthetic execution regression covers equality and adjacent bounds. Local compilation and gameplay validation pending. Software SIGILL remains separate. P1 remains deferred.
+
+### 185I cleanup hardening
+
+Mandatory bridge cleanup failure cancels pending unwind rather than allowing resume after failed cleanup. Window creation rolls back on cleanup failure. Added callback/window failure regressions; i686 execution pending. 185I remains open until remaining callback cleanup paths are reviewed.

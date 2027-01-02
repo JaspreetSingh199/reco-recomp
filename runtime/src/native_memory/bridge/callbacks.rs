@@ -21,12 +21,12 @@
             }
         }
     }
-    // Secondary cleanup failures must not discard an owned pending unwind.
+    // A failed mandatory cleanup makes the pending transfer unsafe to resume.
+    // Drop its owned snapshot normally and retain the failure diagnostic.
     fn finish_bridge_cleanup<T>(result:BridgeResult<T>,cleanup:Result<(),String>)->BridgeResult<T>{
         match (result,cleanup) {
             (Err(BridgeError::Unwind(pending)),Err(error))=>{
-                eprintln!("NATIVE_BRIDGE_CLEANUP_ERROR error={error}");
-                Err(BridgeError::Unwind(pending))
+                Err(BridgeError::Message(format!("pending native unwind target={:08x} cancelled: cleanup failed: {error}",pending.request.target)))
             }
             (Err(BridgeError::Unwind(pending)),Ok(()))=>Err(BridgeError::Unwind(pending)),
             (Err(BridgeError::Message(message)),Err(error))=>Err(format!("{message}; {error}").into()),
@@ -172,7 +172,7 @@
         drop(seh);
         assert!(callback_frames_snapshot().is_empty());
         let error=finish_bridge_cleanup::<u32>(Err(BridgeError::Unwind(pending())),Err("cleanup".into())).unwrap_err();
-        assert!(matches!(error,BridgeError::Unwind(ref p) if p.request.target==0x220));
+        assert!(matches!(error,BridgeError::Message(ref message) if message.contains("cancelled: cleanup failed: cleanup")));
         let error=finish_bridge_cleanup::<u32>(Err("primary".into()),Err("cleanup".into())).unwrap_err();
         assert_eq!(format!("{error:?}"),"Message(\"primary; cleanup\")");
     }

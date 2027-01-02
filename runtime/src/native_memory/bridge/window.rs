@@ -32,6 +32,7 @@
         let d=unsafe{&mut *p};
         let freed=d.memory.free(window.create_struct);
         result=finish_bridge_cleanup(result,freed);
+        if result.is_err(){accepted=false;}
         if !accepted{
             d.crt.window_proc.remove(&hwnd);
             d.crt.window_class.remove(&hwnd);

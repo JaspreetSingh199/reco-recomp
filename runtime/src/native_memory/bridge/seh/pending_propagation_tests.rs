@@ -382,4 +382,31 @@ mod pending_propagation_tests {
         assert_eq!(f.d.memory.read_u32(f.record+4).unwrap(),0);
         assert!(callback_frames_snapshot().is_empty());
     }
+    #[test]
+    fn window_cleanup_failure_cancels_pending_and_retires_window(){
+        let mut f=CallbackStack::new();
+        let hook_code=guest_unwind_code(f.rtl,f.target,f.record,f.value,f.marker,None,12);
+        let hook=f.d.memory.map_thunks(&hook_code).unwrap();
+        let cbt=f.d.memory.allocate(16).unwrap();
+        let hwnd=0x1234;
+        f.d.crt.window_proc.insert(hwnd,f.handler);
+        f.d.crt.focused_window=hwnd;
+        let p=f.p();
+        reset_state(p,hook);
+        PROPAGATION.with(|state|{
+            let mut state=state.borrow_mut();
+            state.hook_hwnd=hwnd;
+            state.hook_cbt=cbt;
+            state.create_struct=0; // invalid owned allocation: mandatory cleanup fails
+        });
+        assert_eq!(f.run_entry(window_cleanup_entry),0);
+        assert!(f.read_state(|state|state.pending.is_none()));
+        assert!(f.read_state(|state|state.message.contains("cancelled: cleanup failed")));
+        assert!(f.d.memory.allocation_size(cbt).is_err());
+        assert!(!f.d.crt.window_proc.contains_key(&hwnd));
+        assert_eq!(f.d.crt.focused_window,0);
+        assert_eq!(f.d.memory.read_u32(f.teb).unwrap(),f.target);
+        assert_eq!(f.d.memory.read_u32(f.record+4).unwrap(),0);
+        assert!(callback_frames_snapshot().is_empty());
+    }
 }
