@@ -54,7 +54,7 @@ pub(crate) fn register_owner_items(crt:&mut CrtState,owner:u32)->Vec<u32>{
     for (control,identity) in controls{
         if crt.owner_items.contains_key(&control){continue;}
         crt.owner_items.insert(control,OwnerItems{identity,fixed:None,items:Vec::new(),selected:None,top:0,pending:None,deleting:None});
-        if identity.style&0x30==0x10{fixed.push(control);}
+        if identity.style&0x30==0x10||identity.kind==3{fixed.push(control);}
     }
     fixed
 }
@@ -71,7 +71,7 @@ fn reserve_owner_measurement(crt:&mut CrtState,control:u32,index:Option<usize>,d
     let state=crt.owner_items.get_mut(&control)?;
     if state.identity!=identity||state.pending.is_some()||state.deleting.is_some(){return None;}
     let item=match index{
-        None if identity.style&0x30==0x10&&state.fixed.is_none()=>if identity.kind==3{u32::MAX}else{0},
+        None if (identity.style&0x30==0x10||identity.kind==3)&&state.fixed.is_none()=>if identity.kind==3{u32::MAX}else{0},
         Some(i) if identity.style&0x30==0x20&&i<=state.items.len()&&state.items.len()<1024=>i as u32,
         _=>return None,
     };
@@ -138,14 +138,23 @@ pub(crate) fn owner_item_message(crt:&mut CrtState,[control,message,wparam,data]
         (2,0x186)|(3,0x14e)=>7, // SETCURSEL
         (2,0x182)|(3,0x144)=>8, // DELETESTRING
         (2,0x184)|(3,0x14b)=>9, // RESETCONTENT
-        (2,0x18e)=>10, // GETTOPINDEX
-        (2,0x197)=>11, // SETTOPINDEX
+        (2,0x18e)|(3,0x15b)=>10, // GETTOPINDEX
+        (2,0x197)|(3,0x15c)=>11, // SETTOPINDEX
         _=>return Value(ERR),
     };
     match op{
         2=>Value(state.items.len() as u32),
         3=>Value(state.items.get(wparam as usize).map_or(ERR,|item|item.data)),
-        5=>Value(state.fixed.or_else(||state.items.get(wparam as usize).map(|item|item.dimensions)).map_or(ERR,|d|d.1)),
+        5=>{
+            let dimensions=if identity.kind==3&&wparam==ERR{
+                state.fixed // selection field, not a popup row
+            }else if identity.style&0x30==0x10{
+                state.fixed
+            }else{
+                state.items.get(wparam as usize).map(|item|item.dimensions)
+            };
+            Value(dimensions.map_or(ERR,|d|d.1))
+        },
         6=>Value(state.selected.map_or(ERR,|i|i as u32)),
         10=>Value(state.top as u32),
         _ if state.pending.is_some()||state.deleting.is_some()=>Value(ERR),
@@ -250,11 +259,14 @@ fn modal_owner_list_draw_items(crt:&CrtState,root:u32,control:u32)->Vec<ModalOwn
     if !(1..=1024).contains(&width)||!(1..=1024).contains(&height){return Vec::new();}
     if identity.kind==3{
         let selected=state.selected.and_then(|i|state.items.get(i).map(|item|(i,item)));
-        let (index,data,row_height)=match selected{
-            Some((i,item))=>(i as u32,item.data,item.dimensions.1),
-            None=>(u32::MAX,0,state.fixed.map_or(16,|d|d.1)),
+        let (index,data)=match selected{
+            Some((i,item))=>(i as u32,item.data),
+            None=>(u32::MAX,0),
         };
-        let rect=(0,0,width,(row_height as i32).min(height));
+        // The selection field is measured once with itemID=-1. Variable
+        // popup row heights must not move the field or change its hit area.
+        let field_height=state.fixed.map_or(16,|d|d.1);
+        let rect=(0,0,width,(field_height as i32).min(height));
         let flags=0x1000|(if enabled{0}else{4})|
             (if crt.focused_window==control{0x10}else{0});
         return vec![ModalOwnerDraw{control,item:index,data,rect,
@@ -390,4 +402,38 @@ fn owner_list_user_selection_and_top_index_share_measured_rows(){
     assert_eq!(modal_owner_list_hit(&crt,1,2,3,0),None);
     assert!(!modal_owner_list_key(&mut crt,1,2,74));
     assert_eq!(crt.owner_items[&2].selected,Some(3));
+}
+
+#[cfg(test)]
+#[test]
+fn owner_combo_variable_field_height_and_popup_viewport_are_independent(){
+    let mut crt=CrtState::default();
+    owner_item_test_dialog(&mut crt,0x401000,0x22,"combobox");
+    crt.window_rect.insert(1,(0,0,100,100));
+    crt.window_visible.insert(1,true);
+    crt.window_visible.insert(2,true);
+    assert_eq!(register_owner_items(&mut crt,1),vec![2]);
+    let field=reserve_fixed_owner_measurement(&mut crt,2).unwrap();
+    assert_eq!(field.packet.item,u32::MAX);
+    assert_eq!(finish_owner_measurement(&mut crt,field,Some((80,18))),Some(0));
+    for (data,height) in [(11,10),(22,34),(33,15)]{
+        let OwnerItemReply::Measure(row)=owner_item_message(&mut crt,[2,0x143,0,data])else{panic!("row");};
+        finish_owner_measurement(&mut crt,row,Some((80,height))).unwrap();
+    }
+    assert!(matches!(owner_item_message(&mut crt,[2,0x154,u32::MAX,0]),OwnerItemReply::Value(18)));
+    assert!(matches!(owner_item_message(&mut crt,[2,0x154,1,0]),OwnerItemReply::Value(34)));
+    assert!(matches!(owner_item_message(&mut crt,[2,0x154,3,0]),OwnerItemReply::Value(u32::MAX)));
+    for index in [0,1,2]{
+        assert!(matches!(owner_item_message(&mut crt,[2,0x14e,index,0]),OwnerItemReply::Value(v) if v==index));
+        let rows=modal_owner_list_draw_items(&crt,1,2);
+        assert_eq!(rows.len(),1);
+        assert_eq!(rows[0].rect,(0,0,80,18));
+        assert_eq!(rows[0].item,index);
+    }
+    assert!(matches!(owner_item_message(&mut crt,[2,0x15c,2,0]),OwnerItemReply::Value(0)));
+    assert!(matches!(owner_item_message(&mut crt,[2,0x15b,0,0]),OwnerItemReply::Value(2)));
+    assert!(matches!(owner_item_message(&mut crt,[2,0x15c,3,0]),OwnerItemReply::Value(u32::MAX)));
+    let OwnerItemReply::Delete(row)=owner_item_message(&mut crt,[2,0x144,0,0])else{panic!("deletion");};
+    assert_eq!(finish_owner_deletion(&mut crt,row,true),Some(2));
+    assert!(matches!(owner_item_message(&mut crt,[2,0x15b,0,0]),OwnerItemReply::Value(1)));
 }
