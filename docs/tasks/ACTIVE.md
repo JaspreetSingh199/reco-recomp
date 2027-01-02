@@ -53,3 +53,5 @@ Owner-draw queued WM_PAINT no longer consumes invalidation before the guest draw
 187E combo selection field: collapsed owner-drawn combo emits ODS_COMBOBOXEDIT with selected item identity/data or the empty item sentinel; uses measured height bounded by client geometry. Packet regression added. Popup, deletion callbacks and visible admission remain open; native execution pending.
 
 187E/H deletion: LB_DELETESTRING/CB_DELETESTRING reserve opaque item identity, synchronously send the 20-byte WM_DELETEITEM packet, free scratch on every return and publish removal only after successful cleanup and ownership revalidation. Selection follows surviving item indices; reentrant mutations reject. State regression added. RESETCONTENT and destruction notifications remain open; native execution pending.
+
+187 reset-content: LB_RESETCONTENT/CB_RESETCONTENT now reuse synchronous deletion transactions, one surviving item at a time from the tail, with bounded iteration, reentrancy rejection and immediate failure propagation. Added reset reservation regression. Notification ordering against retail and native execution remain unverified; destruction-time notifications remain open.

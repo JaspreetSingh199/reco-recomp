@@ -38,10 +38,7 @@
         Ok(unsafe{(&*p).crt.window_proc.get(&owner).copied()}==Some(target))
     }
 
-    unsafe fn owner_item_message(p:*mut NativeDispatch,args:[u32;4])->BridgeResult<u32>{
-        match crate::dispatch::owner_item_message(unsafe{&mut (*p).crt},args){
-            crate::dispatch::OwnerItemReply::Value(value)=>Ok(value),
-            crate::dispatch::OwnerItemReply::Delete(request)=>{
+    unsafe fn execute_owner_deletion(p:*mut NativeDispatch,request:crate::dispatch::OwnerItemDeletion)->BridgeResult<u32>{
                 let result=(||{
                     let packet=unsafe{(&mut *p).memory.allocate(20)}?;
                     let result=(||{
@@ -53,6 +50,26 @@
                 })();
                 let count=crate::dispatch::finish_owner_deletion(unsafe{&mut (*p).crt},request,result.is_ok());
                 result.map(|_|count.unwrap_or(u32::MAX))
+
+    }
+
+    unsafe fn owner_item_message(p:*mut NativeDispatch,args:[u32;4])->BridgeResult<u32>{
+        match crate::dispatch::owner_item_message(unsafe{&mut (*p).crt},args){
+            crate::dispatch::OwnerItemReply::Value(value)=>Ok(value),
+            crate::dispatch::OwnerItemReply::Delete(request)=>unsafe{execute_owner_deletion(p,request)},
+            crate::dispatch::OwnerItemReply::Reset=>{
+                // Bounded by the admitted item capacity. Each successful
+                // callback retires one item; failure stops immediately.
+                for _ in 0..=1024{
+                    match crate::dispatch::reserve_owner_reset_item(unsafe{&mut (*p).crt},args[0]){
+                        Ok(None)=>return Ok(0),
+                        Ok(Some(request))=>{
+                            if unsafe{execute_owner_deletion(p,request)}?==u32::MAX{return Ok(u32::MAX);}
+                        },
+                        Err(())=>return Ok(u32::MAX),
+                    }
+                }
+                Ok(u32::MAX)
             },
             crate::dispatch::OwnerItemReply::Measure(request)=>
                 Ok(unsafe{execute_owner_measurement(p,request)}?.unwrap_or(u32::MAX)),

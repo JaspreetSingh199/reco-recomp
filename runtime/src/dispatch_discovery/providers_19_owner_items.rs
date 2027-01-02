@@ -111,10 +111,11 @@ pub(crate) enum OwnerItemReply {
     Value(u32),
     Measure(OwnerItemMeasurement),
     Delete(OwnerItemDeletion),
+    Reset,
 }
 
 pub(crate) fn owner_item_message(crt:&mut CrtState,[control,message,wparam,data]:[u32;4])->OwnerItemReply{
-    use OwnerItemReply::{Value,Measure,Delete};
+    use OwnerItemReply::{Value,Measure,Delete,Reset};
     const ERR:u32=u32::MAX;
     const ERRSPACE:u32=u32::MAX-1;
     let Some(identity)=owner_item_identity(crt,control)else{return Value(ERR);};
@@ -132,6 +133,7 @@ pub(crate) fn owner_item_message(crt:&mut CrtState,[control,message,wparam,data]
         (2,0x188)|(3,0x147)=>6, // GETCURSEL
         (2,0x186)|(3,0x14e)=>7, // SETCURSEL
         (2,0x182)|(3,0x144)=>8, // DELETESTRING
+        (2,0x184)|(3,0x14b)=>9, // RESETCONTENT
         _=>return Value(ERR),
     };
     match op{
@@ -140,6 +142,7 @@ pub(crate) fn owner_item_message(crt:&mut CrtState,[control,message,wparam,data]
         5=>Value(state.fixed.or_else(||state.items.get(wparam as usize).map(|item|item.dimensions)).map_or(ERR,|d|d.1)),
         6=>Value(state.selected.map_or(ERR,|i|i as u32)),
         _ if state.pending.is_some()||state.deleting.is_some()=>Value(ERR),
+        9=>Reset,
         8=>{
             let Some(item)=state.items.get(wparam as usize)else{return Value(ERR);};
             let request=OwnerItemDeletion{control,owner:identity.owner,target:identity.target,index:wparam,data:item.data,identity};
@@ -189,6 +192,21 @@ impl OwnerItemDeletion{
         GuestCall{target:self.target,arguments:vec![self.owner,0x2d,self.identity.id,packet]}
     }
 }
+// Reserve the last surviving item for reset. Reuse the normal deletion
+// transaction so callbacks cannot mutate the list while it is reserved.
+pub(crate) fn reserve_owner_reset_item(crt:&mut CrtState,control:u32)->Result<Option<OwnerItemDeletion>,()>{
+    let identity=owner_item_identity(crt,control).ok_or(())?;
+    let state=crt.owner_items.get(&control).ok_or(())?;
+    if state.identity!=identity||state.pending.is_some()||state.deleting.is_some(){return Err(());}
+    if state.items.is_empty(){return Ok(None);}
+    let index=(state.items.len()-1) as u32;
+    let message=if identity.kind==2{0x182}else{0x144};
+    match owner_item_message(crt,[control,message,index,0]){
+        OwnerItemReply::Delete(request)=>Ok(Some(request)),
+        _=>Err(()),
+    }
+}
+
 pub(crate) fn finish_owner_deletion(crt:&mut CrtState,request:OwnerItemDeletion,completed:bool)->Option<u32>{
     let current=owner_item_identity(crt,request.control);
     let state=crt.owner_items.get_mut(&request.control)?;
@@ -286,7 +304,7 @@ mod owner_item_tests {
             for (msg,data) in [(add,77),(insert,88)]{
                 match owner_item_message(&mut crt,[2,msg,0,data]){
                     OwnerItemReply::Value(v)=>assert_eq!(v,0),
-                    OwnerItemReply::Delete(_)=>panic!("unexpected deletion"),
+                    OwnerItemReply::Delete(_)|OwnerItemReply::Reset=>panic!("unexpected deletion"),
                     OwnerItemReply::Measure(r)=>{
                         assert_eq!(value(owner_item_message(&mut crt,[2,set,u32::MAX,0])),u32::MAX);
                         finish_owner_measurement(&mut crt,r,Some((80,16))).unwrap();
@@ -391,4 +409,22 @@ fn owner_combo_selection_draw_packet(){
     let words:Vec<_>=rows[0].bytes(99).chunks_exact(4)
         .map(|b|u32::from_le_bytes(b.try_into().unwrap())).collect();
     assert_eq!(words,[3,7,0,1,0x1010,2,99,0,0,80,18,0xdeadbeef]);
+}
+
+#[cfg(test)]
+#[test]
+fn owner_reset_reserves_each_surviving_item(){
+    let mut crt=CrtState::default();
+    owner_item_test_dialog(&mut crt,0x401000,0x10,"listbox");
+    register_owner_items(&mut crt,1);
+    let r=reserve_fixed_owner_measurement(&mut crt,2).unwrap();
+    finish_owner_measurement(&mut crt,r,Some((80,16))).unwrap();
+    for data in [10,20,30]{assert!(matches!(owner_item_message(&mut crt,[2,0x180,0,data]),OwnerItemReply::Value(_)));}
+    assert!(matches!(owner_item_message(&mut crt,[2,0x184,0,0]),OwnerItemReply::Reset));
+    for remaining in [2,1,0]{
+        let r=reserve_owner_reset_item(&mut crt,2).unwrap().unwrap();
+        assert!(reserve_owner_reset_item(&mut crt,2).is_err());
+        assert_eq!(finish_owner_deletion(&mut crt,r,true),Some(remaining));
+    }
+    assert!(reserve_owner_reset_item(&mut crt,2).unwrap().is_none());
 }
