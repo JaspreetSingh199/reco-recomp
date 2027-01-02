@@ -199,3 +199,15 @@ fn owner_item_identity_ignores_visibility_and_disabled_state(){
     crt.window_style.insert(2,0x40000020);
     assert!(matches!(owner_item_message(&mut crt,[2,0x18b,0,0]),OwnerItemReply::Value(1)));
 }
+
+#[cfg(test)]
+#[test]
+fn registered_owner_items_use_owner_paint_routing(){
+    let mut crt=CrtState::default();
+    owner_item_test_dialog(&mut crt,0x401000,0x20,"listbox");
+    assert!(!modal_builtin_owner_draw(&crt,2));
+    register_owner_items(&mut crt,1);
+    assert!(modal_builtin_owner_draw(&crt,2));
+    crt.window_style.insert(2,0x40000060);
+    assert!(!modal_builtin_owner_draw(&crt,2));
+}

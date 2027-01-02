@@ -20,7 +20,8 @@ fn invalidate_modal_owner_draw(crt:&mut CrtState,hwnd:u32){
 }
 fn modal_builtin_owner_draw(crt:&CrtState,hwnd:u32)->bool{
     crt.window_proc.get(&hwnd)==Some(&0x7ffe0254)&&
-        crt.window_class.get(&hwnd).and_then(|class|modal_owner_draw_type(class,*crt.window_style.get(&hwnd)?)).is_some()
+        (crt.owner_items.get(&hwnd).is_some_and(|state|Some(state.identity)==owner_item_identity(crt,hwnd))||
+        crt.window_class.get(&hwnd).and_then(|class|modal_owner_draw_type(class,*crt.window_style.get(&hwnd)?)).is_some())
 }
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]

@@ -99,10 +99,12 @@ pub(crate) fn finish_owner_measurement(crt:&mut CrtState,request:OwnerItemMeasur
         if index>state.items.len()||state.items.len()>=1024{return None;}
         state.items.insert(index,OwnerItem{data:request.packet.data,dimensions:(width,height)});
         state.selected=state.selected.map(|i|if i>=index{i+1}else{i});
+        invalidate_modal_owner_draw(crt,request.control);
         Some(index as u32)
     }else{
         if state.fixed.is_some(){return None;}
         state.fixed=Some((width,height));
+        invalidate_modal_owner_draw(crt,request.control);
         Some(0)
     }
 }
@@ -150,13 +152,13 @@ pub(crate) fn owner_item_message(crt:&mut CrtState,[control,message,wparam,data]
             Delete(request)
         },
         7=>{
-            if wparam==ERR{state.selected=None;return Value(ERR);}
+            if wparam==ERR{if state.selected.take().is_some(){invalidate_modal_owner_draw(crt,control);}return Value(ERR);}
             if wparam as usize>=state.items.len(){return Value(ERR);}
-            state.selected=Some(wparam as usize);
+            if state.selected!=Some(wparam as usize){state.selected=Some(wparam as usize);invalidate_modal_owner_draw(crt,control);}
             Value(wparam)
         },
         4=>match state.items.get_mut(wparam as usize){
-            Some(item)=>{item.data=data;Value(0)},
+            Some(item)=>{if item.data!=data{item.data=data;invalidate_modal_owner_draw(crt,control);}Value(0)},
             None=>Value(ERR),
         },
         0|1=>{
@@ -167,6 +169,7 @@ pub(crate) fn owner_item_message(crt:&mut CrtState,[control,message,wparam,data]
                 let Some(dimensions)=state.fixed else{return Value(ERR);};
                 state.items.insert(index,OwnerItem{data,dimensions});
                 state.selected=state.selected.map(|i|if i>=index{i+1}else{i});
+                invalidate_modal_owner_draw(crt,control);
                 Value(index as u32)
             }else{
                 reserve_owner_measurement(crt,control,Some(index),data).map_or(Value(ERR),Measure)
@@ -217,7 +220,9 @@ pub(crate) fn finish_owner_deletion(crt:&mut CrtState,request:OwnerItemDeletion,
     if state.items.get(index)?.data!=request.data{return None;}
     state.items.remove(index);
     state.selected=state.selected.and_then(|i|if i==index{None}else{Some(if i>index{i-1}else{i})});
-    Some(state.items.len() as u32)
+    let count=state.items.len() as u32;
+    invalidate_modal_owner_draw(crt,request.control);
+    Some(count)
 }
 
 // Build per-row packets for the bounded listbox subset. Combo popup geometry
