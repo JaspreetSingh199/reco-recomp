@@ -1,6 +1,6 @@
 # Validation ledger — latest recorded evidence, 2027-01-01
 
-These are reported Pauline results from the user-provided terminal transcript; not independently rerun in this remote workspace. No full native suite pass or performance run is claimed.
+These are reported Pauline results from the user-provided terminal transcript; not independently rerun in this remote workspace. Historical failures below are superseded by the latest reported full-suite pass; no performance run is claimed.
 
 | Configuration | Reported actual result | Qualification |
 |---|---|---|
@@ -25,3 +25,7 @@ Remote checkpoint audit: source-size script `--check --all` exit 0 on the 14-fil
 Binary analysis index V2: generator 5/5 synthetic tests, SQLite integrity and foreign-key checks passed; all prior call-site/API references retained. These are index tests, NOT runtime tests. See [binary index](../knowledge/BINARY_INDEX.md).
 
 For new runs append a small dated record containing actual HEAD, target/features, command/exit, selected/pass/fail/ignored counts, log location, and evidence. For unavailable fixtures explicitly say not run. Archive older result records when this file grows past 100 lines.
+
+## 2027-01-02 — native regression baseline
+
+Owner terminal transcript at `3ba18239`: fast-forward from `b5ddbfad`; source audit reported REVIEW 881-line menu_button_start.rs and EXCEPT 565-line invoke_captured.rs. `fish runtime/tools/native_deps.fish --test -- --test-threads=1` (log `/tmp/recoil-tests.log`): 493 passed, 0 failed, 0 ignored, 0 filtered, 0.35s. Native helper compilation succeeded. Gameplay and performance not rerun in this transcript.

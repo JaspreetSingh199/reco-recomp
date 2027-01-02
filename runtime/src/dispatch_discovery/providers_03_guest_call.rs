@@ -336,6 +336,9 @@ fn modal_validate(crt:&mut CrtState,hwnd:u32) {
 pub(crate) fn modal_paint_callback(crt:&mut CrtState,hwnd:u32)->Option<u32>{
     let target=crt.window_proc.get(&hwnd).copied()?;
     if target==0x7ffe0254 {
+        // Only the owner-draw callback may consume its invalid region.
+        // A queued WM_PAINT can arrive after a sibling invalidates it.
+        if modal_builtin_owner_draw(crt,hwnd){return None;}
         modal_validate(crt,hwnd);
         None
     } else {Some(target)}

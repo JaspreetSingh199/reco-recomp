@@ -130,6 +130,8 @@ fn modal_owner_draw_packet_state_and_borrowed_dc(){
     assert!(!modal_owner_draw_items(&crt,root,Some(control))[0].1);
     invalidate_modal_owner_draw(&mut crt,control);
     assert!(modal_owner_draw_items(&crt,root,Some(control))[0].1);
+    assert_eq!(modal_paint_callback(&mut crt,control),None);
+    assert!(modal_owner_draw_items(&crt,root,Some(control))[0].1);
     assert!(!crt.gdi_objects.contains_key(&hdc));
     assert!(!crt.paint_contexts.contains_key(&hdc));
     crt.window_enabled.insert(control,false);
