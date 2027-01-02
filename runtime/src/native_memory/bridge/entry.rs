@@ -55,6 +55,7 @@
                         Ok(final_eax.unwrap_or(value))
                     }
                     NativeBoundaryResult::OwnerItemMessage(args)=>unsafe{owner_item_message(p,args)},
+                    NativeBoundaryResult::DestroyOwnerWindow(hwnd)=>unsafe{destroy_owner_window(p,hwnd)},
                     NativeBoundaryResult::DialogInit(call,hwnd)=>{
                         let initialized:BridgeResult<bool>=(||{
                             if !unsafe{initialize_owner_items(p,hwnd,call.target)}?{return Ok(false);}

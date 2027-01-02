@@ -135,9 +135,8 @@
 
     // Normal modal teardown only: do not invoke fresh guest callbacks while
     // propagating a failed callback or pending native unwind.
-    #[cfg(feature="interactive")]
     unsafe fn retire_modal_owner_items(p:*mut NativeDispatch,root:u32)->BridgeResult<()>{
-        let controls=crate::dispatch::owner_item_descendants(unsafe{&(*p).crt},root);
+        let controls=crate::dispatch::owner_destroy_controls(unsafe{&(*p).crt},root);
         for control in controls{
             if !crate::dispatch::has_owner_items(unsafe{&(*p).crt},control){continue;}
             for _ in 0..=1024{
@@ -154,4 +153,13 @@
             }
         }
         Ok(())
+    }
+
+    unsafe fn destroy_owner_window(p:*mut NativeDispatch,hwnd:u32)->BridgeResult<u32>{
+        if !crate::dispatch::owner_destroy_allowed(unsafe{&(*p).crt},hwnd){return Ok(0);}
+        let result=unsafe{retire_modal_owner_items(p,hwnd)};
+        // Even on unwind, retire the host window state without starting
+        // another guest callback. Preserve the original bridge error.
+        crate::dispatch::destroy_native_window_state(unsafe{&mut (*p).crt},hwnd);
+        result.map(|_|1)
     }

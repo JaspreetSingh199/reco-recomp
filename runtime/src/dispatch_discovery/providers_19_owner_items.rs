@@ -446,3 +446,19 @@ fn owner_item_teardown_scope_excludes_unrelated_controls(){
     destroy_dialog_subtree(&mut crt,1);
     assert!(owner_item_descendants(&crt,1).is_empty());
 }
+
+pub(crate) fn owner_destroy_controls(crt:&CrtState,hwnd:u32)->Vec<u32>{
+    let mut controls=owner_item_descendants(crt,hwnd);
+    for (&child,&parent) in &crt.window_parent{
+        if parent==hwnd&&crt.hidden_dialogs.contains(&child){
+            controls.extend(owner_item_descendants(crt,child));
+        }
+    }
+    controls.sort_unstable();controls.dedup();controls
+}
+pub(crate) fn owner_destroy_allowed(crt:&CrtState,hwnd:u32)->bool{
+    crt.window_proc.contains_key(&hwnd)&&
+        !crt.modal_owners.iter().any(|m|m.hwnd==hwnd||m.parent==hwnd)&&
+        owner_destroy_controls(crt,hwnd).iter().all(|control|
+            crt.owner_items.get(control).is_some_and(|state|state.pending.is_none()&&state.deleting.is_none()))
+}

@@ -327,13 +327,7 @@ fn dispatch_arm_user_destroy_window(frame: &GuestCallFrame, crt: &mut CrtState) 
                 if crt.modal_owners.iter().any(|m|m.hwnd==hwnd||m.parent==hwnd){
                     crt.last_error=5;return Ok(ProviderReturn::U32(0));
                 }
-                // Remove hidden dialog roots owned by this window, including
-                // their controls, before removing the original parent.
-                let mut dialogs:Vec<u32>=crt.window_parent.iter().filter_map(|(&child,&parent)|
-                    (parent==hwnd&&crt.hidden_dialogs.contains(&child)).then_some(child)).collect();
-                if crt.hidden_dialogs.contains(&hwnd){dialogs.push(hwnd);}
-                for dialog in dialogs{destroy_dialog_subtree(crt,dialog);}
-                if crt.window_proc.contains_key(&hwnd){destroy_window_state(crt,hwnd);}
+                destroy_native_window_state(crt,hwnd);
                 Ok(ProviderReturn::U32(1))
             }
 
@@ -472,3 +466,14 @@ fn dispatch_arm_user_register_clipboard_format_a(frame: &GuestCallFrame, crt: &m
                 crt.registered_clipboard_formats.insert(name, id);
                 Ok(ProviderReturn::U32(id))
             }
+
+pub(crate) fn destroy_native_window_state(crt:&mut CrtState,hwnd:u32){
+                // Remove hidden dialog roots owned by this window, including
+                // their controls, before removing the original parent.
+                let mut dialogs:Vec<u32>=crt.window_parent.iter().filter_map(|(&child,&parent)|
+                    (parent==hwnd&&crt.hidden_dialogs.contains(&child)).then_some(child)).collect();
+                if crt.hidden_dialogs.contains(&hwnd){dialogs.push(hwnd);}
+                for dialog in dialogs{destroy_dialog_subtree(crt,dialog);}
+                if crt.window_proc.contains_key(&hwnd){destroy_window_state(crt,hwnd);}
+
+}
