@@ -73,3 +73,5 @@ The registry_01 file now holds registration/lookup and include wiring (244 lines
 ## Registration table audit
 
 Final remote audit: all 327 tracked source/documentation files at 6a44c1a were read with matching blob IDs; two registration tables exceeded the 500-line target and an extra trailing blank line exceeded the captured-boundary cap. Both registration tables now use ordered, expression-only include arrays (Rust 2021 array iteration; exact tuple text/order preserved), and the blank line was removed. The two approved exceptions remain 875 and 565 lines. Static include-path checks passed; local compile, tests and FPS validation remain pending.
+
+- `dispatch/boundary/owner_items.rs`: native owner-item message and destruction interception extracted from captured dispatch.

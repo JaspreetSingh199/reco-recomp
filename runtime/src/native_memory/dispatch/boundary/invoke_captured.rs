@@ -26,8 +26,7 @@ impl NativeDispatch {
         if r.implementation==crate::dispatch::InternalProvider::KernelTlsAlloc && self.crt.tls_slots.iter().take(64).all(Option::is_some) && self.crt.tls_slots.len()>=64{
             return Ok(NativeBoundaryResult::Value(u32::MAX));
         }
-        if r.implementation==crate::dispatch::InternalProvider::UserSendMessageA&&crate::dispatch::has_owner_items(&self.crt,frame.arguments[0]){return Ok(NativeBoundaryResult::OwnerItemMessage(frame.arguments.as_slice().try_into().map_err(|_|"invalid owner-item message frame")?));}
-        if r.implementation==crate::dispatch::InternalProvider::UserDestroyWindow&&!crate::dispatch::owner_destroy_controls(&self.crt,frame.arguments[0]).is_empty(){return Ok(NativeBoundaryResult::DestroyOwnerWindow(frame.arguments[0]));}
+        if let Some(outcome)=self.owner_item_boundary(&r.implementation,&frame.arguments)?{return Ok(outcome);}
         // Bootstrap only: existing virtual-region bookkeeping uses RW backing.
         // Reject unsupported page protections rather than pretending to enforce them.
         #[cfg(feature="interactive")]
