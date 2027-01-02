@@ -10,7 +10,7 @@ Scope: validate modularized P2; no P1 implementation or new features.
 - If all focused tests pass, run the full suite using [COMMANDS](../validation/COMMANDS.md); capture output to a file. Investigate new failures with targeted evidence; stop after three attempts without new evidence.
 - No commit/push without owner approval. Report actual test counts, head, target, command and failures in RESULTS; never suppress tests.
 
-Remote P2 tasks may proceed independently where supported by source evidence. Do not mark V-01/V-02 resolved before the local run.
+Remote P2 tasks may proceed independently where supported by source evidence. V-01/V-02 regression gate passed in the owner-reported 514/514 i686 suite at 14683616; retail gameplay remains pending.
 
 ## Owner-authorized P1 diagnostics (separate from P2)
 
@@ -40,7 +40,7 @@ Open, close, driver-call completion and replay scratch release retain the pre-ca
 
 - Button/static: retained modal canvas, clipped borrowed DC and synchronous 48-byte WM_DRAWITEM; text, focus, pressed, disabled and queued WM_PAINT invalidation; modal UpdateWindow delivery deferred.
 - Opaque unsorted fixed/variable list/combo: 24-byte MEASUREITEMSTRUCT; reserve/measure/publish; GET/SETCURSEL, deletion/reset and normal teardown transactions; stale ownership and reentrant mutation reject. Collapsed combo selection field emits ODS_COMBOBOXEDIT. Popup remains gated.
-- List drawing: measured rows, per-row cache, canvas clearing on removal, and deferral after reentrant invalidation. List input: top-index state, bounded measured hit testing, keyboard Up/Down/Home/End, selection scrolling and LBS_NOTIFY-only selection-change notification. Existing modal host loop routes mouse/keyboard and composites the canvas. Standard modal parser admits only supported opaque child listboxes without native scrollbars; unsupported list styles and owner combos still reject. Source regressions added, native execution pending.
+- List drawing: measured rows, per-row cache, canvas clearing on removal, and deferral after reentrant invalidation. List input: top-index state, bounded measured hit testing, keyboard Up/Down/Home/End, selection scrolling and LBS_NOTIFY-only selection-change notification. Existing modal host loop routes mouse/keyboard and composites the canvas. Standard modal parser admits only supported opaque child listboxes without native scrollbars; unsupported list styles and owner combos still reject. Source regressions added, native regression suite passed.
 - Local validation: `fish runtime/tools/native_deps.fish --test owner_ -- --test-threads=1`, then `fish runtime/tools/native_deps.fish --test modal_template_admits_only_supported_owner_list_styles -- --test-threads=1`. Test actual focus/notification ordering and rendering with a supported retail-reachable fixture; do not claim reachability from a synthetic template.
 
 ### 185/186 SEH search follow-up
@@ -55,4 +55,4 @@ Search now snapshots TEB stack limits and rejects changes even where the registr
 
 Acceptance: focused tests pass on Pauline; remote changes are source-only until reported. Keep changed modules under hard caps, commit each source repair with [skip ci] and update the canonical checklist/results. Codec and 190–195 need live evidence; no guessed patches. Combo popup and true nonlocal unwind require a separate design/implementation batch, not mechanical edits.
 
-Instant checkpoint: all three assignments validated in owner-reported GoodOlBessy i686 run at a10e382d: owner_list_ 5/5, native_seh_search 3/3. See RESULTS. Full suite and retail behavior remain pending; combo popup and nonlocal unwind remain open.
+Instant checkpoint: all three assignments validated in owner-reported GoodOlBessy i686 run at a10e382d: owner_list_ 5/5, native_seh_search 3/3. See RESULTS. Full suite reported 514/514 at 14683616; retail behavior remains pending; combo popup and nonlocal unwind remain open.
