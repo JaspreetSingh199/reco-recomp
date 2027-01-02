@@ -49,3 +49,5 @@ Owner-draw queued WM_PAINT no longer consumes invalidation before the guest draw
 187E/H prerequisite: opaque owner-item selection now supports GETCURSEL/SETCURSEL, rejects mutation during measurement, and preserves selected item identity across insertion. Added fixed-list/variable-combo regression source. Visible drawing, deletion and input remain gated; native execution pending.
 
 187E listbox row drawing: measured row geometry, opaque itemData and selected/focused/disabled flags now feed the existing DRAWITEMSTRUCT and clipped borrowed DC path. Modal draw cache distinguishes item indices; stale row snapshots are revalidated before callbacks. Combo popup, empty-list clearing, deletion and input remain open; visible admission stays gated. Native execution pending.
+
+187E combo selection field: collapsed owner-drawn combo emits ODS_COMBOBOXEDIT with selected item identity/data or the empty item sentinel; uses measured height bounded by client geometry. Packet regression added. Popup, deletion callbacks and visible admission remain open; native execution pending.

@@ -277,10 +277,22 @@ mod owner_item_tests {
 fn modal_owner_list_draw_items(crt:&CrtState,root:u32,control:u32)->Vec<ModalOwnerDraw>{
     let Some(identity)=owner_item_identity(crt,control)else{return Vec::new();};
     let Some(state)=crt.owner_items.get(&control)else{return Vec::new();};
-    if identity.kind!=2||state.identity!=identity{return Vec::new();}
+    if state.identity!=identity{return Vec::new();}
     let Some((bounds,clip,enabled))=modal_descendant_geometry(crt,root,control)else{return Vec::new();};
     let Some((_,_,width,height))=modal_client_rect(crt,control)else{return Vec::new();};
     if !(1..=1024).contains(&width)||!(1..=1024).contains(&height){return Vec::new();}
+    if identity.kind==3{
+        let selected=state.selected.and_then(|i|state.items.get(i).map(|item|(i,item)));
+        let (index,data,row_height)=match selected{
+            Some((i,item))=>(i as u32,item.data,item.dimensions.1),
+            None=>(u32::MAX,0,state.fixed.map_or(16,|d|d.1)),
+        };
+        let rect=(0,0,width,(row_height as i32).min(height));
+        let flags=0x1000|(if enabled{0}else{4})|
+            (if crt.focused_window==control{0x10}else{0});
+        return vec![ModalOwnerDraw{control,item:index,data,rect,
+            owner:identity.owner,target:identity.target,id:identity.id,kind:3,state:flags,bounds,clip}];
+    }
     let mut y=0;
     let mut rows=Vec::new();
     for (index,item) in state.items.iter().enumerate(){
@@ -297,4 +309,29 @@ fn modal_owner_list_draw_items(crt:&CrtState,root:u32,control:u32)->Vec<ModalOwn
         y=bottom;
     }
     rows
+}
+
+#[cfg(test)]
+#[test]
+fn owner_combo_selection_draw_packet(){
+    let mut crt=CrtState::default();
+    owner_item_test_dialog(&mut crt,0x401000,0x12,"combobox");
+    crt.window_rect.insert(1,(0,0,100,100));
+    crt.window_visible.insert(1,true);
+    crt.window_visible.insert(2,true);
+    crt.window_style.insert(2,0x50000012);
+    register_owner_items(&mut crt,1);
+    let request=reserve_fixed_owner_measurement(&mut crt,2).unwrap();
+    finish_owner_measurement(&mut crt,request,Some((80,18))).unwrap();
+    let empty=modal_owner_list_draw_items(&crt,1,2);
+    assert_eq!(empty.len(),1);
+    assert_eq!(empty[0].item,u32::MAX);
+    assert_eq!(empty[0].state,0x1000);
+    assert!(matches!(owner_item_message(&mut crt,[2,0x143,0,0xdeadbeef]),OwnerItemReply::Value(0)));
+    assert!(matches!(owner_item_message(&mut crt,[2,0x14e,0,0]),OwnerItemReply::Value(0)));
+    crt.focused_window=2;
+    let rows=modal_owner_list_draw_items(&crt,1,2);
+    let words:Vec<_>=rows[0].bytes(99).chunks_exact(4)
+        .map(|b|u32::from_le_bytes(b.try_into().unwrap())).collect();
+    assert_eq!(words,[3,7,0,1,0x1010,2,99,0,0,80,18,0xdeadbeef]);
 }
