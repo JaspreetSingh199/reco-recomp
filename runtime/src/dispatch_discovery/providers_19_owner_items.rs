@@ -271,3 +271,30 @@ mod owner_item_tests {
         }
     }
 }
+
+// Build per-row packets for the bounded listbox subset. Combo popup geometry
+// is deliberately not guessed; it requires its own input/presentation path.
+fn modal_owner_list_draw_items(crt:&CrtState,root:u32,control:u32)->Vec<ModalOwnerDraw>{
+    let Some(identity)=owner_item_identity(crt,control)else{return Vec::new();};
+    let Some(state)=crt.owner_items.get(&control)else{return Vec::new();};
+    if identity.kind!=2||state.identity!=identity{return Vec::new();}
+    let Some((bounds,clip,enabled))=modal_descendant_geometry(crt,root,control)else{return Vec::new();};
+    let Some((_,_,width,height))=modal_client_rect(crt,control)else{return Vec::new();};
+    if !(1..=1024).contains(&width)||!(1..=1024).contains(&height){return Vec::new();}
+    let mut y=0;
+    let mut rows=Vec::new();
+    for (index,item) in state.items.iter().enumerate(){
+        let bottom=y+item.dimensions.1 as i32;
+        let rect=(0,y,width,bottom);
+        if y>=height{break;}
+        if bounds.1+bottom>clip.1&&bounds.1+y<clip.3{
+            let selected=state.selected==Some(index);
+            let flags=u32::from(selected)|(if enabled{0}else{4})|
+                (if selected&&crt.focused_window==control{0x10}else{0});
+            rows.push(ModalOwnerDraw{control,item:index as u32,data:item.data,rect,
+                owner:identity.owner,target:identity.target,id:identity.id,kind:2,state:flags,bounds,clip});
+        }
+        y=bottom;
+    }
+    rows
+}

@@ -26,6 +26,9 @@ fn modal_builtin_owner_draw(crt:&CrtState,hwnd:u32)->bool{
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub(crate) struct ModalOwnerDraw {
     pub control:u32,
+    pub item:u32,
+    data:u32,
+    rect:(i32,i32,i32,i32),
     owner:u32,
     target:u32,
     id:u32,
@@ -46,21 +49,24 @@ fn modal_owner_draw_item(crt:&CrtState,root:u32,control:u32,pressed:Option<u32>)
     if !(1..=1024).contains(&width)||!(1..=1024).contains(&height){return None;}
     let state=u32::from(kind==4&&pressed==Some(control)&&enabled)
         | (if enabled{0}else{4}) | (if crt.focused_window==control{0x10}else{0});
-    Some(ModalOwnerDraw{control,owner,target,id:*crt.window_id.get(&control)?,kind,state,bounds,clip})
+    Some(ModalOwnerDraw{control,item:0,data:0,rect:(0,0,width,height),owner,target,id:*crt.window_id.get(&control)?,kind,state,bounds,clip})
 }
 
 pub(crate) fn modal_owner_draw_items(crt:&CrtState,root:u32,pressed:Option<u32>)->Vec<(ModalOwnerDraw,bool)>{
-    crt.window_parent.keys().filter_map(|&control|{
-        let item=modal_owner_draw_item(crt,root,control,pressed)?;
-        Some((item,crt.modal_invalid.contains_key(&control)))
-    }).collect()
+    let mut items=Vec::new();
+    for &control in crt.window_parent.keys(){
+        let invalid=crt.modal_invalid.contains_key(&control);
+        if let Some(item)=modal_owner_draw_item(crt,root,control,pressed){items.push((item,invalid));}
+        items.extend(modal_owner_list_draw_items(crt,root,control).into_iter().map(|item|(item,invalid)));
+    }
+    items
 }
 
 impl ModalOwnerDraw {
     // DRAWITEMSTRUCT, Win32 ABI: twelve 32-bit words including RECT.
     pub(crate) fn bytes(self,hdc:u32)->[u8;48]{
-        let words=[self.kind,self.id,0,1,self.state,self.control,hdc,
-            0,0,(self.bounds.2-self.bounds.0) as u32,(self.bounds.3-self.bounds.1) as u32,0];
+        let words=[self.kind,self.id,self.item,1,self.state,self.control,hdc,
+            self.rect.0 as u32,self.rect.1 as u32,self.rect.2 as u32,self.rect.3 as u32,self.data];
         let mut bytes=[0u8;48];
         for (index,word) in words.into_iter().enumerate(){
             bytes[index*4..index*4+4].copy_from_slice(&word.to_le_bytes());
@@ -73,15 +79,16 @@ impl ModalOwnerDraw {
 }
 
 pub(crate) fn begin_modal_owner_draw(crt:&mut CrtState,root:u32,item:ModalOwnerDraw,pressed:Option<u32>)->Option<u32>{
-    if modal_owner_draw_item(crt,root,item.control,pressed)!=Some(item){return None;}
+    if modal_owner_draw_item(crt,root,item.control,pressed)!=Some(item)&&
+        !modal_owner_list_draw_items(crt,root,item.control).contains(&item){return None;}
     // Allocate/validate the retained client canvas before invoking the owner.
     modal_canvas(crt,item.control)?;
     modal_validate(crt,item.control);
     let hdc=gdi_next_handle(crt);
     // Borrowed drawing context. A guest ReleaseDC cannot retire a borrowed
     // paint context; teardown also retires the DC if its control disappears.
-    let clip=(item.clip.0-item.bounds.0,item.clip.1-item.bounds.1,
-        item.clip.2-item.bounds.0,item.clip.3-item.bounds.1);
+    let clip=((item.clip.0-item.bounds.0).max(item.rect.0),(item.clip.1-item.bounds.1).max(item.rect.1),
+        (item.clip.2-item.bounds.0).min(item.rect.2),(item.clip.3-item.bounds.1).min(item.rect.3));
     crt.modal_paint_clips.insert(hdc,clip);
     crt.paint_contexts.insert(hdc,item.control);
     crt.gdi_objects.insert(hdc,GdiObject::Dc(GdiDc{bitmap:0,hwnd:item.control,

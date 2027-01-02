@@ -1,12 +1,12 @@
     #[cfg(feature="interactive")]
     unsafe fn draw_modal_owner_controls(p:*mut NativeDispatch,hwnd:u32,
-        drawn:&mut std::collections::BTreeMap<u32,crate::dispatch::ModalOwnerDraw>)->BridgeResult<()>{
+        drawn:&mut std::collections::BTreeMap<(u32,u32),crate::dispatch::ModalOwnerDraw>)->BridgeResult<()>{
         use crate::dispatch::*;
         let pressed=unsafe{(&*p).window.as_ref().and_then(|window|window.modal_pressed_control())};
         let items=modal_owner_draw_items(unsafe{&(*p).crt},hwnd,pressed);
-        drawn.retain(|control,_|items.iter().any(|(item,_)|item.control==*control));
+        drawn.retain(|key,_|items.iter().any(|(item,_)|(item.control,item.item)==*key));
         for (item,invalid) in items{
-            if !invalid&&drawn.get(&item.control)==Some(&item){continue;}
+            if !invalid&&drawn.get(&(item.control,item.item))==Some(&item){continue;}
             let d=unsafe{&mut *p};
             if d.crt.modal_dialog.as_ref().is_none_or(|modal|modal.hwnd!=hwnd||modal.result.is_some()){break;}
             let packet=d.memory.allocate(48)?;
@@ -22,7 +22,7 @@
             let dc=finish_modal_owner_draw(&mut d.crt,item.control,hdc);
             let free=d.memory.free(packet);
             finish_bridge_cleanup(finish_bridge_cleanup(result,dc),free)?;
-            drawn.insert(item.control,item);
+            drawn.insert((item.control,item.item),item);
         }
         Ok(())
     }
