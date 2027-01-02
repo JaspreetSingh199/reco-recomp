@@ -151,3 +151,55 @@ fn modal_combo_string_model_rejects_owner_draw_styles(){
     assert!(!modal_standard_combo(0x22)); // CBS_OWNERDRAWVARIABLE
     assert!(!modal_standard_combo(0x112));
 }
+
+// Win32 MEASUREITEMSTRUCT is six DWORDs on the guest's 32-bit ABI.
+// Keep itemData opaque: it may be an integer, not a guest pointer.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) struct ModalMeasureItem {
+    pub kind:u32,
+    pub id:u32,
+    pub item:u32,
+    pub width:u32,
+    pub height:u32,
+    pub data:u32,
+}
+
+impl ModalMeasureItem {
+    pub(crate) fn bytes(self)->[u8;24]{
+        let mut bytes=[0;24];
+        for (index,word) in [self.kind,self.id,self.item,self.width,self.height,self.data].into_iter().enumerate(){
+            bytes[index*4..index*4+4].copy_from_slice(&word.to_le_bytes());
+        }
+        bytes
+    }
+    pub(crate) fn callback(self,owner:u32,target:u32,packet:u32)->GuestCall{
+        GuestCall{target,arguments:vec![owner,0x2c,self.id,packet]}
+    }
+    // Only the measured dimensions are output fields. Reject malformed
+    // identity or item-data changes before publishing any geometry.
+    pub(crate) fn measured(self,bytes:&[u8])->Option<(u32,u32)>{
+        if bytes.len()!=24{return None;}
+        let word=|index:usize|u32::from_le_bytes(bytes[index*4..index*4+4].try_into().unwrap());
+        if word(0)!=self.kind||word(1)!=self.id||word(2)!=self.item||word(5)!=self.data{return None;}
+        let (width,height)=(word(3),word(4));
+        if width>1024||!(1..=1024).contains(&height){return None;}
+        Some((width,height))
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn modal_measure_item_packet_preserves_opaque_data_and_identity(){
+    let item=ModalMeasureItem{kind:3,id:7,item:u32::MAX,width:80,height:16,data:0xdeadbeef};
+    let mut bytes=item.bytes();
+    assert_eq!(bytes.len(),24);
+    assert_eq!(item.callback(0x7000,0x1234,0x8000).arguments,vec![0x7000,0x2c,7,0x8000]);
+    bytes[16..20].copy_from_slice(&24u32.to_le_bytes());
+    assert_eq!(item.measured(&bytes),Some((80,24)));
+    assert_eq!(item.measured(&bytes[..20]),None);
+    bytes[16..20].copy_from_slice(&0u32.to_le_bytes());
+    assert_eq!(item.measured(&bytes),None);
+    bytes[16..20].copy_from_slice(&24u32.to_le_bytes());
+    bytes[20..24].copy_from_slice(&1u32.to_le_bytes());
+    assert_eq!(item.measured(&bytes),None);
+}

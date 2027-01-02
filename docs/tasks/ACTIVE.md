@@ -43,3 +43,5 @@ Standard owner-draw button/static templates can use a guest WM_DRAWITEM callback
 Owner-draw text changes now invalidate the retained client. The standard string-only combo model explicitly rejects owner-draw fixed/variable styles instead of treating arbitrary itemData as a guest string pointer. This does not implement WM_MEASUREITEM or owner-draw list/combo callbacks.
 
 Owner-draw queued WM_PAINT no longer consumes invalidation before the guest draw callback; regression extends the existing borrowed-DC fixture. Latest reported baseline 493/493 at 3ba18239; this change awaits native execution.
+
+187B measurement packet groundwork: six DWORD Win32 MEASUREITEMSTRUCT, WM_MEASUREITEM callback descriptor, bounded dimension decoding and opaque item-data identity regression. Not yet wired to creation or insertion; owner-draw list/combo admission remains disabled. Native execution pending.
