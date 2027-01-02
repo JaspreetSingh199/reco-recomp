@@ -405,7 +405,7 @@
             registry
                 .invoke_with_io(&close_id, close_target, &close, &mut crt, &mut io)
                 .unwrap(),
-            ProviderReturn::U32(0)
+            ProviderReturn::U32(ICERR_BADHANDLE)
         );
 
         crt.msvfw

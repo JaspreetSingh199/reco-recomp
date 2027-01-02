@@ -337,7 +337,7 @@
         io.write_bytes(0x400,&[0xaa;8]).unwrap();
         let mut call=|module:&str,name:&str,args:Vec<u32>|{
             let identity=ImportIdentity::new(module,ImportSymbol::Name(name.into()));
-            let frame=GuestCallFrame{return_address:0,ecx:0,argument_base:0,arguments:args};
+            let frame=GuestCallFrame{return_address:0x00401000,ecx:0,argument_base:0,arguments:args};
             registry.invoke_with_io(&identity,registry.target_address(&identity).unwrap(),&frame,&mut crt,&mut io).unwrap()
         };
         assert_eq!(call("kernel32.dll","GetModuleHandleW",vec![0x100]),ProviderReturn::U32(0x7000));
