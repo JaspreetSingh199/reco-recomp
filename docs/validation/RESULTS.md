@@ -33,3 +33,7 @@ Owner terminal transcript at `3ba18239`: fast-forward from `b5ddbfad`; source au
 ## 2027-01-02 — focused Instant assignments
 
 Owner terminal transcript on GoodOlBessy, fast-forward `3ba18239` to `a10e382d`, i686 native-validation helper, SDL2 2.32.77. `fish runtime/tools/native_deps.fish --test owner_list_ -- --test-threads=1`: 5 passed, 0 failed, 0 ignored, 509 filtered. `fish runtime/tools/native_deps.fish --test native_seh_search -- --test-threads=1`: 3 passed, 0 failed, 0 ignored, 511 filtered. Compilation succeeded with 36 warnings. Exit codes not explicitly printed; both test summaries OK. Local prompt shows dirty tree; exact local changes not supplied. Full suite, size audit and gameplay not rerun in this transcript.
+
+## 2027-01-02 — full native regression baseline
+
+Owner-reported local transcript at `14683616` (dirty tree, local diff not supplied): `fish runtime/tools/native_deps.fish --test -- --test-threads=1` logged to `/tmp/recoil-tests.log`: 514 passed, 0 failed, 0 ignored, 0 filtered, 0.34s. i686 helper with SDL2 2.32.77. V-01 briefing/stack and capacity regressions and V-02 AVI bounds regressions passed. Source audit reports approved 875/565-line exceptions and TARGET 529-line providers_03_guest_call.rs; audit exit not explicitly printed. 36 compiler warnings plus unused iced-x86 manifest warning. Gameplay/performance not run.
