@@ -45,3 +45,5 @@ Owner-draw text changes now invalidate the retained client. The standard string-
 Owner-draw queued WM_PAINT no longer consumes invalidation before the guest draw callback; regression extends the existing borrowed-DC fixture. Latest reported baseline 493/493 at 3ba18239; this change awaits native execution.
 
 187B measurement packet groundwork: six DWORD Win32 MEASUREITEMSTRUCT, WM_MEASUREITEM callback descriptor, bounded dimension decoding and opaque item-data identity regression. Not yet wired to creation or insertion; owner-draw list/combo admission remains disabled. Native execution pending.
+
+187C bridge groundwork: synchronous WM_MEASUREITEM helper allocates a 24-byte guest packet, invokes the existing stdcall bridge, checks owner identity and callback acceptance, validates output and always combines packet release with the callback result. Control creation/insertion still needs a caller and item ownership revalidation; native tests pending.
