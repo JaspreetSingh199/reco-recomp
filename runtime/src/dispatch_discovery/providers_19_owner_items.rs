@@ -16,6 +16,7 @@ struct OwnerItems {
     items:Vec<OwnerItem>,
     selected:Option<usize>,
     pending:Option<OwnerItemMeasurement>,
+    deleting:Option<OwnerItemDeletion>,
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub(crate) struct OwnerItemMeasurement {
@@ -51,7 +52,7 @@ pub(crate) fn register_owner_items(crt:&mut CrtState,owner:u32)->Vec<u32>{
     let mut fixed=Vec::new();
     for (control,identity) in controls{
         if crt.owner_items.contains_key(&control){continue;}
-        crt.owner_items.insert(control,OwnerItems{identity,fixed:None,items:Vec::new(),selected:None,pending:None});
+        crt.owner_items.insert(control,OwnerItems{identity,fixed:None,items:Vec::new(),selected:None,pending:None,deleting:None});
         if identity.style&0x30==0x10{fixed.push(control);}
     }
     fixed
@@ -67,7 +68,7 @@ fn reserve_owner_measurement(crt:&mut CrtState,control:u32,index:Option<usize>,d
     let (_,_,width,_)=modal_client_rect(crt,control)?;
     if !(1..=1024).contains(&width){return None;}
     let state=crt.owner_items.get_mut(&control)?;
-    if state.identity!=identity||state.pending.is_some(){return None;}
+    if state.identity!=identity||state.pending.is_some()||state.deleting.is_some(){return None;}
     let item=match index{
         None if identity.style&0x30==0x10&&state.fixed.is_none()=>if identity.kind==3{u32::MAX}else{0},
         Some(i) if identity.style&0x30==0x20&&i<=state.items.len()&&state.items.len()<1024=>i as u32,
@@ -109,10 +110,11 @@ pub(crate) fn finish_owner_measurement(crt:&mut CrtState,request:OwnerItemMeasur
 pub(crate) enum OwnerItemReply {
     Value(u32),
     Measure(OwnerItemMeasurement),
+    Delete(OwnerItemDeletion),
 }
 
 pub(crate) fn owner_item_message(crt:&mut CrtState,[control,message,wparam,data]:[u32;4])->OwnerItemReply{
-    use OwnerItemReply::{Value,Measure};
+    use OwnerItemReply::{Value,Measure,Delete};
     const ERR:u32=u32::MAX;
     const ERRSPACE:u32=u32::MAX-1;
     let Some(identity)=owner_item_identity(crt,control)else{return Value(ERR);};
@@ -129,6 +131,7 @@ pub(crate) fn owner_item_message(crt:&mut CrtState,[control,message,wparam,data]
         (2,0x1a1)|(3,0x154)=>5, // GETITEMHEIGHT
         (2,0x188)|(3,0x147)=>6, // GETCURSEL
         (2,0x186)|(3,0x14e)=>7, // SETCURSEL
+        (2,0x182)|(3,0x144)=>8, // DELETESTRING
         _=>return Value(ERR),
     };
     match op{
@@ -136,7 +139,13 @@ pub(crate) fn owner_item_message(crt:&mut CrtState,[control,message,wparam,data]
         3=>Value(state.items.get(wparam as usize).map_or(ERR,|item|item.data)),
         5=>Value(state.fixed.or_else(||state.items.get(wparam as usize).map(|item|item.dimensions)).map_or(ERR,|d|d.1)),
         6=>Value(state.selected.map_or(ERR,|i|i as u32)),
-        _ if state.pending.is_some()=>Value(ERR),
+        _ if state.pending.is_some()||state.deleting.is_some()=>Value(ERR),
+        8=>{
+            let Some(item)=state.items.get(wparam as usize)else{return Value(ERR);};
+            let request=OwnerItemDeletion{control,owner:identity.owner,target:identity.target,index:wparam,data:item.data,identity};
+            state.deleting=Some(request);
+            Delete(request)
+        },
         7=>{
             if wparam==ERR{state.selected=None;return Value(ERR);}
             if wparam as usize>=state.items.len(){return Value(ERR);}
@@ -162,6 +171,35 @@ pub(crate) fn owner_item_message(crt:&mut CrtState,[control,message,wparam,data]
         },
         _=>Value(ERR),
     }
+}
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) struct OwnerItemDeletion{
+    pub control:u32,pub owner:u32,pub target:u32,index:u32,data:u32,identity:OwnerItemIdentity,
+}
+impl OwnerItemDeletion{
+    pub(crate) fn bytes(self)->[u8;20]{
+        let mut bytes=[0;20];
+        for (i,word) in [self.identity.kind,self.identity.id,self.index,self.control,self.data].into_iter().enumerate(){
+            bytes[i*4..i*4+4].copy_from_slice(&word.to_le_bytes());
+        }
+        bytes
+    }
+    pub(crate) fn callback(self,packet:u32)->GuestCall{
+        GuestCall{target:self.target,arguments:vec![self.owner,0x2d,self.identity.id,packet]}
+    }
+}
+pub(crate) fn finish_owner_deletion(crt:&mut CrtState,request:OwnerItemDeletion,completed:bool)->Option<u32>{
+    let current=owner_item_identity(crt,request.control);
+    let state=crt.owner_items.get_mut(&request.control)?;
+    if state.deleting!=Some(request){return None;}
+    state.deleting=None;
+    if !completed||current!=Some(request.identity)||state.identity!=request.identity{return None;}
+    let index=request.index as usize;
+    if state.items.get(index)?.data!=request.data{return None;}
+    state.items.remove(index);
+    state.selected=state.selected.and_then(|i|if i==index{None}else{Some(if i>index{i-1}else{i})});
+    Some(state.items.len() as u32)
 }
 
 #[cfg(test)]
@@ -248,6 +286,7 @@ mod owner_item_tests {
             for (msg,data) in [(add,77),(insert,88)]{
                 match owner_item_message(&mut crt,[2,msg,0,data]){
                     OwnerItemReply::Value(v)=>assert_eq!(v,0),
+                    OwnerItemReply::Delete(_)=>panic!("unexpected deletion"),
                     OwnerItemReply::Measure(r)=>{
                         assert_eq!(value(owner_item_message(&mut crt,[2,set,u32::MAX,0])),u32::MAX);
                         finish_owner_measurement(&mut crt,r,Some((80,16))).unwrap();
@@ -261,6 +300,24 @@ mod owner_item_tests {
             assert_eq!(value(owner_item_message(&mut crt,[2,set,u32::MAX,0])),u32::MAX);
             assert_eq!(value(owner_item_message(&mut crt,[2,get,0,0])),u32::MAX);
         }
+    }
+    #[test]
+    fn owner_item_delete_reservation_and_selection(){
+        let mut crt=fixture(0x10,"listbox");
+        register_owner_items(&mut crt,1);
+        let r=reserve_fixed_owner_measurement(&mut crt,2).unwrap();
+        finish_owner_measurement(&mut crt,r,Some((80,16))).unwrap();
+        for data in [77,88]{value(owner_item_message(&mut crt,[2,0x180,0,data]));}
+        value(owner_item_message(&mut crt,[2,0x186,1,0]));
+        let OwnerItemReply::Delete(r)=owner_item_message(&mut crt,[2,0x182,0,0])else{panic!("missing deletion");};
+        assert_eq!(r.bytes(),[2u32,7,0,2,77].into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>().as_slice());
+        assert_eq!(value(owner_item_message(&mut crt,[2,0x182,1,0])),u32::MAX);
+        assert_eq!(finish_owner_deletion(&mut crt,r,false),None);
+        assert_eq!(value(owner_item_message(&mut crt,[2,0x18b,0,0])),2);
+        let OwnerItemReply::Delete(r)=owner_item_message(&mut crt,[2,0x182,0,0])else{panic!("missing deletion");};
+        assert_eq!(finish_owner_deletion(&mut crt,r,true),Some(1));
+        assert_eq!(value(owner_item_message(&mut crt,[2,0x188,0,0])),0);
+        assert_eq!(value(owner_item_message(&mut crt,[2,0x199,0,0])),88);
     }
     #[test]
     fn owner_item_admission_rejects_string_sort_and_nodata(){

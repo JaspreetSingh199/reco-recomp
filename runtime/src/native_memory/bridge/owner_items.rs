@@ -41,6 +41,19 @@
     unsafe fn owner_item_message(p:*mut NativeDispatch,args:[u32;4])->BridgeResult<u32>{
         match crate::dispatch::owner_item_message(unsafe{&mut (*p).crt},args){
             crate::dispatch::OwnerItemReply::Value(value)=>Ok(value),
+            crate::dispatch::OwnerItemReply::Delete(request)=>{
+                let result=(||{
+                    let packet=unsafe{(&mut *p).memory.allocate(20)}?;
+                    let result=(||{
+                        unsafe{(&mut *p).memory.write_bytes(packet,&request.bytes())}?;
+                        unsafe{call_guest(p,&request.callback(packet))}.map(|_|())
+                    })();
+                    let free=unsafe{(&mut *p).memory.free(packet)};
+                    finish_bridge_cleanup(result,free)
+                })();
+                let count=crate::dispatch::finish_owner_deletion(unsafe{&mut (*p).crt},request,result.is_ok());
+                result.map(|_|count.unwrap_or(u32::MAX))
+            },
             crate::dispatch::OwnerItemReply::Measure(request)=>
                 Ok(unsafe{execute_owner_measurement(p,request)}?.unwrap_or(u32::MAX)),
         }
